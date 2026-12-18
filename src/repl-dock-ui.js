@@ -29,7 +29,8 @@ const {
   RESET, wrapAnsi, clipPlain, styleText, gradientText, mixHex
 } = require('./tui/ansi');
 const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
-const { normalizeDroppedText } = require('./file-drop');
+const { normalizeDroppedText, quotePath } = require('./file-drop');
+const { readClipboard } = require('./clipboard');
 const { normalizeReasoningEffort } = require('./reasoning');
 const {
   PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, renderFrame, confirmLayout
@@ -282,6 +283,30 @@ class REPLDockUI {
     text = text.replace(/\n/g, ' ');
     this.input.insert(text);
     this._afterInputChange();
+  }
+
+  /**
+   * 从系统剪贴板挂入文件（管理员权限下终端收不到拖放，改用剪贴板）：
+   * 资源管理器 Ctrl+C 复制的文件列表优先；否则按普通文本粘贴（路径会被规范化）。
+   */
+  pasteClipboard() {
+    let res;
+    try { res = readClipboard(); } catch (e) { res = { type: 'error', message: e && e.message ? e.message : String(e) }; }
+    if (res.type === 'files' && res.files.length) {
+      const text = res.files.map(quotePath).join(' ');
+      this.input.insert(text);
+      this._afterInputChange();
+      this.showInfo(`已从剪贴板附加 ${res.files.length} 个文件：${res.files.map(f => f.split(/[\\/]/).pop()).join('、')}（可直接输入问题，回车让 AI 读取代码）`);
+      return { ok: true, type: 'files', count: res.files.length, files: res.files };
+    }
+    if (res.type === 'text' && res.text) {
+      this._insertPasted(res.text);
+      return { ok: true, type: 'text', count: 0 };
+    }
+    if (res.type === 'unsupported') { this.showError('当前平台不支持读取剪贴板'); return { ok: false }; }
+    if (res.type === 'error') { this.showError('读取剪贴板失败: ' + res.message); return { ok: false }; }
+    this.showInfo('剪贴板里没有文件或文本（先在资源管理器 Ctrl+C 复制文件，再按 Ctrl+V 或输入 /attach）');
+    return { ok: false };
   }
 
   // ─────────────────────────── 正文输出（供 cli 调用） ───────────────────────────
@@ -995,6 +1020,7 @@ class REPLDockUI {
       case 'CTRL_K': this.input.killToEnd(); this._afterInputChange(); return;
       case 'CTRL_U': this.input.killToStart(); this._afterInputChange(); return;
       case 'CTRL_W': this.input.deleteWordBefore(); this._afterInputChange(); return;
+      case 'CTRL_V': this.pasteClipboard(); return;
       case 'UP': this.input.historyPrev(); this._afterCaretMove(); return;
       case 'DOWN': this.input.historyNext(); this._afterCaretMove(); return;
       case 'PAGE_UP': this._scrollBy(this._termHeight() - DOCK_H - 1); return;

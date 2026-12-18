@@ -136,7 +136,8 @@ apicode serve
 /clear   # 清空对话上下文（也会清掉已加载的技能）
 /style   # 切换表达风格（回车后 ↑↓ 选择；也可 /style code、/style neko）
 /think   # 思考强度浮层（off / low / medium / high / xhigh，←/→ 调节、Enter 确认）
-/history # 历史对话（回车弹列表打开并恢复；/history <编号或ID前缀> 直接打开）
+/history # 历史对话（回车弹列表打开并恢复；/history <编号或ID前缀> 直接打开；/history back 返回上一个会话）
+/attach  # 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行；输入框里也可直接按 Ctrl+V）
 /skills  # 技能状态（/skills <名称> 直接加载、/skills all 重扫并列前 40 个）
 /quit    # 退出 apicode（同 Ctrl+C）
 

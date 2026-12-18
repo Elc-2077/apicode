@@ -1328,6 +1328,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('            /style code → 切回默认技术风格'));
       ui.print(chalk.gray('  /skills - 技能状态（/skills <名称> 加载、/skills all 重扫列表）'));
       ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开；列表顶部可「回到会话」；/history back 返回上一个会话）'));
+      ui.print(chalk.gray('  /attach - 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行，等同拖拽；也可直接在输入框按 Ctrl+V）'));
       ui.print(chalk.gray('  /exit   - 返回对话界面（不清空会话，可继续聊）'));
       ui.print(chalk.gray('  /quit   - 退出 apicode（同 Ctrl+C）'));
       ui.print(chalk.gray('  提示：输入 / 弹出技能搜索面板，可搜索全部 ' + engine.getSkills().length + ' 个技能'));
@@ -1481,6 +1482,16 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       } else {
         ui.showInfo('输入 / 弹出技能搜索面板 → 继续打字缩小范围 → ↑↓ 选择 → 回车加载进上下文；/skills all 重扫并列前 40 个');
       }
+      break;
+    }
+
+    case '/attach':
+    case '/paste': {
+      if (typeof skillUi.attachClipboard === 'function') {
+        await skillUi.attachClipboard();
+        break;
+      }
+      ui.showError('当前界面不支持从剪贴板读取文件，请在底部输入框按 Ctrl+V');
       break;
     }
 
@@ -1638,6 +1649,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
   { cmd: '/history', desc: '历史对话：查看并恢复' },
+  { cmd: '/attach', desc: '从剪贴板挂入文件（Ctrl+V）' },
   { cmd: '/exit', desc: '返回对话界面（会话保留）' },
   { cmd: '/quit', desc: '退出 apicode（同 Ctrl+C）' }
 ];
@@ -1738,6 +1750,7 @@ async function startDockREPL(config, engine) {
   // 命令处理需要的注入项（与旧界面 skillUi 同形，另加 pickModel）
   const skillUi = {
     report: (r) => reportDockSkillQueue(r, ui),
+    attachClipboard: () => (typeof ui.pasteClipboard === 'function' ? ui.pasteClipboard() : { ok: false }),
     softExit: () => {
       ui.inputBuffer = '';
       ui.showInfo('已返回对话界面（会话保留，可继续聊；退出请输入 /quit 或按 Ctrl+C）');
