@@ -34,3 +34,6 @@ tmp/
 test-render.js
 
 test-dock-ui.js
+
+test-*.js
+_*.html
