@@ -20,6 +20,7 @@ const { discoverSkills, findSkill } = require('../src/skills');
 const skillPanel = require('../src/skill-panel');
 const { listStyles, isValidStyle, styleTag, DEFAULT_STYLE } = require('../src/styles');
 const { REASONING_LEVELS, REASONING_META, normalizeReasoningEffort, listReasoningLevels } = require('../src/reasoning');
+const { newSessionId, makeTitle, saveSession, loadSession, listSessions, formatTime } = require('../src/sessions');
 const { bootScreen } = require('../src/boot-anim');
 // 跳转页面的居中排版 + 载入动画（纯观感层，见 src/ui-fx.js 头注释）
 const uifx = require('../src/ui-fx');
@@ -1321,11 +1322,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /help   - 显示帮助'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
-      ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / max；直接回车弹选择面板）'));
+      ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / xhigh；直接回车弹选择面板）'));
       ui.print(chalk.gray('  /style  - 切换表达风格（直接回车弹选择面板 ↑↓ 选；也可 /style neko、/style code）'));
       ui.print(chalk.gray('            /style neko → 🐱 猫娘模式（只改说话语气，代码能力不变）'));
       ui.print(chalk.gray('            /style code → 切回默认技术风格'));
       ui.print(chalk.gray('  /skills - 技能状态（/skills <名称> 加载、/skills all 重扫列表）'));
+      ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开并恢复上下文）'));
       ui.print(chalk.gray('  /exit   - 返回对话界面（不清空会话，可继续聊）'));
       ui.print(chalk.gray('  /quit   - 退出 apicode（同 Ctrl+C）'));
       ui.print(chalk.gray('  提示：输入 / 弹出技能搜索面板，可搜索全部 ' + engine.getSkills().length + ' 个技能'));
@@ -1334,8 +1336,26 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
 
     case '/clear':
       engine.clearSession();
+      if (typeof skillUi.resetSession === 'function') skillUi.resetSession();
       ui.updateStats(engine.getSessionStats());
       ui.showInfo('会话已清空');
+      break;
+
+    case '/history':
+    case '/resume':
+      if (typeof skillUi.pickHistory === 'function') {
+        await skillUi.pickHistory(parts.slice(1).join(' ').trim());
+        break;
+      }
+      {
+        const list = listSessions(20);
+        if (!list.length) { ui.showInfo('还没有历史对话（发出第一条消息后自动保存）'); break; }
+        ui.print(chalk.cyan('\n历史对话:'));
+        list.forEach((s, i) => {
+          ui.print(chalk.white(`  ${i + 1}. [${formatTime(s.updatedAt)}] ${s.title}`) + chalk.gray(`  (${s.turns} 轮 · ${s.model || '未知模型'} · ${s.id})`));
+        });
+        ui.showInfo('使用 /history <编号或ID前缀> 打开并恢复；当前界面请在底部输入框使用 /history 选择');
+      }
       break;
 
     case '/model': {
@@ -1614,9 +1634,10 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/help', desc: '显示帮助' },
   { cmd: '/clear', desc: '清空会话' },
   { cmd: '/model', desc: '查看/切换模型' },
-  { cmd: '/think', desc: '调整思考强度（off/low/medium/high/max）' },
+  { cmd: '/think', desc: '调整思考强度（off/low/medium/high/xhigh）' },
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
+  { cmd: '/history', desc: '历史对话：查看并恢复' },
   { cmd: '/exit', desc: '返回对话界面（会话保留）' },
   { cmd: '/quit', desc: '退出 apicode（同 Ctrl+C）' }
 ];
@@ -1647,6 +1668,31 @@ function reportDockSkillQueue(r, ui) {
 async function startDockREPL(config, engine) {
   let abortController = null;
   const confirmState = { allowAll: false };   // 本次「全部同意」只对当前这一轮请求有效
+
+  // ── 历史会话持久化：每条普通消息后自动落盘，/history 可回放并恢复上下文 ──
+  let currentSession = null;
+  function ensureSession() {
+    if (!currentSession) {
+      const now = Date.now();
+      currentSession = {
+        id: newSessionId(now), title: '', model: config.model, cwd: process.cwd(),
+        createdAt: now, updatedAt: now, messages: [], display: []
+      };
+    }
+    return currentSession;
+  }
+  function persistSession() {
+    if (!currentSession) return false;
+    const s = currentSession;
+    s.model = config.model || s.model;
+    s.updatedAt = Date.now();
+    try { s.messages = engine.getMessages ? engine.getMessages() : []; } catch (e) { s.messages = []; }
+    if (!s.title) {
+      const firstUser = s.display.find(d => d.role === 'user');
+      s.title = makeTitle(firstUser ? firstUser.text : '');
+    }
+    return saveSession(s);
+  }
 
   const ui = new REPLDockUI(config, {
     commands: DOCK_SLASH_COMMANDS,
@@ -1709,18 +1755,70 @@ async function startDockREPL(config, engine) {
     },
     pickThink: async () => {
       const cur = normalizeReasoningEffort(engine.getReasoningEffort ? engine.getReasoningEffort() : config.reasoningEffort);
-      const items = listReasoningLevels().map(l => ({
-        type: 'choice',
-        id: l.id,
-        label: l.name + (l.id === cur ? '（当前）' : ''),
-        desc: l.desc
-      }));
-      const it = await ui.pick(items, '思考强度 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
+      const levels = listReasoningLevels();
+      const it = typeof ui.pickEffort === 'function'
+        ? await ui.pickEffort(levels, cur)
+        : await ui.pick(levels.map(l => ({
+          type: 'choice',
+          id: l.id,
+          label: l.name + (l.id === cur ? '（当前）' : ''),
+          desc: l.desc
+        })), '思考强度 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
       if (!it) {
         ui.showInfo('已取消，仍使用: ' + cur);
         return;
       }
       applyReasoningChoice(it.id, engine, ui, config);
+    },
+    pickHistory: async (arg) => {
+      const sessions = listSessions(30);
+      if (!sessions.length) {
+        ui.showInfo('还没有历史对话（发出第一条消息后会自动保存）');
+        return;
+      }
+      let chosen = null;
+      const key = String(arg || '').trim();
+      if (key) {
+        if (/^\d+$/.test(key) && sessions[Number(key) - 1]) chosen = sessions[Number(key) - 1];
+        else chosen = sessions.find(s => s.id === key) || sessions.find(s => s.id.startsWith(key));
+        if (!chosen) { ui.showError('找不到历史会话: ' + key); return; }
+      } else {
+        const items = sessions.map(s => ({
+          type: 'choice',
+          id: s.id,
+          label: `${formatTime(s.updatedAt)}  ${s.title}`,
+          desc: `${s.turns} 轮 · ${s.model || '未知模型'}${s.preview ? ' · ' + s.preview : ''}`
+        }));
+        const it = await ui.pick(items, '历史对话 · ↑↓ 选择 · Enter 或数字打开并恢复 · Esc 取消 · 可点击');
+        if (!it) { ui.showInfo('已取消'); return; }
+        chosen = sessions.find(s => s.id === it.id);
+      }
+      if (!chosen) return;
+      const full = loadSession(chosen.id);
+      if (!full) { ui.showError('读取历史会话失败: ' + chosen.id); return; }
+      persistSession();
+      currentSession = {
+        id: full.id, title: full.title || chosen.title, model: config.model, cwd: full.cwd || process.cwd(),
+        createdAt: full.createdAt || Date.now(), updatedAt: Date.now(),
+        messages: full.messages.slice(), display: full.display.slice()
+      };
+      ui.endStream();
+      ui.print(chalk.magenta(`── 历史对话 ${full.id} · ${formatTime(full.updatedAt)} · ${chosen.turns} 轮 · ${full.model || '未知模型'} ──`));
+      for (const d of full.display.slice(-60)) {
+        const text = String(d && d.text != null ? d.text : '');
+        if (!text) continue;
+        if (d.role === 'user') ui.print(chalk.green('❯ ') + chalk.white(text));
+        else if (d.role === 'tool') ui.print(chalk.gray(text));
+        else ui.print(chalk.cyan(text));
+      }
+      ui.print(chalk.magenta('────────────────────────────────────────'));
+      const ok = typeof engine.loadMessages === 'function' ? engine.loadMessages(full.messages) : false;
+      if (ok) ui.showInfo(`已恢复历史对话「${chosen.title}」（${chosen.turns} 轮），可直接继续输入消息`);
+      else ui.showInfo('该会话只有回放记录，没有可恢复的上下文');
+    },
+    resetSession: () => {
+      persistSession();
+      currentSession = null;
     },
     pickModel: async () => {
       ui.setBusy(true, '获取模型列表');
@@ -1772,9 +1870,13 @@ async function startDockREPL(config, engine) {
     ui.setBusy(true, '思考中');
     abortController = new AbortController();
     const myAbort = abortController;
+    const sess = ensureSession();
+    sess.display.push({ role: 'user', text: userMessage });
+    if (!sess.title) sess.title = makeTitle(userMessage);
+    let assistantText = '';
 
     try {
-      await engine.sendMessage(userMessage, {
+      const res = await engine.sendMessage(userMessage, {
         signal: myAbort.signal,
         onText: (text) => ui.stream(chalk.cyan(text)),
         onReasoning: (text) => ui.streamReasoning(text),
@@ -1804,18 +1906,22 @@ async function startDockREPL(config, engine) {
         confirm: makeConfirm(confirmState),
         onComplete: (content, usage, sessionStats) => {
           if (!myAbort.signal.aborted) {
+            assistantText = typeof content === 'string' ? content : String(content == null ? '' : content);
             ui.endStream();
             ui.print('');
             ui.updateStats(sessionStats);
           }
         }
       });
+      if (typeof res.content === 'string' && !assistantText) assistantText = res.content;
     } catch (error) {
       if (error.name !== 'AbortError' && error.code !== 'ABORT_ERR') {
         ui.endStream();
         ui.showError(error.message);
       }
     } finally {
+      if (assistantText) currentSession && currentSession.display.push({ role: 'assistant', text: assistantText });
+      persistSession();
       if (abortController === myAbort) abortController = null;
       confirmState.allowAll = false;
       ui.setBusy(false);

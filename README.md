@@ -13,6 +13,9 @@
 -  **图像读取**: 读取和分析图像（PNG/JPEG/GIF/WebP）- **v1.1.0 新功能**
 -  **技能加载**: 自动发现本机 `SKILL.md` 技能并注入技能索引，任务匹配时 AI 读取技能全文照做 - **新功能**
 -  **风格切换**: `/style` 回车弹出选择面板（↑↓ 选、再回车确认），Code / 猫娘两种预设，只改语气、不改代码能力 - **新功能**
+-  **思考强度**: `/think` 弹出 Claude Code 风格浮层（档位轨道 + 强度仪表），最高 `xhigh`
+-  **历史对话**: `/history` 查看并恢复以前保存的对话
+-  **拖拽文件**: 把文件拖进聊天框即可让 AI 读取代码
 -  **多 API 支持**: OpenAI、Anthropic Claude、DeepSeek 等
 -  **安全机制**: 危险操作需用户确认
 -  **交互模式**: 类似 Claude Code 的对话式编程体验
@@ -132,8 +135,12 @@ apicode serve
 /exit    # 返回对话界面（只收拾界面，会话不重置，可继续聊）
 /clear   # 清空对话上下文（也会清掉已加载的技能）
 /style   # 切换表达风格（回车后 ↑↓ 选择；也可 /style code、/style neko）
+/think   # 思考强度浮层（off / low / medium / high / xhigh，←/→ 调节、Enter 确认）
+/history # 历史对话（回车弹列表打开并恢复；/history <编号或ID前缀> 直接打开）
 /skills  # 技能状态（/skills <名称> 直接加载、/skills all 重扫并列前 40 个）
 /quit    # 退出 apicode（同 Ctrl+C）
+
+# 拖拽文件到输入框：终端会粘贴文件路径，自动规范化为绝对路径；提交后 AI 直接读取代码
 
 # 输入 / 即可打开实时搜索面板（↑↓ 选择，PgUp/PgDn 翻页，回车加载）
 ```

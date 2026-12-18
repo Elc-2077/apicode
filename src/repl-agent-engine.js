@@ -311,6 +311,36 @@ class REPLAgentEngine {
   getReasoningEffort() {
     return this.config.reasoningEffort || 'off';
   }
+
+  /** 当前对话的原始消息（用于持久化历史会话） */
+  getMessages() {
+    return this.agent && Array.isArray(this.agent.messages) ? this.agent.messages : [];
+  }
+
+  /**
+   * 恢复历史会话：把保存的消息装回 Agent。
+   * OpenAI 路径保留当前 system 提示在前；Anthropic 路径直接沿用。技能队列一并清空。
+   */
+  loadMessages(messages) {
+    if (!this.agent || !Array.isArray(messages)) return false;
+    const hist = [];
+    for (const m of messages) {
+      if (!m || m.role === 'system') continue;
+      try { hist.push(JSON.parse(JSON.stringify(m))); } catch (e) { /* skip */ }
+    }
+    if (!hist.length) return false;
+    if (this.agent.type === 'anthropic') {
+      this.agent.messages = hist;
+    } else {
+      const sys = this.agent.messages && this.agent.messages[0] && this.agent.messages[0].role === 'system'
+        ? [this.agent.messages[0]]
+        : [{ role: 'system', content: this.agent.systemPrompt }];
+      this.agent.messages = [...sys, ...hist];
+    }
+    this.pendingSkills = [];
+    this.loadedSkillNames = [];
+    return true;
+  }
 }
 
 module.exports = REPLAgentEngine;

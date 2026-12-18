@@ -101,6 +101,13 @@ class REPLDockUI {
     };
     this._pickResolve = null;
 
+    this.effortState = null;  // { items, sel, hover, posAbs, gaugePos, reveal, resolve }
+    this._effortResolve = null;
+    this._pasteBuf = '';
+    this._inPaste = false;
+    this._pastePending = '';
+    this._onStdinData = (chunk) => this._interceptStdin(chunk);
+
     this.confirmState = null; // { name, previewLines, focus, hover, resolve }
 
     this._lastRows = null;
@@ -136,12 +143,26 @@ class REPLDockUI {
     this._inited = true;
     this._cleaned = false;
     // 进备用屏、隐藏硬件光标（光标由我们自己画成色块）；鼠标开启「按键 + 移动」上报
-    this.out.write('\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l');
+    // 开启 bracketed paste（\x1b[?2004h）：拖拽文件 / 粘贴时终端会用 200~ … 201~ 包裹，由 _handleRawStdin 解析
+    this.out.write('\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[H\x1b[?25l');
     try {
       this.term.grabInput({ mouse: 'motion' });
     } catch (e) {
       try { this.term.grabInput(true); } catch (e2) { /* 忽略：非交互终端 */ }
     }
+    // 接管 stdin 的 data 事件：先把 bracketed-paste 帧（\x1b[200~ … \x1b[201~）剥出来自己处理，
+    // 剩下的字节再转交 terminal-kit 原本的 onStdin，否则 terminal-kit 会把整块粘贴当未知序列丢掉。
+    try {
+      const stdin = this.term.stdin;
+      if (stdin && typeof stdin.on === 'function') {
+        const orig = this.term.onStdin;
+        if (typeof orig === 'function' && typeof stdin.removeListener === 'function') {
+          stdin.removeListener('data', orig);
+          this._origOnStdin = orig;
+        }
+        stdin.on('data', this._onStdinData);
+      }
+    } catch (e) { /* ignore */ }
     this.term.on('key', this._onKey);
     this.term.on('mouse', this._onMouse);
     this.term.on('resize', this._onResizeEv);
@@ -159,13 +180,95 @@ class REPLDockUI {
     try { this.term.removeListener('key', this._onKey); } catch (e) { /* ignore */ }
     try { this.term.removeListener('mouse', this._onMouse); } catch (e) { /* ignore */ }
     try { this.term.removeListener('resize', this._onResizeEv); } catch (e) { /* ignore */ }
+    try {
+      if (this.term.stdin && typeof this.term.stdin.removeListener === 'function') this.term.stdin.removeListener('data', this._onStdinData);
+    } catch (e) { /* ignore */ }
+    // 归还 terminal-kit 自己的 onStdin
+    try {
+      if (this._origOnStdin && this.term.stdin && typeof this.term.stdin.on === 'function') {
+        this.term.stdin.on('data', this._origOnStdin);
+      }
+    } catch (e) { /* ignore */ }
+    this._origOnStdin = null;
     try { this.term.grabInput(false); } catch (e) { /* ignore */ }
     try {
-      this.out.write(RESET + '\x1b[?25h\x1b[?1049l');
+      this.out.write('\x1b[?2004l' + RESET + '\x1b[?25h\x1b[?1049l');
     } catch (e) { /* ignore */ }
     this._lastRows = null;
     this.confirmState = null;
     this._pickResolve = null;
+    const er = this._effortResolve;
+    this._effortResolve = null;
+    this.effortState = null;
+    if (typeof er === 'function') { try { er(null); } catch (e) { /* ignore */ } }
+  }
+
+  // ─────────────────────────── 粘贴 / 拖拽文件（bracketed paste） ───────────────────────────
+
+  /**
+   * stdin 数据入口：剥出 bracketed paste 负载交给 _insertPasted，其余字节原样转给 terminal-kit。
+   * 跨 chunk 被拆开的起始 / 结束标记都能拼接识别。
+   */
+  _interceptStdin(chunk) {
+    const rest = this._handleRawStdin(chunk);
+    if (rest && rest.length && typeof this._origOnStdin === 'function') {
+      try { this._origOnStdin(rest); } catch (e) { /* ignore */ }
+    }
+  }
+
+  /** 解析 bracketed paste 帧；返回不属于粘贴帧、应交给 terminal-kit 的剩余字节（Buffer） */
+  _handleRawStdin(chunk) {
+    if (this._cleaned) return Buffer.alloc(0);
+    const s0 = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+    if (!s0) return Buffer.alloc(0);
+    const START = '\x1b[200~';
+    const END = '\x1b[201~';
+    let s = this._pastePending + s0;
+    this._pastePending = '';
+    let forward = '';
+    for (let guard = 0; guard < 16; guard++) {
+      if (this._inPaste) {
+        const combined = this._pasteBuf + s;
+        const e = combined.indexOf(END);
+        if (e < 0) { this._pasteBuf = combined; return Buffer.from(forward, 'utf8'); }
+        const payload = combined.slice(0, e);
+        this._pasteBuf = '';
+        this._inPaste = false;
+        s = combined.slice(e + END.length);
+        this._insertPasted(payload);
+        continue;
+      }
+      const b = s.indexOf(START);
+      if (b < 0) {
+        // 跨 chunk 拆开的起始标记：只缓存可能是标记前缀的尾巴，前面的字节照常转交
+        let keep = 0;
+        for (let k = Math.min(START.length - 1, s.length); k > 0; k--) {
+          if (START.startsWith(s.slice(-k))) { keep = k; break; }
+        }
+        if (keep) { this._pastePending = s.slice(-keep); forward += s.slice(0, -keep); }
+        else forward += s;
+        s = '';
+        break;
+      }
+      forward += s.slice(0, b);
+      this._inPaste = true;
+      this._pasteBuf = '';
+      s = s.slice(b + START.length);
+    }
+    return Buffer.from(forward, 'utf8');
+  }
+
+  _insertPasted(raw) {
+    let text = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').replace(/\n+$/g, '').trim();
+    if (!text) return;
+    // 拖入的文件路径（可能带引号 / file://）规范化为绝对路径；普通文本原样插入
+    try {
+      const norm = normalizeDroppedText(text, { cwd: process.cwd() });
+      if (norm && typeof norm.text === 'string') text = norm.text;
+    } catch (e) { /* ignore */ }
+    text = text.replace(/\n/g, ' ');
+    this.input.insert(text);
+    this._afterInputChange();
   }
 
   // ─────────────────────────── 正文输出（供 cli 调用） ───────────────────────────
@@ -431,6 +534,99 @@ class REPLDockUI {
     });
   }
 
+  /**
+   * 思考强度专用选择器（Claude Code CLI 风格浮层：档位轨道 + 强度仪表 + 说明）。
+   * items: [{ id, name?, label?, desc? }]；currentId 为当前档位 id。
+   * 键盘 ←/→/↑/↓/Home/End/Tab 调节、1-9 直选确认、Enter 确认、Esc 取消；鼠标悬停/点击/滚轮。
+   * @returns {Promise<object|null>} 选中的 item；取消返回 null
+   */
+  pickEffort(items, currentId) {
+    if (this.effortState) this._resolveEffort(null);
+    this._hidePanel();
+    if (this._pickResolve) this._resolvePick(null);
+    const list = (Array.isArray(items) ? items : []).map(it => ({
+      id: it && it.id != null ? String(it.id) : '',
+      name: (it && (it.name || it.label || it.id)) || '',
+      desc: (it && it.desc) || ''
+    }));
+    if (!list.length) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let start = list.findIndex(it => it.id === String(currentId == null ? '' : currentId));
+      if (start < 0) start = 0;
+      const frac = list.length > 1 ? start / (list.length - 1) : 1;
+      this._effortResolve = resolve;
+      this.effortState = {
+        items: list,
+        sel: start,
+        hover: -1,
+        posAbs: start,
+        gaugePos: frac,
+        reveal: 0
+      };
+      this._dirty = true;
+      this._renderNow();
+    });
+  }
+
+  _effortFrac(i) {
+    const e = this.effortState;
+    if (!e) return 0;
+    const n = e.items.length;
+    return n > 1 ? i / (n - 1) : 1;
+  }
+
+  _moveEffort(delta) {
+    const e = this.effortState;
+    if (!e) return;
+    const n = e.items.length;
+    e.sel = Math.max(0, Math.min(n - 1, e.sel + delta));
+    this._dirty = true;
+  }
+
+  _jumpEffort(to) {
+    const e = this.effortState;
+    if (!e) return;
+    e.sel = Math.max(0, Math.min(e.items.length - 1, to));
+    this._dirty = true;
+  }
+
+  _acceptEffort() {
+    const e = this.effortState;
+    if (!e) return;
+    const it = e.items[Math.max(0, Math.min(e.items.length - 1, e.sel))] || null;
+    this._resolveEffort(it);
+  }
+
+  _resolveEffort(item) {
+    const r = this._effortResolve;
+    this._effortResolve = null;
+    this.effortState = null;
+    this._dirty = true;
+    if (typeof r === 'function') r(item || null);
+  }
+
+  /** @returns {boolean} true = 按键已被强度浮层消费 */
+  _handleEffortKey(name, ch, isChar) {
+    const e = this.effortState;
+    if (!e) return false;
+    switch (name) {
+      case 'LEFT': case 'UP': case 'SHIFT_TAB': this._moveEffort(-1); return true;
+      case 'RIGHT': case 'DOWN': case 'TAB': this._moveEffort(1); return true;
+      case 'HOME': this._jumpEffort(0); return true;
+      case 'END': this._jumpEffort(e.items.length - 1); return true;
+      case 'ENTER': this._acceptEffort(); return true;
+      case 'ESCAPE': this._resolveEffort(null); return true;
+      case 'CTRL_C': this._quit(); return true;
+      default: break;
+    }
+    if (isChar && /^[1-9]$/.test(ch)) {
+      const it = e.items[Number(ch) - 1];
+      if (it) { e.sel = Number(ch) - 1; this._resolveEffort(it); }
+      return true;
+    }
+    return true; // 其他按键一律吞掉，避免误输入到输入框
+  }
+
   // ─────────────────────────── 内部：文本与折行 ───────────────────────────
 
   _termWidth() {
@@ -550,6 +746,16 @@ class REPLDockUI {
         p.selPosAbs = Math.abs(d) < 0.01 ? p.sel : p.selPosAbs + d * k(0.05);
       }
     }
+    const e = this.effortState;
+    if (e) {
+      e.reveal = Math.min(1, e.reveal + (1 - e.reveal) * k(0.06));
+      if (e.reveal > 0.995) e.reveal = 1;
+      const d = e.sel - e.posAbs;
+      e.posAbs = Math.abs(d) < 0.01 ? e.sel : e.posAbs + d * k(0.05);
+      const gf = this._effortFrac(e.sel);
+      const dg = gf - e.gaugePos;
+      e.gaugePos = Math.abs(dg) < 0.002 ? gf : e.gaugePos + dg * k(0.05);
+    }
     if (this.busy) {
       this.busy.elapsed = ((now - this.busy.startedAt) / 1000).toFixed(1);
     }
@@ -573,7 +779,7 @@ class REPLDockUI {
 
     // 光标闪烁：敲键后 480ms 常亮，之后 530ms 亮 / 530ms 灭
     let caretVisible = true;
-    if (this.busy || this.confirmState || this._pickResolve) caretVisible = false;
+    if (this.busy || this.confirmState || this._pickResolve || this.effortState) caretVisible = false;
     else if (this.animate) {
       const dt = now - this.lastKeyAt;
       caretVisible = dt < 480 || Math.floor((dt - 480) / 530) % 2 === 0;
@@ -582,7 +788,7 @@ class REPLDockUI {
     // 面板窗口：保证选中项在可见窗口内
     const p = this.panel;
     let panelState = null;
-    if (p.items.length && !this.confirmState) {
+    if (p.items.length && !this.confirmState && !this.effortState) {
       const bodyRows = panelBodyRows(H);
       if (p.sel < 0) p.sel = 0;
       if (p.sel < p.win) p.win = p.sel;
@@ -616,6 +822,19 @@ class REPLDockUI {
       };
     }
 
+    let effortView = null;
+    if (this.effortState && !this.confirmState) {
+      const e = this.effortState;
+      effortView = {
+        items: e.items,
+        sel: e.sel,
+        hover: e.hover,
+        reveal: this.animate ? e.reveal : 1,
+        posAbs: this.animate ? e.posAbs : e.sel,
+        gaugePos: this.animate ? e.gaugePos : this._effortFrac(e.sel)
+      };
+    }
+
     const s = this.sessionStats;
     const st = {
       W, H, now, t0: 0, animate: this.animate,
@@ -628,6 +847,7 @@ class REPLDockUI {
       caretVisible,
       panel: panelState,
       confirm: confirmView,
+      effort: effortView,
       chipsHover: this.chipsHover,
       status: {
         model: this.config.model || '',
@@ -713,6 +933,12 @@ class REPLDockUI {
     // 1) 确认卡片优先
     if (this.confirmState) {
       this._handleConfirmKey(name, ch, isChar);
+      return;
+    }
+
+    // 1.5) 思考强度浮层（/think）
+    if (this.effortState) {
+      this._handleEffortKey(name, ch, isChar);
       return;
     }
 
@@ -1028,7 +1254,9 @@ class REPLDockUI {
     if (name === 'MOUSE_WHEEL_UP' || name === 'MOUSE_WHEEL_DOWN') {
       const up = name === 'MOUSE_WHEEL_UP';
       const hit = this._hitTest(x, y);
-      if (hit && hit.kind === 'panel-item' && this.panel.items.length && !this.busy && !this.confirmState) {
+      if (this.effortState) {
+        this._moveEffort(up ? -1 : 1);   // 强度浮层上滚轮 = 切换档位
+      } else if (hit && hit.kind === 'panel-item' && this.panel.items.length && !this.busy && !this.confirmState) {
         this._moveSel(up ? -1 : 1);   // 面板上滚轮 = 上下移动选中项
       } else {
         this._scrollBy(up ? WHEEL_LINES : -WHEEL_LINES);  // 正文上滚 = 回看更早内容
@@ -1058,6 +1286,12 @@ class REPLDockUI {
       const hb = hit && hit.kind === 'confirm-btn' ? CONFIRM_IDS.indexOf(hit.payload) : -1;
       if (hb !== this.confirmState.hover) { this.confirmState.hover = hb; this._dirty = true; }
     }
+
+    // 强度浮层档位悬停
+    if (this.effortState) {
+      const eh = hit && hit.kind === 'effort-item' ? hit.payload : -1;
+      if (eh !== this.effortState.hover) { this.effortState.hover = eh; this._dirty = true; }
+    }
     this._dirty = true;
   }
 
@@ -1069,6 +1303,14 @@ class REPLDockUI {
     // 确认按钮
     if (this.confirmState) {
       if (hit && hit.kind === 'confirm-btn') this._resolveConfirm(hit.payload);
+      return;
+    }
+    // 思考强度浮层：点档位 = 选中并确认
+    if (this.effortState) {
+      if (hit && hit.kind === 'effort-item') {
+        this._jumpEffort(hit.payload);
+        this._acceptEffort();
+      }
       return;
     }
     // 折叠的思考链摘要：点击展开 / 收起（流式思考中也允许点开）

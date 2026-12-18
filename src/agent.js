@@ -121,7 +121,7 @@ class Agent {
       };
       // 思考强度：OpenAI 兼容接口用顶层 reasoning_effort（部分推理模型/网关支持）
       if (this.reasoningEffort !== 'off') {
-        requestOptions.reasoning_effort = this.reasoningEffort === 'max' ? 'high' : this.reasoningEffort;
+        requestOptions.reasoning_effort = this.reasoningEffort;
       }
 
       // 如果提供了 AbortSignal，传递给请求

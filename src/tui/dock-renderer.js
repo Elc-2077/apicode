@@ -496,6 +496,182 @@ function drawConfirm(W, st, hits, t) {
   ], W, base);
 }
 
+// ─────────────────────────── 思考强度浮层（/think，Claude Code CLI 风格） ───────────────────────────
+
+const EFFORT_STOPS = [PAL.dim, PAL.cyan, PAL.green, PAL.accent2, PAL.accent];
+
+/** 按 0..1 的强度比例在色带（灰 → 青 → 绿 → 琥珀 → 橙）上取色 */
+function effortColor(frac) {
+  const f = clamp01(frac) * (EFFORT_STOPS.length - 1);
+  const i = Math.min(EFFORT_STOPS.length - 2, Math.floor(f));
+  return mixHex(EFFORT_STOPS[i], EFFORT_STOPS[i + 1], f - i);
+}
+
+function centerLabel(text, width) {
+  let s = String(text == null ? '' : text);
+  if (visWidth(s) > width) s = clipPlain(s, width);
+  const pad = Math.max(0, width - visWidth(s));
+  const left = Math.floor(pad / 2);
+  return ' '.repeat(left) + s + ' '.repeat(pad - left);
+}
+
+function drawEffort(W, st, hits, t) {
+  const e = st.effort;
+  if (!e || !e.items || !e.items.length) return;
+  const items = e.items;
+  const n = items.length;
+  const TOTAL = 6; // 上边框 / 档位轨道 / 强度仪表 / 说明 / 提示 / 下边框
+  const dockTop = st.H - DOCK_H;
+  const topRow = dockTop - TOTAL;
+  if (topRow < 0) return;
+  const base = PAL.panelAlt;
+  const reveal = clamp01(e.reveal == null ? 1 : e.reveal);
+  const drawnRows = st.animate
+    ? Math.max(1, Math.min(TOTAL, Math.ceil(TOTAL * easeOutCubic(reveal))))
+    : TOTAL;
+  const stackStart = TOTAL - drawnRows; // 从底部往上揭示
+  const sel = Math.max(0, Math.min(n - 1, e.sel | 0));
+  const hover = e.hover == null ? -1 : e.hover;
+  const posAbs = e.posAbs == null ? sel : e.posAbs;
+  const frac = n > 1 ? sel / (n - 1) : 1;
+  const gaugePos = e.gaugePos == null ? frac : clamp01(e.gaugePos);
+  const selColor = effortColor(frac);
+  const pulse = st.animate ? 0.5 + 0.5 * Math.sin(t * 2.4) : 0;
+  const hotColor = mixHex(selColor, PAL.accent2, 0.18 * pulse);
+  const innerW = Math.max(4, W - 4); // 边框内可用列：'│ ' ... ' │'
+
+  // 档位轨道几何：每档一个等宽单元格，整体在框内居中
+  const cellW = Math.max(4, Math.min(11, Math.floor(innerW / n)));
+  const railW = cellW * n;
+  const railLeft = 3 + Math.max(0, Math.floor((innerW - railW) / 2)); // 1-based 起始列
+
+  for (let r = stackStart; r < TOTAL; r++) {
+    const row = topRow + r;
+    if (row < 0 || row >= dockTop) continue;
+
+    if (r === 0) {
+      const head = '✦ 思考强度 · Reasoning Effort ';
+      const d = Math.max(0, W - 4 - visWidth(head));
+      st.rows[row] = paint([
+        { t: '╭─ ', fg: selColor, bg: base, bold: true },
+        { t: '✦ 思考强度', fg: hotColor, bg: base, bold: true },
+        { t: ' · Reasoning Effort ', fg: PAL.dim, bg: base },
+        { t: '─'.repeat(d), fg: PAL.borderDim, bg: base },
+        { t: '╮', fg: selColor, bg: base }
+      ], W, base);
+      continue;
+    }
+
+    if (r === 1) {
+      // 档位轨道：选中档实心高亮（带呼吸），posAbs 缓动让光晕滑过相邻档位
+      const segs = [{ t: '│', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
+      for (let i = 0; i < n; i++) {
+        const it = items[i] || {};
+        const label = String(it.name || it.label || it.id || '');
+        const dist = Math.abs(i - posAbs);
+        const glow = st.animate ? easeOutCubic(Math.max(0, 1 - dist / 1.25)) : (i === sel ? 1 : 0);
+        const isSel = i === sel;
+        const isHover = i === hover && !isSel;
+        const col = effortColor(n > 1 ? i / (n - 1) : 1);
+        let bg = PAL.panel;
+        let fg = PAL.dim;
+        let bold = false;
+        if (isSel) {
+          bg = hotColor;
+          fg = PAL.dark;
+          bold = true;
+        } else if (glow > 0.2) {
+          bg = mixHex(PAL.panel, col, Math.min(0.45, glow * 0.45));
+          fg = mixHex(PAL.text, col, Math.min(0.6, glow * 0.6));
+        } else if (isHover) {
+          bg = mixHex(PAL.panel, PAL.cyan, 0.22);
+          fg = PAL.cyan;
+        }
+        const text = isSel ? centerLabel(label, cellW - 2) : centerLabel(label, cellW);
+        if (isSel) {
+          segs.push({ t: ' ', bg, fg });
+          segs.push({ t: text, bg, fg, bold });
+          segs.push({ t: ' ', bg, fg });
+        } else {
+          segs.push({ t: text, bg, fg, bold });
+        }
+        hits.push({
+          x1: railLeft + i * cellW,
+          y1: row + 1,
+          x2: railLeft + i * cellW + cellW - 1,
+          y2: row + 1,
+          kind: 'effort-item',
+          payload: i
+        });
+      }
+      segs.push({ t: ' ', bg: base }, { t: '│', fg: PAL.border, bg: base });
+      st.rows[row] = paint(segs, W, base);
+      continue;
+    }
+
+    if (r === 2) {
+      // 强度仪表：渐变填充条 + 当前档位 / 百分比
+      const it = items[sel] || {};
+      const pct = Math.round(frac * 100);
+      const rightTxt = ` ${it.name || it.id || ''} ${pct}%`;
+      const rightW = visWidth(rightTxt);
+      const barW = Math.max(4, Math.min(innerW - rightW - 2, Math.max(12, Math.floor(innerW * 0.56))));
+      const filledF = gaugePos * barW;
+      const filled = Math.floor(filledF + 1e-6);
+      const segs = [{ t: '│', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
+      for (let c = 0; c < barW; c++) {
+        if (c < filled) {
+          const cc = effortColor(((c + 0.5) / barW) * frac);
+          segs.push({ t: '━', fg: cc, bg: base, bold: true });
+        } else if (c === filled && filledF - filled > 0.05 && frac > 0) {
+          segs.push({ t: '╸', fg: effortColor(frac), bg: base, bold: true });
+        } else {
+          segs.push({ t: '─', fg: PAL.borderDim, bg: base });
+        }
+      }
+      segs.push({ t: '  ', bg: base });
+      segs.push({ t: (it.name || it.id || '') + ' ', fg: hotColor, bg: base, bold: true });
+      segs.push({ t: pct + '%', fg: PAL.dim, bg: base });
+      segs.push({ t: ' ', bg: base }, { t: '│', fg: PAL.border, bg: base });
+      st.rows[row] = paint(segs, W, base);
+      continue;
+    }
+
+    if (r === 3) {
+      const it = items[sel] || {};
+      const desc = String(it.desc || '');
+      st.rows[row] = paint([
+        { t: '│', fg: PAL.border, bg: base },
+        { t: ' ', bg: base },
+        { t: '◆ ', fg: hotColor, bg: base, bold: true },
+        { t: desc, fg: PAL.text, bg: base },
+        { t: ' ', bg: base },
+        { t: '│', fg: PAL.border, bg: base }
+      ], W, base);
+      continue;
+    }
+
+    if (r === 4) {
+      const hint = `←/→ 或 ↑/↓ 调节 · Enter 确认 · 1-${n} 直选 · Esc 取消 · 可点击`;
+      st.rows[row] = paint([
+        { t: '│', fg: PAL.border, bg: base },
+        { t: ' ', bg: base },
+        { t: hint, fg: PAL.faint, bg: base, dim: true },
+        { t: ' ', bg: base },
+        { t: '│', fg: PAL.border, bg: base }
+      ], W, base);
+      continue;
+    }
+
+    // r === 5：下边框
+    st.rows[row] = paint([
+      { t: '╰', fg: selColor, bg: base },
+      { t: '─'.repeat(Math.max(0, W - 2)), fg: PAL.borderDim, bg: base },
+      { t: '╯', fg: selColor, bg: base }
+    ], W, base);
+  }
+}
+
 // ─────────────────────────── 主入口 ───────────────────────────
 
 /**
@@ -529,6 +705,7 @@ function renderFrame(st) {
 
   // 2) 浮层：确认卡片 / 候选面板（都画在正文区底部、紧贴输入框上方）
   if (st.confirm) drawConfirm(W, st, hits, t);
+  else if (st.effort && st.effort.items && st.effort.items.length) drawEffort(W, st, hits, t);
   else if (st.panel && st.panel.items && st.panel.items.length && st.panel.bodyRows > 0) {
     drawPanel(W, st, hits, t);
   }
@@ -566,5 +743,6 @@ module.exports = {
   paint,
   blankRow,
   renderFrame,
-  confirmLayout
+  confirmLayout,
+  effortColor
 };
