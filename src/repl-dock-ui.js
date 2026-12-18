@@ -86,6 +86,8 @@ class REPLDockUI {
     this._wrappedMeta = [];
     this._reasoning = null;
     this._reasoningSeq = 0;
+    this._tool = null;         // 当前正在执行的工具调用块
+    this._toolSeq = 0;
 
     this.scroll = 0;          // 距底部滚动的行数（0 = 跟随最新）
     this.busy = null;         // { label, startedAt, elapsed }
@@ -422,6 +424,85 @@ class REPLDockUI {
     this._dirty = true;
   }
 
+  /**
+   * 工具调用折叠块：默认只显示一行摘要（与思考链一致），点击展开查看参数与结果。
+   * 调用开始 startTool({name,args})，结束 endTool({name,result})。
+   */
+  startTool(ev) {
+    const name = (ev && ev.name) || '工具';
+    let argsText = '';
+    try { argsText = typeof ev.args === 'string' ? ev.args : JSON.stringify(ev.args == null ? {} : ev.args, null, 2); }
+    catch (e) { argsText = String(ev && ev.args); }
+    this._closeStream();
+    this.endReasoning();
+    if (this._tool && !this._tool.done) {
+      this._tool.done = true;
+      this._invalidateBlock(this._tool);
+    }
+    const id = 't' + (++this._toolSeq);
+    const blk = {
+      id, kind: 'tool', name, argsText, resultText: '', done: false, expanded: false,
+      idx: this.transcript.length, lines: []
+    };
+    this._blocks.set(id, blk);
+    this.transcript.push({ __tool: id });
+    this._wrapCache.push(null);
+    this._tool = blk;
+    this._invalidateBlock(blk);
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  endTool(ev) {
+    let blk = this._tool;
+    if (!blk || blk.done) {
+      // 兜底：找最后一个未结束的工具块
+      for (let i = this.transcript.length - 1; i >= 0; i--) {
+        const src = this.transcript[i];
+        if (src && src.__tool) {
+          const b = this._blocks.get(src.__tool);
+          if (b && !b.done) { blk = b; break; }
+        }
+      }
+    }
+    if (!blk) return;
+    blk.resultText = String(ev && ev.result != null ? ev.result : '');
+    blk.done = true;
+    this._tool = null;
+    this._invalidateBlock(blk);
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  _toolLines(blk, W) {
+    const arrow = blk.expanded ? '▾' : '▸';
+    const status = blk.done ? '' : ' · 执行中…';
+    const act = blk.expanded ? '点击收起' : '点击展开';
+    const sum = styleText(arrow + ' ', { fg: PAL.accent, bold: true }) +
+      styleText(`工具调用 · ${blk.name}${status}`, { fg: PAL.dim }) +
+      styleText(' · ' + act, { fg: PAL.faint });
+    const out = [sum];
+    if (blk.expanded) {
+      const bodyW = Math.max(4, W - 2);
+      const prefix = styleText('│ ', { fg: PAL.faint });
+      const pushText = (label, text) => {
+        out.push(prefix + styleText(label, { fg: PAL.dim }));
+        const rows = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+        const maxRows = 30;
+        const shown = rows.slice(0, maxRows);
+        for (const raw of shown) {
+          if (!raw) { out.push(prefix); continue; }
+          const wrapped = wrapAnsi(styleText(raw, { fg: PAL.dim }), bodyW);
+          for (const l of wrapped) out.push(prefix + l);
+        }
+        if (rows.length > maxRows) out.push(prefix + styleText(`... 共 ${rows.length} 行，已折叠`, { fg: PAL.faint }));
+      };
+      pushText('参数：', blk.argsText);
+      pushText('结果：', blk.done ? (blk.resultText || '(无输出)') : '执行中…');
+    }
+    return out;
+  }
+
   _invalidateBlock(blk) {
     if (blk && blk.idx >= 0) this._wrapCache[blk.idx] = null;
     this._touchText();
@@ -737,6 +818,19 @@ class REPLDockUI {
         const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.text}` : '';
         if (!ent || ent.src !== src || ent.key !== key) {
           ent = { src, key, lines: blk ? this._reasoningLines(blk, W) : [] };
+          this._wrapCache[i] = ent;
+        }
+        for (let k = 0; k < ent.lines.length; k++) {
+          flat.push(ent.lines[k]);
+          meta.push(k === 0 && blk ? { kind: 'reasoning-toggle', id: blk.id } : null);
+        }
+        continue;
+      }
+      if (src && typeof src === 'object' && src.__tool) {
+        const blk = this._blocks.get(src.__tool);
+        const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.resultText}` : '';
+        if (!ent || ent.src !== src || ent.key !== key) {
+          ent = { src, key, lines: blk ? this._toolLines(blk, W) : [] };
           this._wrapCache[i] = ent;
         }
         for (let k = 0; k < ent.lines.length; k++) {

@@ -1934,28 +1934,8 @@ async function startDockREPL(config, engine) {
         onText: (text) => ui.stream(chalk.cyan(text)),
         onReasoning: (text) => ui.streamReasoning(text),
         onNotice: (text) => ui.stream(chalk.yellow(text)),
-        onToolStart: ({ name }) => {
-          ui.endStream();
-          ui.print(chalk.yellow(`\n🔧 调用工具: ${chalk.bold(name)}`));
-        },
-        onToolResult: ({ name, result }) => {
-          if (name === 'load_skill' && result.startsWith('【技能')) {
-            ui.print(chalk.gray(`  ↳ 已加载技能指令（${result.length} 字符，正文已喂给模型）`));
-            return;
-          }
-          if (name === 'read_image') {
-            try {
-              const imageData = JSON.parse(result);
-              if (imageData.type === 'image') {
-                ui.print(chalk.gray(`  已读取图像: ${imageData.path}`));
-                return;
-              }
-            } catch (e) { /* 继续按普通结果展示 */ }
-          }
-          const lines = result.split('\n').slice(0, 3);
-          ui.print(chalk.gray('  结果: ' + lines.join('\n        ')));
-          if (result.split('\n').length > 3) ui.print(chalk.gray('  ...'));
-        },
+        onToolStart: ({ name, args }) => ui.startTool({ name, args }),
+        onToolResult: ({ name, result }) => ui.endTool({ name, result }),
         confirm: makeConfirm(confirmState),
         onComplete: (content, usage, sessionStats) => {
           if (!myAbort.signal.aborted) {
