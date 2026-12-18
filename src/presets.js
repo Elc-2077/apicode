@@ -13,7 +13,7 @@ const API_PRESETS = [
   { key: 'volces',      name: '火山方舟 豆包',       baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',                type: 'openai',    note: '国内可直连' },
   { key: 'minimax',     name: 'MiniMax',            baseUrl: 'https://api.minimax.chat/v1',                             type: 'openai',    note: '国内可直连' },
   { key: 'openai',      name: 'OpenAI 官方',        baseUrl: 'https://api.openai.com',                                  type: 'openai',    note: '⚠ 国内需代理，直连会超时' },
-  { key: 'anthropic',   name: 'Anthropic Claude 官方', baseUrl: 'https://api.anthropic.com',                           type: 'anthropic', note: '⚠ 国内需代理；无 /models 接口' },
+  { key: 'anthropic',   name: 'Anthropic Claude 官方', baseUrl: 'https://api.anthropic.com',                           type: 'anthropic', note: '⚠ 国内需代理；支持 /v1/models' },
   { key: 'gemini',      name: 'Google Gemini（兼容）', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', type: 'openai', note: '⚠ 国内需代理' },
   { key: 'openrouter',  name: 'OpenRouter 聚合',    baseUrl: 'https://openrouter.ai/api/v1',                            type: 'openai',    note: '聚合多家模型' }
 ];

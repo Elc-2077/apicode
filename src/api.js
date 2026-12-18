@@ -305,6 +305,46 @@ async function fetchSiteModels(baseUrl, apiKey) {
   return { models: [], error: lastReason, status: lastStatus, endpoint: null };
 }
 
+// 拉官方 Anthropic 模型列表：GET {base}/v1/models（x-api-key + anthropic-version）
+// 返回结构与 fetchSiteModels 相同
+async function fetchAnthropicModels(baseUrl, apiKey) {
+  const base = normalizeUrl(baseUrl).replace(/\/v1$/i, '');
+  const endpoint = `${base}/v1/models?limit=1000`;
+  try {
+    const resp = await axios.get(endpoint, {
+      headers: {
+        'x-api-key': apiKey,
+        'Authorization': `Bearer ${apiKey}`,   // 兼容把 Anthropic 协议挂在 OpenAI 风格鉴权后的中转
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json'
+      },
+      timeout: 15000,
+      validateStatus: () => true
+    });
+    if (resp.status >= 200 && resp.status < 300) {
+      const names = extractModelNames(resp.data);
+      if (names.length) return { models: names, error: null, status: resp.status, endpoint };
+      return { models: [], error: '接口返回成功但模型列表为空', status: resp.status, endpoint: null };
+    }
+    return { models: [], error: modelsFailReason(resp.status, resp.data, null), status: resp.status, endpoint: null };
+  } catch (e) {
+    return { models: [], error: modelsFailReason(null, null, e), status: null, endpoint: null };
+  }
+}
+
+// 按配置的协议拉模型列表：Anthropic 走 /v1/models，失败再退回 OpenAI 风格端点；其余走 OpenAI 风格 /models
+async function fetchModelsForConfig(cfg) {
+  const baseUrl = cfg && cfg.baseUrl;
+  const apiKey = cfg && cfg.apiKey;
+  if (cfg && cfg.type === 'anthropic') {
+    const r = await fetchAnthropicModels(baseUrl, apiKey);
+    if (r.models.length) return r;
+    const r2 = await fetchSiteModels(baseUrl, apiKey);
+    return r2.models.length ? r2 : r;
+  }
+  return fetchSiteModels(baseUrl, apiKey);
+}
+
 // 拉站点模型列表：只要名字数组（拉不到返回 []）—— 兼容旧调用
 async function listSiteModels(baseUrl, apiKey) {
   const { models } = await fetchSiteModels(baseUrl, apiKey);
@@ -400,6 +440,8 @@ module.exports = {
   normalizeUrl,
   // 与 AURE 一致的检测逻辑
   fetchSiteModels,
+  fetchAnthropicModels,
+  fetchModelsForConfig,
   listSiteModels,
   checkApiKey,
   resolveCheapModel,

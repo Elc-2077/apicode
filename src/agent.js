@@ -9,6 +9,7 @@ const Anthropic = require('@anthropic-ai/sdk');
 const { TOOL_SCHEMAS, executeTool } = require('./agent-tools');
 const { buildSkillIndex } = require('./skills');
 const { buildStylePrompt, DEFAULT_STYLE } = require('./styles');
+const { normalizeReasoningEffort, REASONING_META } = require('./reasoning');
 
 // 拼接顺序固定：base → 技能索引 → 风格段落（风格放最后，近因效应最强，且默认风格为空串）
 function buildSystemPrompt(modelName, skills, styleId) {
@@ -47,6 +48,7 @@ class Agent {
     this.maxSteps = config.maxSteps || 25;
     this.skills = Array.isArray(config.skills) ? config.skills : [];
     this.styleId = config.style || DEFAULT_STYLE;
+    this.reasoningEffort = normalizeReasoningEffort(config.reasoningEffort);
 
     // 动态生成系统提示（模型名 + 本机技能索引 + 表达风格）
     this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId);
@@ -117,6 +119,10 @@ class Agent {
         stream: true,
         stream_options: { include_usage: true }
       };
+      // 思考强度：OpenAI 兼容接口用顶层 reasoning_effort（部分推理模型/网关支持）
+      if (this.reasoningEffort !== 'off') {
+        requestOptions.reasoning_effort = this.reasoningEffort === 'max' ? 'high' : this.reasoningEffort;
+      }
 
       // 如果提供了 AbortSignal，传递给请求
       if (hooks.signal) {
@@ -125,7 +131,10 @@ class Agent {
 
       let stream;
       try {
-        stream = await this.client.chat.completions.create(requestOptions);
+        stream = await this._createWithReasoningFallback(
+          (opts) => this.client.chat.completions.create(opts),
+          requestOptions
+        );
       } catch (error) {
         if (error.name === 'AbortError' || error.code === 'ABORT_ERR') {
           return { content: '（请求已中断）', usage: this.usage };
@@ -310,6 +319,13 @@ class Agent {
         tools,
         messages: this.messages
       };
+      // 思考强度：Anthropic 用 extended thinking（budget_tokens 必须小于 max_tokens）
+      if (this.reasoningEffort !== 'off') {
+        const budget = (REASONING_META[this.reasoningEffort] || REASONING_META.medium).budget;
+        if (budget > 0 && budget < requestOptions.max_tokens) {
+          requestOptions.thinking = { type: 'enabled', budget_tokens: budget };
+        }
+      }
 
       // 如果提供了 AbortSignal，传递给请求
       if (hooks.signal) {
@@ -318,7 +334,10 @@ class Agent {
 
       let resp;
       try {
-        resp = await this.client.messages.create(requestOptions);
+        resp = await this._createWithReasoningFallback(
+          (opts) => this.client.messages.create(opts),
+          requestOptions
+        );
       } catch (error) {
         if (error.name === 'AbortError' || error.code === 'ABORT_ERR') {
           return { content: '（请求已中断）', usage: this.usage };
@@ -331,11 +350,14 @@ class Agent {
         this.usage.totalTokens += (resp.usage.input_tokens || 0) + (resp.usage.output_tokens || 0);
       }
 
-      // 收集文字块和工具请求块
+      // 收集文字块和工具请求块（thinking 块通过 onReasoning 展示，原样留在历史里供工具回合回传）
       const toolUses = [];
       let textOut = '';
       for (const block of resp.content) {
         if (block.type === 'text') textOut += block.text;
+        else if (block.type === 'thinking') {
+          if (block.thinking && hooks.onReasoning) hooks.onReasoning(block.thinking);
+        }
         else if (block.type === 'tool_use') toolUses.push(block);
       }
       // 只有当返回了内容块时才写入历史，避免空 content 数组污染历史导致后续 400
@@ -424,6 +446,35 @@ class Agent {
   setStyle(id) {
     this.styleId = id || DEFAULT_STYLE;
     this._syncSystemPrompt();
+  }
+
+  /** 会话中热更新思考强度（off / low / medium / high / max） */
+  setReasoningEffort(level) {
+    this.reasoningEffort = normalizeReasoningEffort(level);
+    return this.reasoningEffort;
+  }
+
+  /**
+   * 带思考参数的请求失败兜底：部分站点不认 reasoning_effort / thinking 参数会返回 400，
+   * 此时去掉思考参数重试一次，避免用户开了思考强度反而完全不能用。
+   */
+  async _createWithReasoningFallback(createFn, requestOptions) {
+    try {
+      return await createFn(requestOptions);
+    } catch (error) {
+      if (error && (error.name === 'AbortError' || error.code === 'ABORT_ERR')) throw error;
+      const hasReasoning = !!requestOptions.reasoning_effort || !!requestOptions.thinking;
+      if (!hasReasoning) throw error;
+      const status = (error && (error.status || error.statusCode)) || (error && error.response && error.response.status);
+      const msg = String((error && error.message) || '');
+      const mentionsParam = /reasoning_effort|thinking|budget_tokens|enable_thinking/i.test(msg)
+        || (/unknown|unrecognized|unsupported|unexpected|invalid/i.test(msg) && /param|field|argument|parameter/i.test(msg));
+      if (status !== 400 || !mentionsParam) throw error;
+      const clean = Object.assign({}, requestOptions);
+      delete clean.reasoning_effort;
+      delete clean.thinking;
+      return await createFn(clean);
+    }
   }
 }
 

@@ -245,12 +245,18 @@ function drawInputRow(W, st, t) {
 function statusChips(st) {
   const s = st.status || {};
   const model = String(s.model || '').length > 26 ? String(s.model).slice(0, 25) + '…' : String(s.model || '');
-  return [
+  const chips = [
     { id: 'model', action: '/model', label: ` model: ${model} ` },
-    { id: 'style', action: '/style', label: ` style: ${s.styleName || 'Code'} ` },
+    { id: 'style', action: '/style', label: ` style: ${s.styleName || 'Code'} ` }
+  ];
+  if (s.reasoning && s.reasoning !== 'off') {
+    chips.push({ id: 'think', action: '/think', label: ` think: ${s.reasoning} ` });
+  }
+  chips.push(
     { id: 'help', action: '/help', label: ' help ' },
     { id: 'clear', action: '/clear', label: ' clear ' }
-  ];
+  );
+  return chips;
 }
 
 function drawStatusRow(W, st, hits, t) {

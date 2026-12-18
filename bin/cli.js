@@ -10,7 +10,7 @@ const term = termkit.terminal;
 const chalk = require('chalk');
 const axios = require('axios');
 const { listApis, addApi, removeApi, loadConfig, saveConfig } = require('../src/config');
-const { testConnection, queryApi, listSiteModels, fetchSiteModels } = require('../src/api');
+const { testConnection, queryApi, listSiteModels, fetchSiteModels, fetchAnthropicModels, fetchModelsForConfig } = require('../src/api');
 const { API_PRESETS } = require('../src/presets');
 const { getStats } = require('../src/tracker');
 const REPLAgentEngine = require('../src/repl-agent-engine');
@@ -19,6 +19,7 @@ const REPLDockUI = require('../src/repl-dock-ui');
 const { discoverSkills, findSkill } = require('../src/skills');
 const skillPanel = require('../src/skill-panel');
 const { listStyles, isValidStyle, styleTag, DEFAULT_STYLE } = require('../src/styles');
+const { REASONING_LEVELS, REASONING_META, normalizeReasoningEffort, listReasoningLevels } = require('../src/reasoning');
 const { bootScreen } = require('../src/boot-anim');
 // 跳转页面的居中排版 + 载入动画（纯观感层，见 src/ui-fx.js 头注释）
 const uifx = require('../src/ui-fx');
@@ -139,8 +140,11 @@ async function startREPL() {
   config.skills = discoverSkills({ rootDir: process.cwd() });
 
   // 读回上次选择的表达风格（必须在建 Agent 之前：风格段落要进首条 system prompt）
-  const savedStyle = String((loadConfig() || {}).style || '').toLowerCase();
+  const savedCfg = loadConfig() || {};
+  const savedStyle = String(savedCfg.style || '').toLowerCase();
   config.style = isValidStyle(savedStyle) ? savedStyle : DEFAULT_STYLE;
+  // 读回上次选择的思考强度（全局偏好，config.json 的 reasoningEffort 字段）
+  config.reasoningEffort = normalizeReasoningEffort(savedCfg.reasoningEffort);
 
   const engine = new REPLAgentEngine(config);
 
@@ -946,12 +950,14 @@ async function addNewAPI() {
     // 检测：和 AURE 一样，GET /models 拉一次。拉到列表 = Key 有效 + 这就是可用模型（OpenAI 兼容）
     // 这段最多要发两次网络请求（/models 失败还会再验活一次），必须给进度反馈，
     // 否则屏幕上只挂着一行静态文字，用户分不清是在跑还是卡死了。
+    // 官方 Anthropic 也支持 GET /v1/models；拿不到时退回这份兜底列表
     const ANTHROPIC_PRESET_MODELS = [
-      'claude-opus-4-1',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+      'claude-fable-5-2',
       'claude-sonnet-4-5',
-      'claude-3-5-sonnet-20241022',
-      'claude-3-5-haiku-20241022',
-      'claude-3-opus-20240229'
+      'claude-opus-4-1'
     ];
 
     let type = 'openai';
@@ -962,13 +968,19 @@ async function addNewAPI() {
       '正在检测该站点可用模型',
       async () => {
         if (preset && preset.type === 'anthropic') {
-          // 官方 Anthropic 没有 /models 接口，直接验活 + 预设模型，不白跑一趟 /models
-          const anthropicTest = await testConnection(baseUrl, apiKey, 'anthropic');
-          if (anthropicTest.status === 'ok') {
+          // 官方 Anthropic：先试 /v1/models 拿最新列表，失败再验活 + 预设兜底
+          probe = await fetchAnthropicModels(baseUrl, apiKey);
+          if (probe.models.length > 0) {
             type = 'anthropic';
-            models = ANTHROPIC_PRESET_MODELS;
+            models = probe.models;
           } else {
-            probe.error = anthropicTest.error || 'Anthropic 接口验活失败';
+            const anthropicTest = await testConnection(baseUrl, apiKey, 'anthropic');
+            if (anthropicTest.status === 'ok') {
+              type = 'anthropic';
+              models = ANTHROPIC_PRESET_MODELS;
+            } else {
+              probe.error = anthropicTest.error || probe.error || 'Anthropic 接口验活失败';
+            }
           }
         } else {
           probe = await fetchSiteModels(baseUrl, apiKey);
@@ -976,11 +988,17 @@ async function addNewAPI() {
             type = 'openai';
             models = probe.models;
           } else {
-            // /models 拿不到：可能是官方 Anthropic（没有 /models 接口），用一次最小 messages 请求验活
-            const anthropicTest = await testConnection(baseUrl, apiKey, 'anthropic');
-            if (anthropicTest.status === 'ok') {
+            // /models 拿不到：可能是 Anthropic 协议（x-api-key 鉴权），先试 /v1/models 再最小请求验活
+            const anthropicProbe = await fetchAnthropicModels(baseUrl, apiKey);
+            if (anthropicProbe.models.length > 0) {
               type = 'anthropic';
-              models = ANTHROPIC_PRESET_MODELS;
+              models = anthropicProbe.models;
+            } else {
+              const anthropicTest = await testConnection(baseUrl, apiKey, 'anthropic');
+              if (anthropicTest.status === 'ok') {
+                type = 'anthropic';
+                models = ANTHROPIC_PRESET_MODELS;
+              }
             }
           }
         }
@@ -1181,7 +1199,7 @@ async function pickModelInteractive(config, engine, ui, keyHandler) {
   term.column(1);
   const probe = await uifx.withLoader(
     '正在获取可用模型',
-    () => fetchSiteModels(config.baseUrl, config.apiKey),
+    () => fetchModelsForConfig(config),
     { tail: 'GET /models' }
   );
   const models = probe.models || [];
@@ -1269,6 +1287,24 @@ function applyStyleChoice(id, engine, ui, config) {
   return true;
 }
 
+function applyReasoningChoice(level, engine, ui, config) {
+  const want = REASONING_LEVELS.includes(level) ? level : normalizeReasoningEffort(level);
+  engine.setReasoningEffort(want);
+  config.reasoningEffort = want;
+  if (ui && typeof ui.setReasoningEffort === 'function') ui.setReasoningEffort(want);
+  else if (ui && ui.config) ui.config.reasoningEffort = want;
+
+  try {
+    const cfg = loadConfig() || {};
+    saveConfig({ ...cfg, reasoningEffort: want });
+  } catch (e) {
+    ui.showError(`思考强度已在本次会话生效，但保存偏好失败：${e.message}`);
+  }
+  const meta = REASONING_META[want];
+  ui.showInfo(`思考强度已设为 ${want}${meta ? '（' + meta.desc + '）' : ''}；下一轮请求生效，/think 可再选`);
+  return want;
+}
+
 /**
  * 处理命令（固定输入框模式）
  * @param {{report:(r:any)=>void, pickStyle?:()=>boolean, softExit?:()=>void}} skillUi 由 startREPL 注入：
@@ -1285,6 +1321,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /help   - 显示帮助'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
+      ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / max；直接回车弹选择面板）'));
       ui.print(chalk.gray('  /style  - 切换表达风格（直接回车弹选择面板 ↑↓ 选；也可 /style neko、/style code）'));
       ui.print(chalk.gray('            /style neko → 🐱 猫娘模式（只改说话语气，代码能力不变）'));
       ui.print(chalk.gray('            /style code → 切回默认技术风格'));
@@ -1321,6 +1358,35 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
         ui.config.model = target;
         ui.showInfo('已切换到模型: ' + target);
       }
+      break;
+    }
+
+    case '/think':
+    case '/reasoning': {
+      const arg = parts.slice(1).join(' ').trim().toLowerCase();
+      const cur = normalizeReasoningEffort(engine.getReasoningEffort ? engine.getReasoningEffort() : config.reasoningEffort);
+      if (!arg) {
+        if (typeof skillUi.pickThink === 'function') {
+          await skillUi.pickThink();
+          break;
+        }
+        ui.print(chalk.cyan('\n思考强度（reasoning effort）:'));
+        listReasoningLevels().forEach(l => {
+          const mark = l.id === cur ? chalk.green('▶ ') : '  ';
+          ui.print(mark + chalk.white(l.name) + chalk.gray(' — ' + l.desc + '  （/think ' + l.id + '）'));
+        });
+        ui.showInfo('当前思考强度：' + cur + '；切换后自动记住（config.json 的 reasoningEffort 字段）');
+        break;
+      }
+      let level = arg;
+      if (/^\d+$/.test(arg)) {
+        level = REASONING_LEVELS[Number(arg) - 1];
+        if (!level) { ui.showError(`编号超出范围，可选：1-${REASONING_LEVELS.length}（${REASONING_LEVELS.join(' / ')}）`); break; }
+      } else if (!REASONING_LEVELS.includes(arg)) {
+        ui.showError(`未知思考强度「${arg}」。可选：${REASONING_LEVELS.join(' / ')}`);
+        break;
+      }
+      applyReasoningChoice(level, engine, ui, config);
       break;
     }
 
@@ -1548,6 +1614,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/help', desc: '显示帮助' },
   { cmd: '/clear', desc: '清空会话' },
   { cmd: '/model', desc: '查看/切换模型' },
+  { cmd: '/think', desc: '调整思考强度（off/low/medium/high/max）' },
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
   { cmd: '/exit', desc: '返回对话界面（会话保留）' },
@@ -1640,11 +1707,26 @@ async function startDockREPL(config, engine) {
       applyStyleChoice(it.id, engine, ui, config);
       return true;
     },
+    pickThink: async () => {
+      const cur = normalizeReasoningEffort(engine.getReasoningEffort ? engine.getReasoningEffort() : config.reasoningEffort);
+      const items = listReasoningLevels().map(l => ({
+        type: 'choice',
+        id: l.id,
+        label: l.name + (l.id === cur ? '（当前）' : ''),
+        desc: l.desc
+      }));
+      const it = await ui.pick(items, '思考强度 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
+      if (!it) {
+        ui.showInfo('已取消，仍使用: ' + cur);
+        return;
+      }
+      applyReasoningChoice(it.id, engine, ui, config);
+    },
     pickModel: async () => {
       ui.setBusy(true, '获取模型列表');
       let probe = { models: [], error: null };
       try {
-        probe = await fetchSiteModels(config.baseUrl, config.apiKey);
+        probe = await fetchModelsForConfig(config);
       } catch (e) {
         probe = { models: [], error: e.message };
       }

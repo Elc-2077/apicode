@@ -18,7 +18,8 @@ class REPLAgentEngine {
       type: config.type,
       rootDir: process.cwd(), // 当前工作目录
       skills: Array.isArray(config.skills) ? config.skills : [], // 本机技能表（进 system prompt + 供 load_skill 查表）
-      style: config.style || 'code' // 表达风格（只追加提示词末尾的风格段落）
+      style: config.style || 'code', // 表达风格（只追加提示词末尾的风格段落）
+      reasoningEffort: config.reasoningEffort || 'off' // 思考强度
     });
 
     // 会话统计
@@ -256,7 +257,8 @@ class REPLAgentEngine {
       type: this.config.type,
       rootDir: process.cwd(),
       skills: Array.isArray(this.config.skills) ? this.config.skills : [],
-      style: this.config.style || 'code'
+      style: this.config.style || 'code',
+      reasoningEffort: this.config.reasoningEffort || 'off'
     });
     // 恢复上下文：Anthropic 直接沿用；OpenAI 保留新模型的 system 提示再接上旧对话
     if (prevMessages && prevMessages.length) {
@@ -293,6 +295,21 @@ class REPLAgentEngine {
 
   getStyle() {
     return this.config.style || 'code';
+  }
+
+  /**
+   * 切换思考强度（/think）：透传给 Agent，下一轮请求生效。
+   * 属于当前会话设置，另由 cli 写入 config.json 作为全局偏好。
+   */
+  setReasoningEffort(level) {
+    const want = level || 'off';
+    this.config.reasoningEffort = want;
+    if (this.agent) this.agent.setReasoningEffort(want);
+    return this.agent ? this.agent.reasoningEffort : want;
+  }
+
+  getReasoningEffort() {
+    return this.config.reasoningEffort || 'off';
   }
 }
 

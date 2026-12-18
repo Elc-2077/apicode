@@ -29,13 +29,15 @@ const {
   RESET, wrapAnsi, clipPlain, styleText, gradientText, mixHex
 } = require('./tui/ansi');
 const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
+const { normalizeDroppedText } = require('./file-drop');
+const { normalizeReasoningEffort } = require('./reasoning');
 const {
   PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, renderFrame, confirmLayout
 } = require('./tui/dock-renderer');
 
 const FRAME_MS = 33;          // 动画帧间隔（约 30fps）
 const WHEEL_LINES = 3;
-const HOVER_CHIPS = ['model', 'style', 'help', 'clear'];
+const HOVER_CHIPS = ['model', 'style', 'think', 'help', 'clear'];
 const CONFIRM_IDS = ['y', 'n', 'a'];
 
 // 输入框占位提示（纯 ASCII / 中文，宽度由 visWidth 统一计算）
@@ -89,8 +91,9 @@ class REPLDockUI {
     this.activity = 0;        // 刚敲过键的余温（0..1，用于输入框描边高亮）
     this.lastKeyAt = 0;
     this.inputScroll = 0;     // 输入框水平滚动起点（显示列）
-    this.chipsHover = { model: 0, style: 0, help: 0, clear: 0 };
-    this.chipTarget = { model: 0, style: 0, help: 0, clear: 0 };
+    this.chipsHover = { model: 0, style: 0, think: 0, help: 0, clear: 0 };
+    this.chipTarget = { model: 0, style: 0, think: 0, help: 0, clear: 0 };
+    this.reasoningEffort = normalizeReasoningEffort(this.config.reasoningEffort);
 
     this.panel = {
       items: [], sel: -1, win: 0, dismissed: false, total: 0, query: '',
@@ -364,6 +367,12 @@ class REPLDockUI {
     this._dirty = true;
   }
 
+  setReasoningEffort(level) {
+    this.reasoningEffort = normalizeReasoningEffort(level);
+    this.config.reasoningEffort = this.reasoningEffort;
+    this._dirty = true;
+  }
+
   // ─────────────────────────── 忙碌 / 确认 / 二级选择 ───────────────────────────
 
   setBusy(on, label) {
@@ -623,6 +632,7 @@ class REPLDockUI {
       status: {
         model: this.config.model || '',
         styleName: styleTag(this.styleId),
+        reasoning: this.reasoningEffort,
         sessionTokens: (s.totalTokens || 0).toLocaleString(),
         sessionCost: (s.cost || 0).toFixed(4),
         scroll: this.scroll
@@ -784,7 +794,12 @@ class REPLDockUI {
       const it = this.panel.items[Math.max(0, this.panel.sel)];
       if (it) { this._acceptPanelItem(it); return; }
     }
-    const text = raw.trim();
+    // 拖拽文件进输入框 / 粘贴文件路径：把存在的本地路径规范成绝对路径（含空格时加引号）
+    let text = raw.trim();
+    try {
+      const dropped = normalizeDroppedText(text, { cwd: process.cwd() });
+      if (dropped.paths.length) text = dropped.text;
+    } catch (e) { /* 规范化失败就按原文提交 */ }
     this.input.pushHistory(text);
     this.input.clear();
     this.inputScroll = 0;
@@ -1072,7 +1087,7 @@ class REPLDockUI {
       return;
     }
     if (hit && hit.kind === 'chip') {
-      const action = { model: '/model', style: '/style', help: '/help', clear: '/clear' }[hit.payload];
+      const action = { model: '/model', style: '/style', think: '/think', help: '/help', clear: '/clear' }[hit.payload];
       if (action) {
         this.input.clear();
         this.inputScroll = 0;
