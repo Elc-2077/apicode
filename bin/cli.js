@@ -20,10 +20,11 @@ const { discoverSkills, findSkill } = require('../src/skills');
 const skillPanel = require('../src/skill-panel');
 const { listStyles, isValidStyle, styleTag, DEFAULT_STYLE } = require('../src/styles');
 const { REASONING_LEVELS, REASONING_META, normalizeReasoningEffort, listReasoningLevels } = require('../src/reasoning');
+const { MODES, MODES_META, normalizeMode, listModes, isValidMode } = require('../src/modes');
+const { loadMcpServers } = require('../src/mcp');
 const { newSessionId, makeTitle, saveSession, loadSession, listSessions, formatTime } = require('../src/sessions');
-const { bootScreen } = require('../src/boot-anim');
 const { startAutoUpdate } = require('../src/updater');
-// 跳转页面的居中排版 + 载入动画（纯观感层，见 src/ui-fx.js 头注释）
+// 跳转页面的居中排版 + 主题色（纯观感层，见 src/ui-fx.js 头注释；开屏与跳转动画已取消）
 const uifx = require('../src/ui-fx');
 const readline = require('readline');
 const fs = require('fs');
@@ -111,9 +112,7 @@ startREPL();
 async function startREPL() {
   term.clear();
 
-  // APICode 开屏动画（非 TTY / --no-anim / 终端小于 80×30 时自动降级为一行纯文本）
-  await bootScreen({ version: require('../package.json').version });
-
+  // 开屏动画已取消：直接进入配置选择
   // 选择或添加 API 配置
   const apiConfig = await selectOrAddAPI();
 
@@ -147,6 +146,10 @@ async function startREPL() {
   config.style = isValidStyle(savedStyle) ? savedStyle : DEFAULT_STYLE;
   // 读回上次选择的思考强度（全局偏好，config.json 的 reasoningEffort 字段）
   config.reasoningEffort = normalizeReasoningEffort(savedCfg.reasoningEffort);
+  // 读回上次选择的运行模式（default / auto / plan，config.json 的 mode 字段）
+  config.mode = normalizeMode(savedCfg.mode);
+  // 上下文自动压缩阈值（默认 726K，可在 config.json 用 compactThreshold 覆盖）
+  if (savedCfg.compactThreshold) config.compactThreshold = savedCfg.compactThreshold;
   // 自动检查更新/自动下载开关（config.json 的 autoUpdate 字段，默认开启）
   config.autoUpdate = savedCfg.autoUpdate !== false;
 
@@ -176,6 +179,11 @@ async function startREPL() {
   if (config.style !== DEFAULT_STYLE) {
     ui.showInfo(`当前风格：${styleTag(config.style)}（只改表达方式，代码能力与危险操作确认不变；/style code 切回）`);
   }
+  if (config.mode !== 'default') {
+    ui.showInfo(`当前运行模式：${config.mode}（${(MODES_META[config.mode] || {}).desc || ''}；/mod 可切换）`);
+  }
+  notifyStartupContext(engine, ui);
+  bootMcpAsync(engine, ui);
 
   // 启动后异步检查更新，发现新版本自动后台下载安装（不阻塞界面）
   startAutoUpdate({
@@ -674,41 +682,36 @@ function printCenteredPrompt(pad, text, decorate) {
 async function selectModelForExisting(apiConfig) {
   term.clear();
 
-  // 拉模型列表可能要几秒（站点慢时更久），包在载入动画里，避免屏幕空着发呆
+  // 拉模型列表可能要几秒（站点慢时更久），显示一行静态等待提示，避免屏幕空着发呆
   const probe = await uifx.withLoader(
     '正在获取可用模型列表',
-    () => fetchSiteModels(apiConfig.baseUrl, apiConfig.apiKey),
-    { tail: 'GET /models' }
+    () => fetchSiteModels(apiConfig.baseUrl, apiConfig.apiKey)
   );
   const models = probe.models;
 
   if (models.length === 0) {
     term.clear();
-    uifx.outLine(chalk.red('❌ 无法从站点获取模型列表'));
+    uifx.printBrand('无法获取模型列表');
+    uifx.outLine(uifx.T.err('✗ 无法从站点获取模型列表'));
     console.log();
-    uifx.outLine(chalk.yellow(`原因: ${probe.error || '未知'}`));
+    uifx.outLine(uifx.T.dim(`原因: ${probe.error || '未知'}`));
     console.log();
-    uifx.outLine(chalk.yellow('按任意键返回...'));
+    uifx.outLine(uifx.T.warn('按任意键返回...'));
     await term.inputField({ cancelable: false }).promise;
     return await selectOrAddAPI();
   }
 
   term.clear();
-  uifx.outLine(chalk.green(`✓ 已获取站点可用模型（共 ${models.length} 个）`));
-  console.log();
-
-  await uifx.transition('正在加载模型列表');
-
-  term.clear();
-  uifx.outLine(chalk.cyan(`选择模型（${apiConfig.name} - 共 ${models.length} 个）：`));
+  uifx.printBrand(`选择模型 · ${apiConfig.name}`);
+  uifx.outLine(uifx.T.ok(`✓ 已获取站点可用模型（共 ${models.length} 个）`));
   console.log();
 
   // 整块居中：编号列与模型名列各自成列，块整体平移到屏幕中央
-  const rows = models.map((m, index) => `  ${String(index + 1).padStart(2)}. ${m}`);
+  const rows = models.map((m, index) => `  ${uifx.T.faint(String(index + 1).padStart(2))}. ${uifx.T.text(m)}`);
   const pad = printCentered(rows);
 
   console.log();
-  printCenteredPrompt(pad, '请选择 (1-' + models.length + '): ', chalk.green);
+  printCenteredPrompt(pad, '请选择 (1-' + models.length + '): ', (s) => uifx.T.accent.bold(s));
 
   const response = await term.inputField({ cancelable: false }).promise;
   const choice = parseInt(response);
@@ -730,27 +733,26 @@ async function selectOrAddAPI() {
 
   if (apis.length === 0) {
     term.clear();
-    uifx.outLine(chalk.yellow('未找到已保存的 API 配置，请添加一个：'));
+    uifx.printBrand('添加 API 配置');
+    uifx.outLine(uifx.T.warn('未找到已保存的 API 配置，请添加一个：'));
     console.log();
-    await uifx.transition('正在进入配置向导');
     return await addNewAPI();
   }
 
   term.clear();
-  uifx.outLine(chalk.cyan('选择一个 API 配置'));
-  console.log();
+  uifx.printBrand('选择一个 API 配置');
 
   const rows = [
-    ...apis.map((api, index) => `  ${String(index + 1).padStart(2)}. ${api.name} - ${api.baseUrl}`),
-    `  ${String(apis.length + 1).padStart(2)}. 添加新配置`,
-    `  ${String(apis.length + 2).padStart(2)}. 删除配置`,
-    `   0. 退出`
+    ...apis.map((api, index) => `  ${uifx.T.faint(String(index + 1).padStart(2))}. ${uifx.T.text(api.name)} ${uifx.T.dim('— ' + api.baseUrl)}`),
+    `  ${uifx.T.faint(String(apis.length + 1).padStart(2))}. ${uifx.T.text('添加新配置')}`,
+    `  ${uifx.T.faint(String(apis.length + 2).padStart(2))}. ${uifx.T.text('删除配置')}`,
+    `   ${uifx.T.faint('0')}. ${uifx.T.dim('退出')}`
   ];
 
   const pad = printCentered(rows);
 
   console.log();
-  printCenteredPrompt(pad, '请选择 (0-' + (apis.length + 2) + '): ', chalk.green);
+  printCenteredPrompt(pad, '请选择 (0-' + (apis.length + 2) + '): ', (s) => uifx.T.accent.bold(s));
 
   const response = await term.inputField({ cancelable: true }).promise;
   const choice = parseInt(response);
@@ -762,12 +764,10 @@ async function selectOrAddAPI() {
   }
 
   if (choice === apis.length + 1) {
-    await uifx.transition('正在进入配置向导');
     return await addNewAPI();
   }
 
   if (choice === apis.length + 2) {
-    await uifx.transition('正在进入删除配置');
     return await deleteAPI();
   }
 
@@ -786,24 +786,24 @@ async function deleteAPI() {
 
   if (apis.length === 0) {
     term.clear();
-    uifx.outLine(chalk.red('没有可删除的配置'));
+    uifx.printBrand('删除 API 配置');
+    uifx.outLine(uifx.T.err('没有可删除的配置'));
     await new Promise(resolve => setTimeout(resolve, 1500));
     return await selectOrAddAPI();
   }
 
   term.clear();
-  uifx.outLine(chalk.red.bold('删除 API 配置'));
-  console.log();
+  uifx.printBrand('删除 API 配置');
 
   const rows = [
-    ...apis.map((api, index) => `  ${String(index + 1).padStart(2)}. ${api.name} - ${api.baseUrl}`),
-    `   0. 返回`
+    ...apis.map((api, index) => `  ${uifx.T.faint(String(index + 1).padStart(2))}. ${uifx.T.text(api.name)} ${uifx.T.dim('— ' + api.baseUrl)}`),
+    `   ${uifx.T.faint('0')}. ${uifx.T.dim('返回')}`
   ];
 
   const pad = printCentered(rows);
 
   console.log();
-  printCenteredPrompt(pad, '请选择要删除的配置 (0-' + apis.length + '): ', chalk.yellow);
+  printCenteredPrompt(pad, '请选择要删除的配置 (0-' + apis.length + '): ', (s) => uifx.T.warn.bold(s));
 
   const response = await term.inputField({ cancelable: true }).promise;
   const choice = parseInt(response);
@@ -811,24 +811,22 @@ async function deleteAPI() {
   term('\n\n');
 
   if (isNaN(choice) || choice === 0) {
-    await uifx.transition('正在返回配置列表');
     return await selectOrAddAPI();
   }
 
   if (choice >= 1 && choice <= apis.length) {
     const api = apis[choice - 1];
-    printCenteredPrompt(pad, `确认删除 "${api.name}"? (y/N): `, chalk.red);
+    printCenteredPrompt(pad, `确认删除 "${api.name}"? (y/N): `, (s) => uifx.T.err.bold(s));
     const confirm = await term.inputField({ cancelable: false }).promise;
 
     if (confirm.toLowerCase() === 'y' || confirm.toLowerCase() === 'yes') {
       removeApi(api.name);
       console.log();
-      uifx.outLine(chalk.green(`✓ 已删除 "${api.name}"`));
+      uifx.outLine(uifx.T.ok(`✓ 已删除 "${api.name}"`));
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
   }
 
-  await uifx.transition('正在返回配置列表');
   return await selectOrAddAPI();
 }
 
@@ -838,23 +836,23 @@ async function deleteAPI() {
  */
 async function pickPreset() {
   term.clear();
-  term.cyan.bold('\n  选择服务商 ');
-  term.gray('（自动填好请求地址，省得手敲；也可选「自定义」自己填）\n\n');
+  term(uifx.T.accent.bold('\n  ▌ 选择服务商 '));
+  term(uifx.T.dim('（自动填好请求地址，省得手敲；也可选「自定义」自己填）\n\n'));
 
   API_PRESETS.forEach((p, i) => {
     const num = String(i + 1).padStart(2);
-    term(`  ${num}. `);
-    term.white(p.name);
-    term.gray(`  ${p.baseUrl}`);
-    if (p.note) term.yellow(`  ${p.note}`);
+    term(uifx.T.faint(`  ${num}. `));
+    term(uifx.T.text(p.name));
+    term(uifx.T.dim(`  ${p.baseUrl}`));
+    if (p.note) term(uifx.T.warn(`  ${p.note}`));
     term('\n');
   });
 
   term('\n');
-  term.green('   0. ');
-  term.white('自定义（手动填写请求地址）\n\n');
+  term(uifx.T.accent('   0. '));
+  term(uifx.T.text('自定义（手动填写请求地址）\n\n'));
 
-  term.green(`请选择 (0-${API_PRESETS.length}，直接回车=自定义): `);
+  term(uifx.T.accent(`请选择 (0-${API_PRESETS.length}，直接回车=自定义): `));
   const response = await term.inputField({ cancelable: false }).promise;
   term('\n');
 
@@ -875,39 +873,20 @@ async function addNewAPI() {
 
     term.clear();
 
-    // 居中显示 Logo —— 宽高一律按**显示列**算：
-    // 原先硬编码 logoWidth = 58，而这块 logo 实际只有 53 列，整体左偏 3 列；
-    // 标题又用 String.length 居中，「AI 对话 CLI 工具 - 配置 API」里的中文占 2 列，
-    // 于是标题比 logo 又偏出去一截。现在两者共用同一个真实宽度。
-    const logoLines = [
-      '  █████╗ ██████╗ ██╗ ██████╗ ██████╗ ██████╗ ███████╗',
-      ' ██╔══██╗██╔══██╗██║██╔════╝██╔═══██╗██╔══██╗██╔════╝',
-      ' ███████║██████╔╝██║██║     ██║   ██║██║  ██║█████╗  ',
-      ' ██╔══██║██╔═══╝ ██║██║     ██║   ██║██║  ██║██╔══╝  ',
-      ' ██║  ██║██║     ██║╚██████╗╚██████╔╝██████╔╝███████╗',
-      ' ╚═╝  ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝'
-    ];
-
-    // 整块按显示列居中；窄终端下补白退化为空串（见 ui-fx.padWidth），
-    // 每行再裁到终端宽度内 —— 这里全用 moveTo(x, y) 的**绝对行号**排版，
-    // 只要有任意一行折行，下面的输入框就会整体盖错位置，所以绝不能让它折。
+    // 品牌页头（lusion 风格：橙色竖块 + 粗体字标 + 细横线），替代原来的 ASCII 大 Logo。
+    // 宽高一律按**显示列**算；这里全用 moveTo(x, y) 的**绝对行号**排版，
+    // 只要有任意一行折行，下面的输入框就会整体盖错位置，所以每行都裁到终端宽度内。
     const cols = term.width || 80;
-    const logoPad = uifx.padWidth(logoLines, cols);
-    const startX = logoPad.length + 1;
-    const room = Math.max(8, cols - logoPad.length - 1);
+    const brand = uifx.brandLines({ title: '配置 API' });
+    const brandPad = uifx.padWidth(brand, cols);
+    const startX = brandPad.length + 1;
+    const room = Math.max(8, cols - brandPad.length - 1);
     let y = 3;
 
-    logoLines.forEach(line => {
+    brand.forEach(line => {
       term.moveTo(startX, y++);
-      term.cyan.bold(uifx.clipFor(line, room));
+      term(uifx.clipFor(line, room));
     });
-
-    y += 2;
-    const centerText = 'AI 对话 CLI 工具 - 配置 API';
-    const textPad = logoPad.length + 1 +
-      Math.max(0, Math.floor((uifx.lineWidth(logoLines[0]) - uifx.lineWidth(centerText)) / 2));
-    term.moveTo(textPad, y);
-    term.white(uifx.clipFor(centerText, Math.max(8, cols - textPad)));
 
     y += 3;
 
@@ -917,7 +896,7 @@ async function addNewAPI() {
 
     // 站点名称输入框
     term.moveTo(boxStartX, y);
-    term.gray('站点名称');
+    term(uifx.T.dim('站点名称'));
     drawRoundedBox(boxStartX, y + 1, boxWidth, 3);
     term.moveTo(boxStartX + 2, y + 2);
     const name = await term.inputField({
@@ -929,11 +908,11 @@ async function addNewAPI() {
 
     // 请求地址输入框（选了预设就自动填好，可直接回车或再修改）
     term.moveTo(boxStartX, y);
-    term.gray('请求地址');
+    term(uifx.T.dim('请求地址'));
     if (preset) {
-      term.gray('  ← ');
-      term.green(preset.name);
-      term.gray(preset.note ? `  ${preset.note}` : '');
+      term(uifx.T.faint('  ← '));
+      term(uifx.T.ok(preset.name));
+      term(uifx.T.faint(preset.note ? `  ${preset.note}` : ''));
     }
     drawRoundedBox(boxStartX, y + 1, boxWidth, 3);
     term.moveTo(boxStartX + 2, y + 2);
@@ -947,7 +926,7 @@ async function addNewAPI() {
 
     // API Key 输入框
     term.moveTo(boxStartX, y);
-    term.gray('API Key');
+    term(uifx.T.dim('API Key'));
     drawRoundedBox(boxStartX, y + 1, boxWidth, 3);
     term.moveTo(boxStartX + 2, y + 2);
     const apiKey = await term.inputField({
@@ -1014,37 +993,37 @@ async function addNewAPI() {
           }
         }
       },
-      // 缩进到外框左边界：动画原地重画用的是「回列首 + 擦整行」，
+      // 缩进到外框左边界：静态提示原地擦除用的是「回列首 + 擦整行」，
       // 带缩进才不会把左边框那一列擦掉。
-      { indent: ' '.repeat(boxStartX), tail: 'GET /models' }
+      { indent: ' '.repeat(boxStartX) }
     );
 
     if (models.length === 0) {
       // 两条路都失败：把真实原因显示出来（401/403/超时/返回网页 等），不再只说「无法获取」
       term.moveTo(boxStartX, y);
-      term.red.bold('❌ 检测失败: ');
-      term.red(probe.error || '无法连接该站点');
+      term(uifx.T.err.bold('✗ 检测失败: '));
+      term(uifx.T.err(probe.error || '无法连接该站点'));
 
       y += 2;
       term.moveTo(boxStartX, y);
-      term.yellow('提示：确认 baseUrl 是 API 根地址（多数需带 /v1）、Key 正确、本地网络可直连该站点');
+      term(uifx.T.warn('提示：确认 baseUrl 是 API 根地址（多数需带 /v1）、Key 正确、本地网络可直连该站点'));
 
       y += 2;
       term.moveTo(boxStartX, y);
-      term.yellow('按任意键返回重新填写...');
+      term(uifx.T.warn('按任意键返回重新填写...'));
 
       await term.inputField({ cancelable: false }).promise;
       continue; // 重新开始填写
     }
 
     term.moveTo(boxStartX, y);
-    term.green.bold('✅ 连接成功！');
+    term(uifx.T.ok.bold('✓ 连接成功'));
 
     // 接口协议（决定用哪个端点/鉴权方式，不是模型）
     const detectedType = type === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容';
     y += 1;
     term.moveTo(boxStartX, y);
-    term.gray(`接口协议: ${detectedType}  |  可用模型: ${models.length} 个`);
+    term(uifx.T.dim(`接口协议: ${detectedType}  |  可用模型: ${models.length} 个`));
     y += 1;
 
     // 直接从站点列出的可用模型里选（和 AURE 一致：信任 /models 这份列表）
@@ -1076,14 +1055,13 @@ async function addNewAPI() {
  */
 async function selectFromModelList(models, title) {
   term.clear();
-  uifx.outLine(chalk.cyan.bold(title || '选择模型'));
-  console.log();
+  uifx.printBrand(title || '选择模型');
 
-  const rows = models.map((m, index) => `  ${String(index + 1).padStart(2)}. ${m}`);
+  const rows = models.map((m, index) => `  ${uifx.T.faint(String(index + 1).padStart(2))}. ${uifx.T.text(m)}`);
   const pad = printCentered(rows);
 
   console.log();
-  printCenteredPrompt(pad, `请选择要使用的模型 (1-${models.length}): `, chalk.green);
+  printCenteredPrompt(pad, `请选择要使用的模型 (1-${models.length}): `, (s) => uifx.T.accent.bold(s));
   const choice = await term.inputField({ cancelable: false }).promise;
   const idx = parseInt(choice);
   term('\n\n');
@@ -1098,25 +1076,26 @@ async function selectFromModelList(models, title) {
  * 绘制圆角框
  */
 function drawRoundedBox(x, y, width, height) {
+  const line = (s) => term(uifx.T.faint(s));
   // 顶部边框
   term.moveTo(x, y);
-  term.gray('╭');
-  term.gray('─'.repeat(width - 2));
-  term.gray('╮');
+  line('╭');
+  line('─'.repeat(width - 2));
+  line('╮');
 
   // 中间内容区域
   for (let i = 1; i < height - 1; i++) {
     term.moveTo(x, y + i);
-    term.gray('│');
+    line('│');
     term.moveTo(x + width - 1, y + i);
-    term.gray('│');
+    line('│');
   }
 
   // 底部边框
   term.moveTo(x, y + height - 1);
-  term.gray('╰');
-  term.gray('─'.repeat(width - 2));
-  term.gray('╯');
+  line('╰');
+  line('─'.repeat(width - 2));
+  line('╯');
 }
 
 /**
@@ -1205,13 +1184,12 @@ async function selectModel(apiConfig) {
  * 运行菜单期间临时摘掉 REPL 的按键监听，避免与菜单抢按键，结束后再装回去。
  */
 async function pickModelInteractive(config, engine, ui, keyHandler) {
-  // 拉列表期间给个载入动画；完成/失败都会把那一行擦干净再往下走
+  // 拉列表期间只显示一行静态提示；完成/失败都会把那一行擦干净再往下走
   term.eraseLine();
   term.column(1);
   const probe = await uifx.withLoader(
     '正在获取可用模型',
-    () => fetchModelsForConfig(config),
-    { tail: 'GET /models' }
+    () => fetchModelsForConfig(config)
   );
   const models = probe.models || [];
   if (models.length === 0) {
@@ -1224,7 +1202,7 @@ async function pickModelInteractive(config, engine, ui, keyHandler) {
   const curIndex = Math.max(0, models.indexOf(config.model));
   const items = models.map((m, i) => `${i + 1}. ${m}` + (m === config.model ? '  (当前)' : ''));
 
-  // 提示行：同一行先擦掉载入动画的残留，再居中打出提示。
+  // 提示行：同一行先擦掉等待提示的残留，再居中打出提示。
   // 这条提示是最长的一行，窄终端下必须裁剪 —— 折行会把 singleColumnMenu 的行记账打乱。
   // 颜色码在量宽时会被剥掉，所以先拼彩色串、再整体裁一次即可（不能分两段各裁各的预算）。
   term.eraseLine();
@@ -1232,7 +1210,7 @@ async function pickModelInteractive(config, engine, ui, keyHandler) {
   const hintText = '选择模型（↑↓ 移动，回车确认，1-9 直接选，ESC 取消）';
   const hintPad = uifx.padWidth([hintText, ...items]);
   console.log(hintPad + uifx.clipFor(
-    chalk.cyan('选择模型') + chalk.gray('（↑↓ 移动，回车确认，1-9 直接选，ESC 取消）'),
+    uifx.T.accent.bold('选择模型') + uifx.T.dim('（↑↓ 移动，回车确认，1-9 直接选，ESC 取消）'),
     Math.max(8, (term.width || 80) - hintPad.length)
   ));
 
@@ -1298,6 +1276,48 @@ function applyStyleChoice(id, engine, ui, config) {
   return true;
 }
 
+/** 启动时提示自动加载的 AGENTS.md（项目规范）与默认自动压缩阈值 */
+function notifyStartupContext(engine, ui) {
+  try {
+    const ag = typeof engine.getAgentsMd === 'function' ? engine.getAgentsMd() : null;
+    if (ag && ag.files && ag.files.length) {
+      const names = ag.files.map(f => f.name + '（' + f.path + '）').join('、');
+      ui.showInfo(`已自动加载项目规范 ${names}（${ag.chars} 字符，已写入 system prompt）`);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+/** 后台连接 MCP 服务（有配置时才提示；不阻塞界面启动） */
+function bootMcpAsync(engine, ui) {
+  let defs = {};
+  try { defs = loadMcpServers(process.cwd(), loadConfig() || {}); } catch (e) { defs = {}; }
+  if (!Object.keys(defs).length || typeof engine.startMcp !== 'function') return;
+  engine.startMcp().then((r) => {
+    try {
+      if (r.connected > 0) ui.showInfo(`MCP 已连接 ${r.connected} 个服务，共 ${r.tools} 个外部工具（/mcp 查看）`);
+      else if (r.failed > 0) ui.showError(`${r.failed} 个 MCP 服务连接失败（/mcp 查看详情）`);
+    } catch (e) { /* ignore */ }
+  }).catch((e) => { try { ui.showError('MCP 启动失败: ' + (e && e.message ? e.message : e)); } catch (e2) { /* ignore */ } });
+}
+
+function applyModeChoice(mode, engine, ui, config) {
+  const want = normalizeMode(mode);
+  engine.setMode(want);
+  config.mode = want;
+  if (ui && typeof ui.setMode === 'function') ui.setMode(want);
+  else if (ui && ui.config) ui.config.mode = want;
+
+  try {
+    const cfg = loadConfig() || {};
+    saveConfig({ ...cfg, mode: want });
+  } catch (e) {
+    ui.showError(`运行模式已在本次会话生效，但保存偏好失败：${e.message}`);
+  }
+  const meta = MODES_META[want];
+  ui.showInfo(`运行模式已设为 ${want}${meta ? '（' + meta.desc + '）' : ''}；下一轮请求生效，/mod 可再选`);
+  return want;
+}
+
 function applyReasoningChoice(level, engine, ui, config) {
   const want = REASONING_LEVELS.includes(level) ? level : normalizeReasoningEffort(level);
   engine.setReasoningEffort(want);
@@ -1333,6 +1353,10 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
       ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / xhigh；直接回车弹选择面板）'));
+      ui.print(chalk.gray('  /mod    - 运行模式（default 逐条确认 / auto 自动批准 / plan 只读计划；直接回车弹选择面板）'));
+      ui.print(chalk.gray('  /compact - 手动压缩上下文为摘要（对话估算超过 726K tokens 时自动压缩）'));
+      ui.print(chalk.gray('  /rollback - 回滚本会话修改过的文件（恢复到修改前的原始备份）'));
+      ui.print(chalk.gray('  /mcp    - MCP 外部服务状态（/mcp reload 重新加载；连接 IDE/画图/剪辑/PCB 等工具）'));
       ui.print(chalk.gray('  /style  - 切换表达风格（直接回车弹选择面板 ↑↓ 选；也可 /style neko、/style code）'));
       ui.print(chalk.gray('            /style neko → 🐱 猫娘模式（只改说话语气，代码能力不变）'));
       ui.print(chalk.gray('            /style code → 切回默认技术风格'));
@@ -1418,6 +1442,94 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
         break;
       }
       applyReasoningChoice(level, engine, ui, config);
+      break;
+    }
+
+    case '/mod':
+    case '/mode': {
+      const arg = parts.slice(1).join(' ').trim().toLowerCase();
+      const cur = normalizeMode(engine.getMode ? engine.getMode() : config.mode);
+      if (!arg) {
+        if (typeof skillUi.pickMode === 'function') {
+          await skillUi.pickMode();
+          break;
+        }
+        ui.print(chalk.cyan('\n运行模式:'));
+        listModes().forEach(m => {
+          const mark = m.id === cur ? chalk.green('▶ ') : '  ';
+          ui.print(mark + chalk.white(m.name) + chalk.gray(' — ' + m.desc + '  （/mod ' + m.id + '）'));
+        });
+        ui.showInfo('当前运行模式：' + cur + '；切换后自动记住（config.json 的 mode 字段）');
+        break;
+      }
+      let id = arg;
+      if (/^\d+$/.test(arg)) {
+        const picked = listModes()[Number(arg) - 1];
+        id = picked ? picked.id : '';
+        if (!id) { ui.showError(`编号超出范围，可选：1-${MODES.length}（${MODES.join(' / ')}）`); break; }
+      }
+      if (!isValidMode(id)) {
+        ui.showError(`未知模式「${arg}」。可选：${MODES.join(' / ')}`);
+        break;
+      }
+      applyModeChoice(id, engine, ui, config);
+      break;
+    }
+
+    case '/compact': {
+      try {
+        if (typeof ui.setBusy === 'function') ui.setBusy(true, '压缩上下文');
+        const res = await engine.compact();
+        if (typeof ui.setBusy === 'function') ui.setBusy(false);
+        ui.showInfo(`已压缩上下文：约 ${Math.round(res.beforeTokens / 1000)}K → ${Math.round(res.afterTokens / 1000)}K tokens（${res.beforeMessages} 条 → ${res.afterMessages} 条消息），摘要已替换旧历史`);
+        if (typeof skillUi.onCompact === 'function') skillUi.onCompact(res);
+      } catch (e) {
+        if (typeof ui.setBusy === 'function') ui.setBusy(false);
+        if (e && (e.name === 'AbortError' || e.code === 'ABORT_ERR')) break;
+        ui.showError('上下文压缩失败: ' + (e && e.message ? e.message : e));
+      }
+      break;
+    }
+
+    case '/rollback': {
+      const backups = typeof engine.listBackups === 'function' ? engine.listBackups() : [];
+      if (!backups.length) {
+        ui.showInfo('本会话还没有修改过文件，没有可回滚的备份（每次写入/编辑前会自动备份原始版本）');
+        break;
+      }
+      const res = engine.rollback();
+      for (const p of res.restored) ui.print(chalk.gray('  ↩ 已恢复原文件: ' + p));
+      for (const p of res.removed) ui.print(chalk.gray('  ✖ 已删除新建文件: ' + p));
+      for (const f of res.failed) ui.print(chalk.red('  ✗ 回滚失败: ' + f.path + ' — ' + f.error));
+      ui.showInfo(`回滚完成：恢复 ${res.restored.length} 个文件，删除 ${res.removed.length} 个新建文件${res.failed.length ? '，失败 ' + res.failed.length + ' 个' : ''}`);
+      break;
+    }
+
+    case '/mcp': {
+      const arg = parts[1] ? parts[1].toLowerCase() : '';
+      if ((arg === 'reload' || arg === 'restart' || arg === 'reconnect') && typeof skillUi.reloadMcp === 'function') {
+        await skillUi.reloadMcp();
+        break;
+      }
+      const mgr = typeof engine.getMcp === 'function' ? engine.getMcp() : null;
+      const st = mgr && typeof mgr.status === 'function' ? mgr.status() : [];
+      if (!st.length) {
+        ui.print(chalk.cyan('\nMCP 外部服务: 未配置'));
+        ui.print(chalk.gray('  在 ~/.api-usage-tracker/mcp.json（或 config.json 的 mcpServers 字段）配置，例如：'));
+        ui.print(chalk.gray('  { "mcpServers": { "blender": { "command": "uvx", "args": ["blender-mcp"] } } }'));
+        ui.print(chalk.gray('  command/args 可以是任意程序或脚本（npx / uvx / node / python …）；项目根目录也可放 .mcp.json'));
+        ui.print(chalk.gray('  配置后执行 /mcp reload 连接；模型的 MCP 工具名为 mcp__<服务>__<工具>'));
+        break;
+      }
+      const ready = st.filter(s => s.status === 'ready').length;
+      ui.print(chalk.cyan(`\nMCP 外部服务（${ready}/${st.length} 已连接）:`));
+      for (const s of st) {
+        const mark = s.status === 'ready' ? chalk.green('● ') : (s.status === 'error' ? chalk.red('✗ ') : chalk.yellow('○ '));
+        ui.print(mark + chalk.white(s.name) + chalk.gray(` [${s.status}] ${s.command}${(s.args || []).length ? ' ' + s.args.join(' ') : ''}`));
+        if (s.error) ui.print(chalk.red('    ' + s.error));
+        for (const t of s.tools) ui.print(chalk.gray(`    - ${t.name}  →  ${t.tool}`));
+      }
+      ui.showInfo('MCP 工具以 mcp__<服务>__<工具> 的形式提供给模型；/mcp reload 重新加载配置并重连');
       break;
     }
 
@@ -1656,6 +1768,10 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/clear', desc: '清空会话' },
   { cmd: '/model', desc: '查看/切换模型' },
   { cmd: '/think', desc: '调整思考强度（off/low/medium/high/xhigh）' },
+  { cmd: '/mod', desc: '运行模式（default/auto/plan）' },
+  { cmd: '/compact', desc: '压缩上下文为摘要（超过 726K 自动压缩）' },
+  { cmd: '/rollback', desc: '回滚本会话修改过的文件' },
+  { cmd: '/mcp', desc: 'MCP 外部服务（IDE/画图/剪辑/PCB 等）' },
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
   { cmd: '/history', desc: '历史对话：查看并恢复' },
@@ -1793,6 +1909,35 @@ async function startDockREPL(config, engine) {
         return;
       }
       applyReasoningChoice(it.id, engine, ui, config);
+    },
+    pickMode: async () => {
+      const cur = normalizeMode(typeof engine.getMode === 'function' ? engine.getMode() : config.mode);
+      const modes = listModes();
+      const meta = { kind: 'mode', title: '运行模式', subtitle: 'Agent Mode', icon: '◈' };
+      const it = typeof ui.pickEffort === 'function'
+        ? await ui.pickEffort(modes, cur, meta)
+        : await ui.pick(modes.map(m => ({
+          type: 'choice',
+          id: m.id,
+          label: m.name + (m.id === cur ? '（当前）' : ''),
+          desc: m.desc
+        })), '运行模式 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
+      if (!it) {
+        ui.showInfo('已取消，仍使用: ' + cur);
+        return;
+      }
+      applyModeChoice(it.id, engine, ui, config);
+    },
+    reloadMcp: async () => {
+      if (typeof ui.setBusy === 'function') ui.setBusy(true, '重连 MCP');
+      try {
+        const r = await engine.reloadMcp();
+        if (typeof ui.setBusy === 'function') ui.setBusy(false);
+        ui.showInfo(`MCP 重新加载完成：${r.connected} 个服务已连接，共 ${r.tools} 个工具${r.failed ? '，' + r.failed + ' 个失败（/mcp 查看）' : ''}`);
+      } catch (e) {
+        if (typeof ui.setBusy === 'function') ui.setBusy(false);
+        ui.showError('MCP 重新加载失败: ' + (e && e.message ? e.message : e));
+      }
     },
     pickHistory: async (arg) => {
       const sessions = listSessions(30);
@@ -2005,6 +2150,11 @@ async function startDockREPL(config, engine) {
   if (config.style !== DEFAULT_STYLE) {
     ui.showInfo(`当前风格：${styleTag(config.style)}（只改表达方式，代码能力与危险操作确认不变；/style code 切回）`);
   }
+  if (config.mode !== 'default') {
+    ui.showInfo(`当前运行模式：${config.mode}（${(MODES_META[config.mode] || {}).desc || ''}；/mod 可切换）`);
+  }
+  notifyStartupContext(engine, ui);
+  bootMcpAsync(engine, ui);
 
   // 启动后异步检查更新，发现新版本自动后台下载安装（不阻塞界面）
   startAutoUpdate({

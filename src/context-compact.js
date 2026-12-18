@@ -1,0 +1,177 @@
+/**
+ * 上下文压缩（/compact 与自动压缩）。
+ *
+ * 估算对话 token 数，超过阈值（默认 726K，可用环境变量 APICODE_COMPACT_AT 或
+ * config.compactThreshold 覆盖）时，让模型把历史对话压成结构化摘要，
+ * 用「摘要用户消息 + 助手确认」替换旧历史，只保留 system 提示。
+ */
+
+const DEFAULT_COMPACT_THRESHOLD = 726000;
+
+const SUMMARY_PREFIX = '【上下文压缩摘要】此前的对话因上下文过长已被压缩为以下摘要，请基于摘要与后续消息继续工作（不要重复已完成的操作，也不要向用户索要已列在摘要里的信息）：\n\n';
+const SUMMARY_SUFFIX = '\n\n（以上是压缩前的对话历史摘要，原始消息已从上下文中移除。）';
+const SUMMARY_ACK = '已了解上下文摘要，我会基于摘要继续之前的任务。';
+
+const SUMMARIZER_SYSTEM = '你是一个对话摘要器。请把用户提供的对话历史压缩成一份信息密度高、结构清晰的中文摘要，供编码助手继续工作使用。只输出摘要正文，不要调用工具，不要寒暄。';
+
+const SUMMARY_INSTRUCTIONS = `请把下面的对话历史压缩成结构化摘要，必须保留以下信息：
+1. 用户的原始需求、目标与约束（包括明确说过的偏好/禁止事项）；
+2. 已完成的修改：涉及的文件路径、改动要点（新增/删除/重命名了什么）；
+3. 关键技术决策与原因、遇到的错误及解决办法；
+4. 已执行的构建/测试命令及结果（通过/失败、失败原因）；
+5. 尚未完成的任务、下一步计划、当前正在处理的文件或问题；
+6. 重要的工具结果、数据、接口/配置细节（只保留结论，不复述大段原文）。
+要求：用 Markdown 分节（## 用户需求 / ## 已完成工作 / ## 关键决策与发现 / ## 测试与构建 / ## 待办与下一步），简洁但不要遗漏关键路径和标识符。`;
+
+function resolveCompactThreshold(value) {
+  const n = Number(value);
+  if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  const env = Number(process.env.APICODE_COMPACT_AT);
+  if (Number.isFinite(env) && env > 0) return Math.floor(env);
+  return DEFAULT_COMPACT_THRESHOLD;
+}
+
+/**
+ * 估算一段文本的 token 数：
+ *  - CJK 字符（中文/日文/韩文）约 1 字符 ≈ 1 token
+ *  - 其他字符（英文、数字、符号）约 4 字符 ≈ 1 token
+ * 这是一个不依赖 tokenizer 的保守近似值（宁高勿低，保证 726K 阈值可靠触发）。
+ */
+function estimateTextTokens(text) {
+  const s = String(text == null ? '' : text);
+  if (!s) return 0;
+  let cjk = 0;
+  let other = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // CJK 统一表意文字、中日韩标点、全角符号、假名、谚文
+    if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef)) {
+      cjk++;
+    } else {
+      other++;
+    }
+  }
+  return Math.ceil(cjk + other / 4);
+}
+
+function contentText(content) {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts = [];
+    for (const b of content) {
+      if (!b) continue;
+      if (typeof b === 'string') parts.push(b);
+      else if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
+      else if (b.type === 'thinking' && typeof b.thinking === 'string') parts.push(b.thinking);
+      else if (b.type === 'tool_use') parts.push(JSON.stringify(b.input || {}));
+      else if (b.type === 'tool_result') parts.push(contentText(b.content));
+      else if (b.type === 'image' || b.type === 'image_url') parts.push('[image]');
+    }
+    return parts.join('\n');
+  }
+  if (typeof content === 'object') {
+    try { return JSON.stringify(content); } catch (e) { return String(content); }
+  }
+  return String(content);
+}
+
+function messageText(m) {
+  if (!m || typeof m !== 'object') return '';
+  let s = contentText(m.content);
+  if (Array.isArray(m.tool_calls)) {
+    for (const tc of m.tool_calls) {
+      const fn = tc && tc.function;
+      if (fn) s += '\n[tool_call] ' + (fn.name || '') + ' ' + (fn.arguments || '');
+    }
+  }
+  return s;
+}
+
+/** 估算消息数组 + system 提示的 token 总数（每条消息加少量协议开销） */
+function estimateTokens(messages, systemPrompt) {
+  let total = estimateTextTokens(systemPrompt || '');
+  const list = Array.isArray(messages) ? messages : [];
+  for (const m of list) {
+    if (!m) continue;
+    if (m.role === 'system') { total += estimateTextTokens(contentText(m.content)); continue; }
+    total += 4 + estimateTextTokens(messageText(m));
+  }
+  return total;
+}
+
+function shouldCompact(messages, systemPrompt, threshold) {
+  const limit = resolveCompactThreshold(threshold);
+  return estimateTokens(messages, systemPrompt) >= limit;
+}
+
+function clip(s, n) {
+  s = String(s == null ? '' : s);
+  return s.length > n ? s.slice(0, n) + `\n... [截断，原长 ${s.length} 字符]` : s;
+}
+
+const MAX_TRANSCRIPT_CHARS = 2000000;
+
+/**
+ * 把消息数组压成给摘要器看的纯文本记录。
+ * 每条消息按角色做上限截断（工具结果最容易膨胀），总长超过上限时保留头尾。
+ */
+function buildTranscript(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const blocks = [];
+  for (const m of list) {
+    if (!m) continue;
+    const role = m.role || '?';
+    if (role === 'system') continue;
+    let text = messageText(m).trim();
+    if (!text) continue;
+    let label = role;
+    if (role === 'user') { text = clip(text, 40000); label = '用户'; }
+    else if (role === 'assistant') { text = clip(text, 12000); label = '助手'; }
+    else if (role === 'tool') { text = clip(text, 8000); label = `工具结果${m.tool_call_id ? ' ' + m.tool_call_id : ''}`; }
+    blocks.push(`### [${label}]\n${text}`);
+  }
+  let out = blocks.join('\n\n');
+  if (out.length > MAX_TRANSCRIPT_CHARS) {
+    const half = Math.floor(MAX_TRANSCRIPT_CHARS / 2);
+    out = out.slice(0, half) + '\n\n... [中间部分因过长已省略] ...\n\n' + out.slice(-half);
+  }
+  return out;
+}
+
+function buildSummaryPrompt(messages) {
+  return SUMMARY_INSTRUCTIONS + '\n\n以下是对话历史：\n\n' + buildTranscript(messages);
+}
+
+/** 压缩后替换历史用的消息（OpenAI 含 system 在前；Anthropic 不含 system） */
+function buildCompactedMessages(summary, type, systemPrompt) {
+  const body = SUMMARY_PREFIX + String(summary || '').trim() + SUMMARY_SUFFIX;
+  const hist = [
+    { role: 'user', content: body },
+    { role: 'assistant', content: SUMMARY_ACK }
+  ];
+  if (type === 'anthropic') return hist;
+  return [{ role: 'system', content: systemPrompt || '' }, ...hist];
+}
+
+function countMessages(messages) {
+  return Array.isArray(messages) ? messages.length : 0;
+}
+
+module.exports = {
+  DEFAULT_COMPACT_THRESHOLD,
+  SUMMARY_PREFIX,
+  SUMMARY_SUFFIX,
+  SUMMARY_ACK,
+  SUMMARIZER_SYSTEM,
+  SUMMARY_INSTRUCTIONS,
+  resolveCompactThreshold,
+  estimateTextTokens,
+  estimateTokens,
+  shouldCompact,
+  buildTranscript,
+  buildSummaryPrompt,
+  buildCompactedMessages,
+  countMessages,
+  messageText
+};

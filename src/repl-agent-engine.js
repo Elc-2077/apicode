@@ -6,11 +6,20 @@
 const Agent = require('./agent');
 const { addRecord } = require('./tracker');
 const { readSkillBody, isSkillRecordSafe } = require('./skills');
+const { normalizeMode } = require('./modes');
+const { loadAgentsMd } = require('./agents-md');
+const { createBackupSession, rollbackBackups, listBackups } = require('./backups');
+const { resolveCompactThreshold, estimateTokens } = require('./context-compact');
+const { McpManager } = require('./mcp');
 const chalk = require('chalk');
 
 class REPLAgentEngine {
   constructor(config) {
     this.config = config;
+    // 会话级备份：所有文件修改前的原始版本都记在这里，/rollback 一键回滚
+    this.backupSession = createBackupSession();
+    // MCP 客户端管理器：外部服务（IDE / 画图 / 剪辑 / PCB 等）的工具接入
+    this.mcp = new McpManager({ rootDir: process.cwd() });
     this.agent = new Agent({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
@@ -19,7 +28,10 @@ class REPLAgentEngine {
       rootDir: process.cwd(), // 当前工作目录
       skills: Array.isArray(config.skills) ? config.skills : [], // 本机技能表（进 system prompt + 供 load_skill 查表）
       style: config.style || 'code', // 表达风格（只追加提示词末尾的风格段落）
-      reasoningEffort: config.reasoningEffort || 'off' // 思考强度
+      reasoningEffort: config.reasoningEffort || 'off', // 思考强度
+      mode: config.mode || 'default', // 运行模式（default / auto / plan）
+      backupSession: this.backupSession,
+      mcp: this.mcp
     });
 
     // 会话统计
@@ -87,10 +99,68 @@ class REPLAgentEngine {
   }
 
   /**
+   * 上下文压缩阈值（默认 726K tokens，可用 config.compactThreshold 或环境变量 APICODE_COMPACT_AT 覆盖）
+   */
+  getCompactThreshold() {
+    return resolveCompactThreshold(this.config && this.config.compactThreshold);
+  }
+
+  /** 估算当前上下文 token 数 */
+  getContextTokens() {
+    if (!this.agent) return 0;
+    if (typeof this.agent.contextTokens === 'function') return this.agent.contextTokens();
+    return estimateTokens(this.agent.messages || [], this.agent.systemPrompt || '');
+  }
+
+  /**
+   * 压缩上下文（/compact 与自动压缩共用）：把历史压成摘要并替换旧消息。
+   * 压缩请求本身的 token 用量计入会话统计与本地记录。
+   * @returns {Promise<{summary:string, usage:object, beforeTokens:number, afterTokens:number, beforeMessages:number, afterMessages:number}>}
+   */
+  async compact(hooks = {}) {
+    if (!this.agent || typeof this.agent.compact !== 'function') throw new Error('当前引擎不支持上下文压缩');
+    const list = this.agent.messages || [];
+    const nonSystem = list.filter(m => m && m.role !== 'system').length;
+    if (nonSystem === 0) throw new Error('当前会话没有可压缩的对话内容');
+    const res = await this.agent.compact({ signal: hooks.signal });
+    const usage = res.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    this.sessionStats.inputTokens += usage.inputTokens || 0;
+    this.sessionStats.outputTokens += usage.outputTokens || 0;
+    this.sessionStats.totalTokens += usage.totalTokens || 0;
+    const cost = this._calculateCost(usage);
+    this.sessionStats.cost += cost;
+    this._saveRecord(usage, cost);
+    return res;
+  }
+
+  /** 发送前检查是否需要自动压缩（超过阈值且历史不止一轮） */
+  async _maybeAutoCompact(hooks = {}) {
+    const threshold = this.getCompactThreshold();
+    const before = this.getContextTokens();
+    if (before < threshold) return null;
+    // 至少已有两轮非 system 消息才值得压缩（只有当前这一条用户消息时压了也省不下什么）
+    const msgs = (this.agent && this.agent.messages) || [];
+    const nonSystem = msgs.filter(m => m && m.role !== 'system').length;
+    if (nonSystem < 2) return null;
+    if (hooks.onNotice) hooks.onNotice(`\n🗜 上下文约 ${Math.round(before / 1000)}K tokens，已达自动压缩阈值 ${Math.round(threshold / 1000)}K，正在压缩为摘要…\n`);
+    try {
+      const res = await this.compact({ signal: hooks.signal });
+      if (hooks.onNotice) hooks.onNotice(`✅ 已自动压缩上下文：约 ${Math.round(res.beforeTokens / 1000)}K → ${Math.round(res.afterTokens / 1000)}K tokens（${res.beforeMessages} 条消息 → ${res.afterMessages} 条）\n`);
+      return res;
+    } catch (e) {
+      if (e && (e.name === 'AbortError' || e.code === 'ABORT_ERR')) throw e;
+      if (hooks.onNotice) hooks.onNotice(`\n⚠️ 自动压缩上下文失败（${e && e.message ? e.message : e}），继续按原上下文发送。\n`);
+      return null;
+    }
+  }
+
+  /**
    * 发送消息（带工具调用循环）
    */
   async sendMessage(userMessage, hooks = {}) {
     try {
+      // 超过压缩阈值时先自动把历史压成摘要，避免超出模型上下文
+      await this._maybeAutoCompact(hooks);
       // 调用 agent 的工具循环（待发送的技能正文会拼在消息前面一起发出）
       const result = await this.agent.run(this._composeMessage(userMessage), {
         onText: hooks.onText,
@@ -258,7 +328,11 @@ class REPLAgentEngine {
       rootDir: process.cwd(),
       skills: Array.isArray(this.config.skills) ? this.config.skills : [],
       style: this.config.style || 'code',
-      reasoningEffort: this.config.reasoningEffort || 'off'
+      reasoningEffort: this.config.reasoningEffort || 'off',
+      mode: this.config.mode || 'default',
+      agentsMd: this.agent ? this.agent.agentsMd : undefined,
+      backupSession: this.backupSession,
+      mcp: this.mcp
     });
     // 恢复上下文：Anthropic 直接沿用；OpenAI 保留新模型的 system 提示再接上旧对话
     if (prevMessages && prevMessages.length) {
@@ -310,6 +384,70 @@ class REPLAgentEngine {
 
   getReasoningEffort() {
     return this.config.reasoningEffort || 'off';
+  }
+
+  /**
+   * 切换运行模式（/mod）：default / auto / plan，透传给 Agent 重建 system prompt。
+   * 属于当前会话设置，另由 cli 写入 config.json 作为全局偏好。
+   */
+  setMode(id) {
+    const want = normalizeMode(id);
+    this.config.mode = want;
+    if (this.agent && typeof this.agent.setMode === 'function') this.agent.setMode(want);
+    return want;
+  }
+
+  getMode() {
+    return normalizeMode(this.config.mode);
+  }
+
+  /** 当前自动加载的 AGENTS.md 信息 */
+  getAgentsMd() {
+    if (this.agent && this.agent.agentsMd) return this.agent.agentsMd;
+    return { files: [], text: '', chars: 0 };
+  }
+
+  /** 重新从磁盘加载 AGENTS.md 并刷新 system prompt */
+  reloadAgentsMd() {
+    const md = loadAgentsMd(process.cwd());
+    if (this.agent && typeof this.agent.setAgentsMd === 'function') this.agent.setAgentsMd(md);
+    return md;
+  }
+
+  /**
+   * 启动 MCP 服务（读取 mcp.json / config.json mcpServers / 项目 .mcp.json 并连接）。
+   * 单个服务失败不影响其他服务；结果里的 tools 为可用外部工具总数。
+   */
+  async startMcp() {
+    if (!this.mcp) this.mcp = new McpManager({ rootDir: process.cwd() });
+    const res = await this.mcp.startAll();
+    if (this.agent && typeof this.agent.setMcp === 'function') this.agent.setMcp(this.mcp);
+    return res;
+  }
+
+  /** 重新加载配置并重启全部 MCP 服务（/mcp reload） */
+  async reloadMcp() {
+    return this.startMcp();
+  }
+
+  getMcp() {
+    return this.mcp;
+  }
+
+  /** 本会话修改过的文件（含备份信息） */
+  listBackups() {
+    return listBackups(this.backupSession);
+  }
+
+  /**
+   * 回滚本会话修改过的文件到原始未改动版本（/rollback）。
+   * 已存在文件用备份覆盖回去；会话中新建的文件直接删除。
+   */
+  rollback(opts) {
+    const res = rollbackBackups(this.backupSession, opts || {});
+    // 回滚后清空备份条目，便于之后重新开始记录
+    this.backupSession.entries.length = 0;
+    return res;
   }
 
   /** 当前对话的原始消息（用于持久化历史会话） */

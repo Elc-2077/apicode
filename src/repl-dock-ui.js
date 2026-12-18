@@ -26,19 +26,21 @@ const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 const skillPanel = require('./skill-panel');
 const { shouldAnimate } = require('./boot-anim');
 const {
-  RESET, wrapAnsi, clipPlain, styleText, gradientText, mixHex
+  RESET, wrapAnsi, clipPlain, styleText
 } = require('./tui/ansi');
 const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
 const { normalizeDroppedText, quotePath } = require('./file-drop');
 const { readClipboard } = require('./clipboard');
 const { normalizeReasoningEffort } = require('./reasoning');
+const { normalizeMode } = require('./modes');
+const { PasteStore, PASTE_FOLD_THRESHOLD } = require('./paste-fold');
 const {
   PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, renderFrame, confirmLayout
 } = require('./tui/dock-renderer');
 
 const FRAME_MS = 33;          // 动画帧间隔（约 30fps）
 const WHEEL_LINES = 3;
-const HOVER_CHIPS = ['model', 'style', 'think', 'help', 'clear'];
+const HOVER_CHIPS = ['model', 'style', 'think', 'mode', 'help', 'clear'];
 const CONFIRM_IDS = ['y', 'n', 'a'];
 
 // 输入框占位提示（纯 ASCII / 中文，宽度由 visWidth 统一计算）
@@ -95,9 +97,12 @@ class REPLDockUI {
     this.activity = 0;        // 刚敲过键的余温（0..1，用于输入框描边高亮）
     this.lastKeyAt = 0;
     this.inputScroll = 0;     // 输入框水平滚动起点（显示列）
-    this.chipsHover = { model: 0, style: 0, think: 0, help: 0, clear: 0 };
-    this.chipTarget = { model: 0, style: 0, think: 0, help: 0, clear: 0 };
+    this.chipsHover = { model: 0, style: 0, think: 0, mode: 0, help: 0, clear: 0 };
+    this.chipTarget = { model: 0, style: 0, think: 0, mode: 0, help: 0, clear: 0 };
     this.reasoningEffort = normalizeReasoningEffort(this.config.reasoningEffort);
+    this.mode = normalizeMode(this.config.mode);
+    // 粘贴折叠：占位符 → 完整文本（发送时展开）
+    this._pastes = new PasteStore();
 
     this.panel = {
       items: [], sel: -1, win: 0, dismissed: false, total: 0, query: '',
@@ -290,10 +295,20 @@ class REPLDockUI {
     let text = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').replace(/\n+$/g, '').trim();
     if (!text) return;
     // 拖入的文件路径（可能带引号 / file://）规范化为绝对路径；普通文本原样插入
+    let isDroppedFile = false;
     try {
       const norm = normalizeDroppedText(text, { cwd: process.cwd() });
       if (norm && typeof norm.text === 'string') text = norm.text;
+      if (norm && Array.isArray(norm.paths) && norm.paths.length > 0) isDroppedFile = true;
     } catch (e) { /* ignore */ }
+    // 一次性粘贴超过 50 字的普通文本：输入框里折叠成 [Past text for N lines]，发送时再展开为完整内容
+    // （拖入的文件路径不折叠，保持路径可见）
+    if (!isDroppedFile && text.length > PASTE_FOLD_THRESHOLD) {
+      const r = this._pastes.add(text, PASTE_FOLD_THRESHOLD);
+      this.input.insert(r.text);
+      this._afterInputChange();
+      return;
+    }
     text = text.replace(/\n/g, ' ');
     this.input.insert(text);
     this._afterInputChange();
@@ -326,22 +341,21 @@ class REPLDockUI {
   // ─────────────────────────── 正文输出（供 cli 调用） ───────────────────────────
 
   printHeader() {
-    const logo = [
-      ' █████╗ ██████╗ ██╗ ██████╗ ██████╗ ██████╗ ███████╗',
-      '██╔══██╗██╔══██╗██║██╔════╝██╔═══██╗██╔══██╗██╔════╝',
-      '███████║██████╔╝██║██║     ██║   ██║██║  ██║█████╗  ',
-      '██╔══██║██╔═══╝ ██║██║     ██║   ██║██║  ██║██╔══╝  ',
-      '██║  ██║██║     ██║╚██████╗╚██████╔╝██████╔╝███████╗',
-      '╚═╝  ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝'
+    // lusion 风格页头：橙色竖块 + 粗体字标 + 细横线，替代原来的 ASCII 大 Logo
+    let version = '';
+    try { version = require('../package.json').version; } catch (e) { version = ''; }
+    const ruleW = Math.max(16, Math.min(52, this._termWidth() - 4));
+    const lines = [
+      styleText('▌ ', { fg: PAL.accent, bold: true }) +
+        styleText('APICODE', { fg: PAL.text, bold: true }) +
+        (version ? styleText('  v' + version, { fg: PAL.faint }) : ''),
+      styleText('AI 对话 CLI', { fg: PAL.dim }) +
+        styleText('  ·  模型 ', { fg: PAL.dim }) +
+        styleText(String(this.config.model || ''), { fg: PAL.accent2, bold: true }),
+      styleText('─'.repeat(ruleW), { fg: PAL.faint }),
+      styleText('输入 ', { fg: PAL.dim }) + styleText('/help', { fg: PAL.accent }) + styleText(' 查看命令', { fg: PAL.dim }),
+      ''
     ];
-    const lines = [];
-    logo.forEach((line, i) => {
-      lines.push(gradientText(line, mixHex(PAL.accent, PAL.cyan, 0.15), mixHex(PAL.cyan, PAL.magenta, 0.25 + i * 0.03), { bold: true }));
-    });
-    lines.push('');
-    lines.push(styleText('模型: ', { fg: PAL.dim }) + styleText(String(this.config.model || ''), { fg: PAL.cyan, bold: true }) +
-      styleText(' | 输入 ', { fg: PAL.dim }) + styleText('/help', { fg: PAL.yellow }) + styleText(' 查看命令', { fg: PAL.dim }));
-    lines.push('');
     this._splitPush(lines.join('\n'));
     this._afterAppend();
     this._dirty = true;
@@ -611,6 +625,12 @@ class REPLDockUI {
     this._dirty = true;
   }
 
+  setMode(mode) {
+    this.mode = normalizeMode(mode);
+    this.config.mode = this.mode;
+    this._dirty = true;
+  }
+
   // ─────────────────────────── 忙碌 / 确认 / 二级选择 ───────────────────────────
 
   setBusy(on, label) {
@@ -708,15 +728,17 @@ class REPLDockUI {
   }
 
   /**
-   * 思考强度专用选择器（Claude Code CLI 风格浮层：档位轨道 + 强度仪表 + 说明）。
+   * 思考强度 / 运行模式专用选择器（Claude Code CLI 风格浮层：档位轨道 + 仪表 + 说明）。
    * items: [{ id, name?, label?, desc? }]；currentId 为当前档位 id。
+   * meta 可选：{ kind:'mode', title:'运行模式', subtitle:'Agent Mode', icon:'◈' }，用于复用同一套动效渲染模式选择。
    * 键盘 ←/→/↑/↓/Home/End/Tab 调节、1-9 直选确认、Enter 确认、Esc 取消；鼠标悬停/点击/滚轮。
    * @returns {Promise<object|null>} 选中的 item；取消返回 null
    */
-  pickEffort(items, currentId) {
+  pickEffort(items, currentId, meta) {
     if (this.effortState) this._resolveEffort(null);
     this._hidePanel();
     if (this._pickResolve) this._resolvePick(null);
+    const m = meta && typeof meta === 'object' ? meta : {};
     const list = (Array.isArray(items) ? items : []).map(it => ({
       id: it && it.id != null ? String(it.id) : '',
       name: (it && (it.name || it.label || it.id)) || '',
@@ -734,7 +756,11 @@ class REPLDockUI {
         hover: -1,
         posAbs: start,
         gaugePos: frac,
-        reveal: 0
+        reveal: 0,
+        kind: m.kind || 'effort',
+        title: m.title || '',
+        subtitle: m.subtitle || '',
+        icon: m.icon || ''
       };
       this._dirty = true;
       this._renderNow();
@@ -1017,7 +1043,11 @@ class REPLDockUI {
         hover: e.hover,
         reveal: this.animate ? e.reveal : 1,
         posAbs: this.animate ? e.posAbs : e.sel,
-        gaugePos: this.animate ? e.gaugePos : this._effortFrac(e.sel)
+        gaugePos: this.animate ? e.gaugePos : this._effortFrac(e.sel),
+        kind: e.kind,
+        title: e.title,
+        subtitle: e.subtitle,
+        icon: e.icon
       };
     }
 
@@ -1039,6 +1069,7 @@ class REPLDockUI {
         model: this.config.model || '',
         styleName: styleTag(this.styleId),
         reasoning: this.reasoningEffort,
+        mode: this.mode,
         sessionTokens: (s.totalTokens || 0).toLocaleString(),
         sessionCost: (s.cost || 0).toFixed(4),
         scroll: this.scroll
@@ -1207,8 +1238,10 @@ class REPLDockUI {
       const it = this.panel.items[Math.max(0, this.panel.sel)];
       if (it) { this._acceptPanelItem(it); return; }
     }
+    // 粘贴折叠占位符展开回完整文本（发送的永远是完整粘贴内容）
+    let text = this._pastes.expand(raw.trim());
+    this._pastes.clear();
     // 拖拽文件进输入框 / 粘贴文件路径：把存在的本地路径规范成绝对路径（含空格时加引号）
-    let text = raw.trim();
     try {
       const dropped = normalizeDroppedText(text, { cwd: process.cwd() });
       if (dropped.paths.length) text = dropped.text;
@@ -1278,7 +1311,11 @@ class REPLDockUI {
   _isCommandForm(buf) {
     const low = String(buf || '').toLowerCase().trim();
     if (low === '/skills all') return true;
-    return (this.opts.commands || []).some((c) => String(c.cmd).toLowerCase() === low);
+    // 完整的斜杠命令，或「已知命令 + 空格 + 参数」（如 /mod auto、/think high、/style neko）
+    return (this.opts.commands || []).some((c) => {
+      const cmd = String(c.cmd).toLowerCase();
+      return low === cmd || low.startsWith(cmd + ' ');
+    });
   }
 
   _refreshPanel() {
@@ -1516,7 +1553,7 @@ class REPLDockUI {
       return;
     }
     if (hit && hit.kind === 'chip') {
-      const action = { model: '/model', style: '/style', think: '/think', help: '/help', clear: '/clear' }[hit.payload];
+      const action = { model: '/model', style: '/style', think: '/think', mode: '/mod', help: '/help', clear: '/clear' }[hit.payload];
       if (action) {
         this.input.clear();
         this.inputScroll = 0;

@@ -78,7 +78,7 @@ function panelBodyRows(termHeight) {
 function plainFill(text, cols, bg) {
   void bg;
   let s = stripAnsi(String(text || ''));
-  if (visWidth(s) > cols) s = clipPlain(s, cols);
+  if (visWidth(s) > cols) s = clipPlain(s, cols).text;
   return s + ' '.repeat(Math.max(0, cols - visWidth(s)));
 }
 
@@ -140,25 +140,21 @@ function drawTopBorder(W, st, t) {
   const busy = !!st.busy;
   const act = clamp01(st.activity || 0);
   const edge = mixHex(PAL.border, PAL.accent, act * 0.55);
-  const title = 'apicode';
+  const title = 'APICODE';
   const segs = [{ t: '╭─ ', fg: edge }];
   const sweepColor = busy ? PAL.cyan : PAL.accent2;
 
-  // 字标：逐字符做相位流动的渐变（lusion 式的缓慢色彩流动）
-  for (let i = 0; i < title.length; i++) {
-    let c;
-    if (st.animate) {
-      const ph = 0.5 + 0.5 * Math.sin(t * 1.9 - i * 0.55);
-      c = mixHex(PAL.accent, sweepColor, ph * 0.85 + 0.1 * act);
-    } else {
-      c = mixHex(PAL.accent, sweepColor, i / Math.max(1, title.length - 1));
-    }
-    segs.push({ t: title[i], fg: c, bold: true });
-  }
+  // 字标（lusion 风格）：橙色竖块标记 + 米白粗体字标，忙碌时带一点呼吸，不再逐字流动
+  const pulse = st.animate ? 0.5 + 0.5 * Math.sin(t * 1.9) : 0.5;
+  const markColor = mixHex(PAL.accent, sweepColor, busy ? 0.3 + 0.4 * pulse : 0.15 * pulse);
+  const wordColor = mixHex(PAL.text, PAL.accent2, Math.min(1, act * 0.35 + (busy ? 0.18 * pulse : 0)));
+  segs.push({ t: '▌', fg: markColor, bold: true });
+  segs.push({ t: title, fg: wordColor, bold: true });
   segs.push({ t: ' ', fg: edge });
 
   // 边框填充线：一道柔光沿上边框来回扫（三角波折返，端点是缓入缓出而非瞬移）
-  const fillW = Math.max(0, W - 3 - title.length - 1 - 1);
+  const titleCols = 1 + title.length;   // 竖块 + 字标
+  const fillW = Math.max(0, W - 3 - titleCols - 1 - 1);
   let fill = '';
   if (fillW > 0) {
     let p = -999;
@@ -169,7 +165,7 @@ function drawTopBorder(W, st, t) {
       p = raw <= span ? raw - 15 : (2 * span - raw) - 15;
     }
     for (let c = 0; c < fillW; c++) {
-      const col = 4 + title.length + 1 + c;
+      const col = 4 + titleCols + 1 + c;
       let colHex = PAL.borderDim;
       if (p > -900) {
         const d = Math.abs(col - p);
@@ -251,6 +247,9 @@ function statusChips(st) {
   ];
   if (s.reasoning && s.reasoning !== 'off') {
     chips.push({ id: 'think', action: '/think', label: ` think: ${s.reasoning} ` });
+  }
+  if (s.mode && s.mode !== 'default') {
+    chips.push({ id: 'mode', action: '/mod', label: ` mode: ${s.mode} ` });
   }
   chips.push(
     { id: 'help', action: '/help', label: ' help ' },
@@ -499,17 +498,19 @@ function drawConfirm(W, st, hits, t) {
 // ─────────────────────────── 思考强度浮层（/think，Claude Code CLI 风格） ───────────────────────────
 
 const EFFORT_STOPS = [PAL.dim, PAL.cyan, PAL.green, PAL.accent2, PAL.accent];
+const MODE_STOPS = [PAL.cyan, PAL.green, PAL.accent];
 
-/** 按 0..1 的强度比例在色带（灰 → 青 → 绿 → 琥珀 → 橙）上取色 */
-function effortColor(frac) {
-  const f = clamp01(frac) * (EFFORT_STOPS.length - 1);
-  const i = Math.min(EFFORT_STOPS.length - 2, Math.floor(f));
-  return mixHex(EFFORT_STOPS[i], EFFORT_STOPS[i + 1], f - i);
+/** 按 0..1 的比例在色带（灰 → 青 → 绿 → 琥珀 → 橙）上取色；传 stops 可换色带（模式浮层用 MODE_STOPS） */
+function effortColor(frac, stops) {
+  const list = Array.isArray(stops) && stops.length >= 2 ? stops : EFFORT_STOPS;
+  const f = clamp01(frac) * (list.length - 1);
+  const i = Math.min(list.length - 2, Math.floor(f));
+  return mixHex(list[i], list[i + 1], f - i);
 }
 
 function centerLabel(text, width) {
   let s = String(text == null ? '' : text);
-  if (visWidth(s) > width) s = clipPlain(s, width);
+  if (visWidth(s) > width) s = clipPlain(s, width).text;
   const pad = Math.max(0, width - visWidth(s));
   const left = Math.floor(pad / 2);
   return ' '.repeat(left) + s + ' '.repeat(pad - left);
@@ -533,9 +534,13 @@ function drawEffort(W, st, hits, t) {
   const sel = Math.max(0, Math.min(n - 1, e.sel | 0));
   const hover = e.hover == null ? -1 : e.hover;
   const posAbs = e.posAbs == null ? sel : e.posAbs;
+  const stops = e.kind === 'mode' ? MODE_STOPS : EFFORT_STOPS;
+  const icon = e.icon || '✦';
+  const title = e.title || '思考强度';
+  const subtitle = e.subtitle || 'Reasoning Effort';
   const frac = n > 1 ? sel / (n - 1) : 1;
   const gaugePos = e.gaugePos == null ? frac : clamp01(e.gaugePos);
-  const selColor = effortColor(frac);
+  const selColor = effortColor(frac, stops);
   const pulse = st.animate ? 0.5 + 0.5 * Math.sin(t * 2.4) : 0;
   const hotColor = mixHex(selColor, PAL.accent2, 0.18 * pulse);
   const innerW = Math.max(4, W - 4); // 边框内可用列：'│ ' ... ' │'
@@ -550,12 +555,12 @@ function drawEffort(W, st, hits, t) {
     if (row < 0 || row >= dockTop) continue;
 
     if (r === 0) {
-      const head = '✦ 思考强度 · Reasoning Effort ';
+      const head = `${icon} ${title} · ${subtitle} `;
       const d = Math.max(0, W - 4 - visWidth(head));
       st.rows[row] = paint([
         { t: '╭─ ', fg: selColor, bg: base, bold: true },
-        { t: '✦ 思考强度', fg: hotColor, bg: base, bold: true },
-        { t: ' · Reasoning Effort ', fg: PAL.dim, bg: base },
+        { t: `${icon} ${title}`, fg: hotColor, bg: base, bold: true },
+        { t: ` · ${subtitle} `, fg: PAL.dim, bg: base },
         { t: '─'.repeat(d), fg: PAL.borderDim, bg: base },
         { t: '╮', fg: selColor, bg: base }
       ], W, base);
@@ -572,7 +577,7 @@ function drawEffort(W, st, hits, t) {
         const glow = st.animate ? easeOutCubic(Math.max(0, 1 - dist / 1.25)) : (i === sel ? 1 : 0);
         const isSel = i === sel;
         const isHover = i === hover && !isSel;
-        const col = effortColor(n > 1 ? i / (n - 1) : 1);
+        const col = effortColor(n > 1 ? i / (n - 1) : 1, stops);
         let bg = PAL.panel;
         let fg = PAL.dim;
         let bold = false;
@@ -621,10 +626,10 @@ function drawEffort(W, st, hits, t) {
       const segs = [{ t: '│', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
       for (let c = 0; c < barW; c++) {
         if (c < filled) {
-          const cc = effortColor(((c + 0.5) / barW) * frac);
+          const cc = effortColor(((c + 0.5) / barW) * frac, stops);
           segs.push({ t: '━', fg: cc, bg: base, bold: true });
         } else if (c === filled && filledF - filled > 0.05 && frac > 0) {
-          segs.push({ t: '╸', fg: effortColor(frac), bg: base, bold: true });
+          segs.push({ t: '╸', fg: effortColor(frac, stops), bg: base, bold: true });
         } else {
           segs.push({ t: '─', fg: PAL.borderDim, bg: base });
         }

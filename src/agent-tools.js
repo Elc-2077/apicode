@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { findSkill, readSkillBody, isSkillRecordSafe, posixPath } = require('./skills');
+const { ensureBackup } = require('./backups');
 
 // —— 工具 schema（OpenAI function 格式；Anthropic 会在 agent 里转换）——
 const TOOL_SCHEMAS = [
@@ -89,6 +90,68 @@ const TOOL_SCHEMAS = [
     }
   },
   {
+    name: 'batch_edit',
+    description: '批量编辑：一次调用里对多个文件做多次精确替换（edits 按顺序应用，同一文件可多次编辑），也可整文件写入多个文件（writes）。任一校验失败则全部不生效；整体只确认一次。修改前会自动备份原文件以便 /rollback 回滚。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        edits: {
+          type: 'array',
+          description: '编辑列表（按顺序应用）',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '文件路径' },
+              old_string: { type: 'string', description: '要被替换的原文（需唯一，除非 replace_all）' },
+              new_string: { type: 'string', description: '替换后的新内容' },
+              replace_all: { type: 'boolean', description: '是否替换全部匹配（默认 false）' }
+            },
+            required: ['path', 'old_string', 'new_string']
+          }
+        },
+        writes: {
+          type: 'array',
+          description: '整文件写入列表（新建或覆盖）',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '文件路径' },
+              content: { type: 'string', description: '完整文件内容' }
+            },
+            required: ['path', 'content']
+          }
+        }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'run_build',
+    description: '编译/构建/类型检查项目：自动识别 package.json 里的 build/compile/typecheck 脚本（也可用 command 指定命令），返回输出与退出码。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: '自定义构建命令（可选，默认自动识别）' },
+        cwd: { type: 'string', description: '工作目录（默认项目根目录）' }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'run_tests',
+    description: '运行测试：默认运行 package.json 的 test 脚本（可传 target 指定测试文件/过滤 pattern）；full=true 时运行全量测试（优先 test:full / test:all 脚本）。可用 command 覆盖命令。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: '测试文件路径或过滤 pattern（可选；full=true 时忽略）' },
+        full: { type: 'boolean', description: '是否运行全量测试（默认 false）' },
+        command: { type: 'string', description: '自定义测试命令（可选）' },
+        cwd: { type: 'string', description: '工作目录（默认项目根目录）' }
+      },
+      required: []
+    }
+  },
+  {
     name: 'create_dir',
     description: '创建目录（相当于 mkdir -p）。危险操作，需确认。',
     parameters: {
@@ -133,7 +196,7 @@ const TOOL_SCHEMAS = [
   }
 ];
 
-const DANGEROUS = new Set(['write_file', 'edit_file', 'create_dir', 'run_shell']);
+const DANGEROUS = new Set(['write_file', 'edit_file', 'batch_edit', 'create_dir', 'run_shell', 'run_build', 'run_tests']);
 const MAX_READ_BYTES = 200 * 1024;
 const MAX_OUTPUT = 30 * 1024;
 
@@ -176,6 +239,47 @@ function walkFiles(root, { maxFiles = 5000 } = {}) {
   return out;
 }
 
+/**
+ * 识别项目里的构建 / 测试命令（读取 package.json 的 scripts，按锁文件判断包管理器）。
+ * @returns {{hasPackageJson:boolean, pm:string, scripts:object, build:string|null, test:string|null, testFull:string|null, testScriptName:string|null}}
+ */
+function detectProjectCommands(rootDir) {
+  const out = { hasPackageJson: false, pm: 'npm', scripts: {}, build: null, test: null, testFull: null, testScriptName: null };
+  try {
+    const pkgPath = path.join(rootDir, 'package.json');
+    if (!fs.existsSync(pkgPath)) return out;
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    out.hasPackageJson = true;
+    let pm = 'npm';
+    if (fs.existsSync(path.join(rootDir, 'pnpm-lock.yaml'))) pm = 'pnpm';
+    else if (fs.existsSync(path.join(rootDir, 'yarn.lock'))) pm = 'yarn';
+    out.pm = pm;
+    const scripts = (pkg && pkg.scripts) || {};
+    out.scripts = scripts;
+    const run = (name) => (pm === 'npm' ? `npm run ${name}` : `${pm} run ${name}`);
+    const buildScript = ['build', 'compile', 'typecheck', 'build:all'].find(n => scripts[n]);
+    out.build = buildScript ? run(buildScript) : null;
+    const fullScript = ['test:full', 'test:all', 'test'].find(n => scripts[n]);
+    if (fullScript) {
+      out.testScriptName = fullScript;
+      out.testFull = fullScript === 'test' ? `${pm} test` : run(fullScript);
+      out.test = out.testFull;
+    }
+  } catch (e) { /* package.json 损坏或无权限时按无脚本处理 */ }
+  return out;
+}
+
+/** 按 full / target 组装测试命令（det 来自 detectProjectCommands） */
+function buildTestCommand(det, opts = {}) {
+  if (!det) return null;
+  const target = opts.target ? String(opts.target).trim() : '';
+  if (opts.full || !target) return det.testFull || det.test || null;
+  if (!det.testScriptName) return null;
+  if (det.pm === 'yarn') return `yarn ${det.testScriptName} ${target}`;
+  if (det.testScriptName === 'test') return `${det.pm} test -- ${target}`;
+  return `${det.pm} run ${det.testScriptName} -- ${target}`;
+}
+
 // 生成危险操作的预览文本（给用户确认时看）
 function previewFor(name, args, rootDir) {
   const resolve = p => path.resolve(rootDir, p || '.');
@@ -189,8 +293,33 @@ function previewFor(name, args, rootDir) {
   if (name === 'edit_file') {
     return `编辑文件: ${resolve(args.path)}\n- 删除:\n${truncate(args.old_string, 500)}\n+ 加入:\n${truncate(args.new_string, 500)}${args.replace_all ? '\n(替换全部匹配)' : ''}`;
   }
+  if (name === 'batch_edit') {
+    const edits = Array.isArray(args.edits) ? args.edits : [];
+    const writes = Array.isArray(args.writes) ? args.writes : [];
+    const lines = [`批量编辑: ${edits.length} 处替换 · ${writes.length} 次整文件写入`];
+    for (const w of writes.slice(0, 8)) lines.push(`  ✎ 写入: ${resolve(w && w.path)} (${String((w && w.content) || '').length} 字符)`);
+    for (const e of edits.slice(0, 12)) {
+      lines.push(`  ✎ 编辑: ${resolve(e && e.path)}${e && e.replace_all ? '（全部匹配）' : ''}`);
+      lines.push(`    - ${truncate(String((e && e.old_string) || ''), 200).replace(/\n/g, '\n      ')}`);
+      lines.push(`    + ${truncate(String((e && e.new_string) || ''), 200).replace(/\n/g, '\n      ')}`);
+    }
+    if (edits.length > 12 || writes.length > 8) lines.push('  ...');
+    return lines.join('\n');
+  }
   if (name === 'create_dir') return `创建目录: ${resolve(args.path)}`;
   if (name === 'run_shell') return `执行命令${args.cwd ? ` (cwd=${args.cwd})` : ''}:\n$ ${args.command}`;
+  if (name === 'run_build') {
+    const cwd = args.cwd ? resolve(args.cwd) : rootDir;
+    const det = detectProjectCommands(cwd);
+    const cmd = args.command ? String(args.command) : (det.build || '(未识别到构建脚本)');
+    return `编译/构建 (cwd=${cwd}):\n$ ${cmd}`;
+  }
+  if (name === 'run_tests') {
+    const cwd = args.cwd ? resolve(args.cwd) : rootDir;
+    const det = detectProjectCommands(cwd);
+    const cmd = args.command ? String(args.command) : (buildTestCommand(det, { target: args.target, full: args.full }) || '(未识别到测试脚本)');
+    return `${args.full ? '全量测试' : '运行测试'} (cwd=${cwd}):\n$ ${cmd}`;
+  }
   return JSON.stringify(args);
 }
 
@@ -271,18 +400,52 @@ function runShellAsync(command, cwd, opts = {}) {
  * @returns {Promise<string>} 给模型看的执行结果文本
  */
 async function executeTool(name, args, ctx = {}) {
+  args = args && typeof args === 'object' ? args : {};
   const rootDir = ctx.rootDir || process.cwd();
   const resolve = p => path.resolve(rootDir, p || '.');
+  const mode = ctx.mode || 'default';
 
-  // 危险操作先确认
-  if (DANGEROUS.has(name)) {
-    const preview = previewFor(name, args, rootDir);
-    let approved = true;
-    if (typeof ctx.confirm === 'function') {
-      approved = await ctx.confirm({ name, args, preview, dangerous: true });
+  // MCP 外部工具（mcp__server__tool）：计划模式禁止；默认模式先确认；自动模式直接执行
+  if (String(name || '').startsWith('mcp__')) {
+    if (mode === 'plan') {
+      return `⛔ 当前是计划模式（plan），禁止调用外部 MCP 工具 ${name}。请仅用只读工具调研并输出实施计划；需要执行时请让用户用 /mod default 或 /mod auto 切回。`;
     }
-    if (!approved) return `❌ 用户拒绝了该操作（${name}），未执行。请换个方案或询问用户。`;
+    if (mode !== 'auto' && typeof ctx.confirm === 'function') {
+      const preview = `调用外部 MCP 工具:\n${name}\n参数:\n${truncate(JSON.stringify(args, null, 2), 800)}`;
+      const approved = await ctx.confirm({ name, args, preview, dangerous: true });
+      if (!approved) return `❌ 用户拒绝了 MCP 工具调用（${name}），未执行。`;
+    }
+    if (!ctx.mcp || typeof ctx.mcp.call !== 'function') return `❌ MCP 未初始化，无法调用 ${name}`;
+    try {
+      return truncate(String(await ctx.mcp.call(name, args)));
+    } catch (e) {
+      return `❌ 调用 MCP 工具 ${name} 出错: ${e && e.message ? e.message : e}`;
+    }
   }
+
+  // 危险操作：计划模式一律拒绝；自动模式跳过确认；默认模式逐条确认
+  if (DANGEROUS.has(name)) {
+    if (mode === 'plan') {
+      return `⛔ 当前是计划模式（plan），禁止执行 ${name}（不会修改任何文件或运行命令）。请仅用只读工具调研，并输出实施计划供用户确认；需要执行时请让用户用 /mod default 或 /mod auto 切回。`;
+    }
+    if (mode !== 'auto') {
+      const preview = previewFor(name, args, rootDir);
+      let approved = true;
+      if (typeof ctx.confirm === 'function') {
+        approved = await ctx.confirm({ name, args, preview, dangerous: true });
+      }
+      if (!approved) return `❌ 用户拒绝了该操作（${name}），未执行。请换个方案或询问用户。`;
+    }
+  }
+
+  // 修改文件前自动备份原始未改动版本（每个文件只备份一次，/rollback 可回滚）
+  const backup = (p) => {
+    if (!ctx.backupSession) return '';
+    try {
+      const r = ensureBackup(ctx.backupSession, p);
+      return r && r.existed ? '（原文件已备份，/rollback 可回滚）' : '（新文件已登记，/rollback 可删除）';
+    } catch (e) { return ''; }
+  };
 
   try {
     switch (name) {
@@ -337,22 +500,66 @@ async function executeTool(name, args, ctx = {}) {
       }
       case 'write_file': {
         const p = resolve(args.path);
+        const note = backup(p);
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, String(args.content ?? ''), 'utf-8');
-        return `✅ 已写入 ${p}（${String(args.content ?? '').length} 字符）`;
+        return `✅ 已写入 ${p}（${String(args.content ?? '').length} 字符）${note}`;
       }
       case 'edit_file': {
         const p = resolve(args.path);
         const content = fs.readFileSync(p, 'utf-8');
         const oldStr = String(args.old_string);
+        if (!oldStr) return `❌ old_string 不能为空，文件未改动。`;
         if (!content.includes(oldStr)) return `❌ 未找到要替换的原文，文件未改动。请先 read_file 确认精确内容。`;
         if (!args.replace_all) {
           const count = content.split(oldStr).length - 1;
           if (count > 1) return `❌ old_string 匹配到 ${count} 处（不唯一）。请提供更长的唯一片段，或设 replace_all=true。`;
         }
-        const next = args.replace_all ? content.split(oldStr).join(String(args.new_string)) : content.replace(oldStr, String(args.new_string));
+        const next = args.replace_all ? content.split(oldStr).join(String(args.new_string)) : content.replace(oldStr, () => String(args.new_string));
+        const note = backup(p);
         fs.writeFileSync(p, next, 'utf-8');
-        return `✅ 已编辑 ${p}`;
+        return `✅ 已编辑 ${p}${note}`;
+      }
+      case 'batch_edit': {
+        const edits = Array.isArray(args.edits) ? args.edits : [];
+        const writes = Array.isArray(args.writes) ? args.writes : [];
+        if (!edits.length && !writes.length) return '❌ batch_edit 需要 edits 或 writes 至少一项，未做任何改动。';
+        // 1) 先在内存里按顺序应用全部改动并校验，任何一项失败则整体不落盘（原子）
+        const mem = new Map();
+        const order = [];
+        for (let i = 0; i < writes.length; i++) {
+          const w = writes[i] || {};
+          if (!w.path) return `❌ writes[${i}] 缺少 path，全部未改动。`;
+          const p = resolve(w.path);
+          if (!mem.has(p)) order.push(p);
+          mem.set(p, String(w.content ?? ''));
+        }
+        for (let i = 0; i < edits.length; i++) {
+          const e = edits[i] || {};
+          if (!e.path) return `❌ edits[${i}] 缺少 path，全部未改动。`;
+          const p = resolve(e.path);
+          if (!mem.has(p)) {
+            if (!fs.existsSync(p)) return `❌ edits[${i}] 目标文件不存在: ${p}，全部未改动。`;
+            mem.set(p, fs.readFileSync(p, 'utf-8'));
+            order.push(p);
+          }
+          const content = mem.get(p);
+          const oldStr = String(e.old_string == null ? '' : e.old_string);
+          if (!oldStr) return `❌ edits[${i}] old_string 为空，全部未改动。`;
+          const count = content.split(oldStr).length - 1;
+          if (count === 0) return `❌ edits[${i}] 在 ${p} 未找到要替换的原文，全部未改动。请先 read_file 确认精确内容。`;
+          if (!e.replace_all && count > 1) return `❌ edits[${i}] 在 ${p} 匹配到 ${count} 处（不唯一），全部未改动。请提供更长的唯一片段，或设 replace_all=true。`;
+          const next = e.replace_all ? content.split(oldStr).join(String(e.new_string)) : content.replace(oldStr, () => String(e.new_string));
+          mem.set(p, next);
+        }
+        // 2) 全部校验通过：备份原文件后统一写盘
+        for (const p of order) {
+          backup(p);
+          fs.mkdirSync(path.dirname(p), { recursive: true });
+          fs.writeFileSync(p, mem.get(p), 'utf-8');
+        }
+        return `✅ 批量编辑完成：${edits.length} 处替换、${writes.length} 次写入，涉及 ${order.length} 个文件（原文件已自动备份，/rollback 可回滚）：\n` +
+          order.map(p => '  - ' + p).join('\n');
       }
       case 'create_dir': {
         const p = resolve(args.path);
@@ -376,6 +583,23 @@ async function executeTool(name, args, ctx = {}) {
           return truncate(`命令退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}\n${so || res.error || ''}`);
         }
         return truncate((res.stdout || '') + (res.stderr || '') || '(无输出)');
+      }
+      case 'run_build': {
+        const cwd = args.cwd ? resolve(args.cwd) : rootDir;
+        const det = detectProjectCommands(cwd);
+        const cmd = args.command ? String(args.command) : det.build;
+        if (!cmd) return `❌ 未在 ${cwd} 的 package.json 中识别到 build / compile / typecheck 脚本，也未传入 command。请用 run_shell 执行具体构建命令，或传入 command 参数。`;
+        const res = await runShellAsync(cmd, cwd, { timeoutMs: 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal });
+        return formatRunResult('编译/构建', cmd, res);
+      }
+      case 'run_tests': {
+        const cwd = args.cwd ? resolve(args.cwd) : rootDir;
+        const det = detectProjectCommands(cwd);
+        const full = !!args.full;
+        const cmd = args.command ? String(args.command) : buildTestCommand(det, { target: args.target, full });
+        if (!cmd) return `❌ 未在 ${cwd} 的 package.json 中识别到测试脚本，也未传入 command。请用 run_shell 执行测试命令，或传入 command 参数。`;
+        const res = await runShellAsync(cmd, cwd, { timeoutMs: 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal });
+        return formatRunResult(full ? '全量测试' : '测试', cmd, res);
       }
       case 'read_image': {
         const p = resolve(args.path);
@@ -428,4 +652,25 @@ async function executeTool(name, args, ctx = {}) {
   }
 }
 
-module.exports = { TOOL_SCHEMAS, DANGEROUS, executeTool, previewFor };
+/** 统一格式化构建 / 测试命令的结果（给模型看：明确通过与否 + 命令 + 输出） */
+function formatRunResult(label, cmd, res) {
+  if (res.aborted) return '❌ 命令已被用户中断。';
+  const out = truncate(((res.stdout || '') + (res.stderr || '')).trim());
+  if (res.timedOut) {
+    return `⏱ ${label}超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n$ ${cmd}\n${out || '(无输出)'}`;
+  }
+  if (res.code !== 0) {
+    return `❌ ${label}失败（退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}）\n$ ${cmd}\n${out || res.error || '(无输出)'}`;
+  }
+  return `✅ ${label}通过（退出码 0）\n$ ${cmd}\n${out || '(无输出)'}`;
+}
+
+module.exports = {
+  TOOL_SCHEMAS,
+  DANGEROUS,
+  executeTool,
+  previewFor,
+  detectProjectCommands,
+  buildTestCommand,
+  formatRunResult
+};

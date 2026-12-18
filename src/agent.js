@@ -10,17 +10,41 @@ const { TOOL_SCHEMAS, executeTool } = require('./agent-tools');
 const { buildSkillIndex } = require('./skills');
 const { buildStylePrompt, DEFAULT_STYLE } = require('./styles');
 const { normalizeReasoningEffort, REASONING_META } = require('./reasoning');
+const { normalizeMode } = require('./modes');
+const { loadAgentsMd, buildAgentsPrompt } = require('./agents-md');
+const { createBackupSession } = require('./backups');
+const {
+  estimateTokens, buildSummaryPrompt, buildCompactedMessages, SUMMARIZER_SYSTEM
+} = require('./context-compact');
 
-// 拼接顺序固定：base → 技能索引 → 风格段落（风格放最后，近因效应最强，且默认风格为空串）
-function buildSystemPrompt(modelName, skills, styleId) {
+function buildModePrompt(mode) {
+  if (mode === 'auto') {
+    return `\n\n【运行模式：auto（自动模式）】\n当前为自动模式：所有工具调用（包括写文件、编辑、执行命令、编译、测试）都会自动批准，不会弹出确认框。请仍然保持谨慎：不要执行不可逆的破坏性操作（大范围删除、强制推送、格式化等），每一步先想清楚再调用工具，完成后照常运行构建与测试。`;
+  }
+  if (mode === 'plan') {
+    return `\n\n【运行模式：plan（计划模式）】\n当前为计划模式：你只能使用只读工具（read_file / list_dir / glob / grep / read_image / load_skill）调研代码，所有写入、编辑、建目录、执行命令、编译、测试工具都会被系统拒绝。请充分调研后输出一份结构化的实施计划（目标、涉及文件与具体改动点、风险、验证步骤），不要尝试调用危险工具；等用户确认并切换模式后再执行。`;
+  }
+  return '';
+}
+
+// 拼接顺序固定：base → AGENTS.md 规范 → 运行模式 → 技能索引 → 风格段落（风格放最后，近因效应最强，且默认风格为空串）
+function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
+  const mode = normalizeMode(opts && opts.mode);
+  const agentsMd = opts && opts.agentsMd;
   const base = `你是一个专业的编码助手，当前使用的模型是 ${modelName}。你可以读写文件、搜索代码、执行终端命令来完成用户的编程任务。
 准则：
 - 动手前先用 read_file / list_dir / glob / grep 了解现状，不要凭空猜测文件内容。
-- 修改已有文件优先用 edit_file（精确替换）；新建文件用 write_file。
+- 修改已有文件优先用 edit_file（精确替换）；新建文件用 write_file；多处或跨文件修改优先用 batch_edit（一次校验、原子落盘、只确认一次）。
 - 每一步只做必要的操作，危险操作会由用户确认，被拒绝时换方案或询问。
 - 完成后用简洁中文说明你做了什么。
-- 当用户询问你是什么模型时，直接回答：我是 ${modelName}。`;
-  return base + buildSkillIndex(skills) + buildStylePrompt(styleId);
+- 当用户询问你是什么模型时，直接回答：我是 ${modelName}。
+
+代码规范与工作流程（必须遵守）：
+- 项目根目录及上级目录存在 AGENTS.md（或 AGENT.md）时，其规范条文会自动加载到本提示词下方，必须逐条遵守其中的代码风格、目录结构、提交与测试要求。
+- 备份与回滚：每次写入 / 编辑 / 批量编辑前，系统都会自动备份原始未改动版本（用户可用 /rollback 回滚）。不要未经 read_file 就覆盖已有文件，不要删除或改动备份目录。
+- 完成任何需求后：先运行 run_build 编译 / 类型检查，再运行 run_tests 跑相关测试；涉及公共模块、核心逻辑或用户要求时用 run_tests（full=true）跑全量测试。构建或测试失败必须修复并重跑，直到通过再汇报。
+- 汇报时列出改动的文件、备份与回滚方式（/rollback）、构建与测试结果。`;
+  return base + buildAgentsPrompt(agentsMd) + buildModePrompt(mode) + buildSkillIndex(skills) + buildStylePrompt(styleId);
 }
 
 function normalizeBaseUrl(baseUrl, type) {
@@ -32,11 +56,13 @@ function normalizeBaseUrl(baseUrl, type) {
   return /\/v1$/i.test(b) ? b : b + '/v1';
 }
 
-function toOpenAITools() {
-  return TOOL_SCHEMAS.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+function toOpenAITools(extra) {
+  const all = Array.isArray(extra) && extra.length ? TOOL_SCHEMAS.concat(extra) : TOOL_SCHEMAS;
+  return all.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
 }
-function toAnthropicTools() {
-  return TOOL_SCHEMAS.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+function toAnthropicTools(extra) {
+  const all = Array.isArray(extra) && extra.length ? TOOL_SCHEMAS.concat(extra) : TOOL_SCHEMAS;
+  return all.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters || { type: 'object', properties: {} } }));
 }
 
 /**
@@ -99,9 +125,18 @@ class Agent {
     this.skills = Array.isArray(config.skills) ? config.skills : [];
     this.styleId = config.style || DEFAULT_STYLE;
     this.reasoningEffort = normalizeReasoningEffort(config.reasoningEffort);
+    // 运行模式（default / auto / plan）：影响系统提示与工具层是否确认/拒绝
+    this.mode = normalizeMode(config.mode);
+    // 自动加载项目规范 AGENTS.md / AGENT.md（可显式传入覆盖）
+    this.agentsMd = config.agentsMd !== undefined ? config.agentsMd : loadAgentsMd(this.rootDir);
+    // 会话级备份：修改文件前自动备份原始版本，/rollback 回滚
+    this.backupSession = config.backupSession || createBackupSession();
+    this.compactionCount = 0;
+    // MCP 管理器（可选）：提供的外部工具（mcp__server__tool）每轮动态拼进工具列表
+    this.mcp = config.mcp || null;
 
-    // 动态生成系统提示（模型名 + 本机技能索引 + 表达风格）
-    this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId);
+    // 动态生成系统提示（模型名 + AGENTS.md 规范 + 运行模式 + 本机技能索引 + 表达风格）
+    this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId, { mode: this.mode, agentsMd: this.agentsMd });
 
     if (this.type === 'anthropic') {
       this.client = new Anthropic({ apiKey: config.apiKey, baseURL: normalizeBaseUrl(config.baseUrl, 'anthropic') });
@@ -115,8 +150,29 @@ class Agent {
   }
 
   _ctx(hooks) {
-    // skills 传给工具层，load_skill 据此按名查表
-    return { rootDir: this.rootDir, confirm: hooks.confirm, skills: this.skills, signal: hooks && hooks.signal };
+    // skills 传给工具层，load_skill 据此按名查表；mode 决定确认/拒绝策略；backupSession 用于修改前自动备份
+    return {
+      rootDir: this.rootDir,
+      confirm: hooks.confirm,
+      skills: this.skills,
+      signal: hooks && hooks.signal,
+      mode: this.mode,
+      backupSession: this.backupSession,
+      mcp: this.mcp
+    };
+  }
+
+  /** 当前 MCP 工具 schema（服务未连接时为空数组） */
+  _mcpSchemas() {
+    try {
+      if (this.mcp && typeof this.mcp.toolSchemas === 'function') return this.mcp.toolSchemas();
+      if (typeof this.mcp === 'function') return this.mcp() || [];
+    } catch (e) { /* ignore */ }
+    return [];
+  }
+
+  setMcp(mcp) {
+    this.mcp = mcp || null;
   }
 
   // 移除 content 和 tool_calls 都为空的助手消息；这类消息会让接口报
@@ -201,7 +257,7 @@ class Agent {
 
   async _runOpenAI(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toOpenAITools();
+    const tools = toOpenAITools(this._mcpSchemas());
     let combinedText = '';       // 自动续写累计的正文
     let autoContinues = 0;
     let emptyRetries = 0;
@@ -459,7 +515,7 @@ class Agent {
 
   async _runAnthropic(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toAnthropicTools();
+    const tools = toAnthropicTools(this._mcpSchemas());
     let combinedText = '';
     let autoContinues = 0;
     let emptyRetries = 0;
@@ -631,10 +687,96 @@ class Agent {
    * - OpenAI：system 固化在 messages[0]，这里同步改写（后续 clear() 也会用新 prompt 重播）。
    */
   _syncSystemPrompt() {
-    this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId);
+    this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId, { mode: this.mode, agentsMd: this.agentsMd });
     if (this.type !== 'anthropic' && this.messages.length > 0 && this.messages[0].role === 'system') {
       this.messages[0].content = this.systemPrompt;
     }
+  }
+
+  /** 会话中热更新运行模式（default / auto / plan） */
+  setMode(id) {
+    this.mode = normalizeMode(id);
+    this._syncSystemPrompt();
+    return this.mode;
+  }
+
+  /** 热更新项目规范（AGENTS.md 内容变化后调用） */
+  setAgentsMd(agentsMd) {
+    this.agentsMd = agentsMd || { files: [], text: '', chars: 0 };
+    this._syncSystemPrompt();
+    return this.agentsMd;
+  }
+
+  /** 估算当前上下文（system 提示 + 全部消息）的 token 数 */
+  contextTokens() {
+    return estimateTokens(this.messages, this.systemPrompt);
+  }
+
+  /**
+   * 上下文压缩：让模型把当前历史压成结构化摘要，并用「摘要用户消息 + 助手确认」替换旧历史。
+   * 手动 /compact 与自动压缩（超过阈值）共用。压缩请求本身不走工具、不流式。
+   * @returns {Promise<{summary:string, usage:object, beforeTokens:number, afterTokens:number, beforeMessages:number, afterMessages:number}>}
+   */
+  async compact(hooks = {}) {
+    const beforeTokens = this.contextTokens();
+    const beforeMessages = this.messages.length;
+    const prompt = buildSummaryPrompt(this.messages);
+    const signal = hooks && hooks.signal;
+    const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    let summary = '';
+
+    if (this.type === 'anthropic') {
+      const resp = await this.client.messages.create({
+        model: this.model,
+        max_tokens: 4096,
+        system: SUMMARIZER_SYSTEM,
+        messages: [{ role: 'user', content: prompt }]
+      }, signal ? { signal } : undefined);
+      for (const block of (resp && resp.content) || []) {
+        if (block && block.type === 'text') summary += block.text || '';
+      }
+      if (resp && resp.usage) {
+        usage.inputTokens += resp.usage.input_tokens || 0;
+        usage.outputTokens += resp.usage.output_tokens || 0;
+        usage.totalTokens += (resp.usage.input_tokens || 0) + (resp.usage.output_tokens || 0);
+      }
+    } else {
+      const resp = await this.client.chat.completions.create({
+        model: this.model,
+        messages: [
+          { role: 'system', content: SUMMARIZER_SYSTEM },
+          { role: 'user', content: prompt }
+        ],
+        max_tokens: 4096,
+        stream: false
+      }, signal ? { signal } : undefined);
+      const msg = resp && resp.choices && resp.choices[0] && resp.choices[0].message;
+      summary = (msg && msg.content) || '';
+      if (resp && resp.usage) {
+        usage.inputTokens += resp.usage.prompt_tokens || 0;
+        usage.outputTokens += resp.usage.completion_tokens || 0;
+        usage.totalTokens += resp.usage.total_tokens || 0;
+      }
+    }
+
+    summary = String(summary || '').trim();
+    if (!summary) throw new Error('上下文压缩失败：模型没有返回摘要内容');
+
+    this.usage.inputTokens += usage.inputTokens || 0;
+    this.usage.outputTokens += usage.outputTokens || 0;
+    this.usage.totalTokens += usage.totalTokens || 0;
+
+    this.messages = buildCompactedMessages(summary, this.type, this.systemPrompt);
+    this.compactionCount = (this.compactionCount || 0) + 1;
+    const afterTokens = this.contextTokens();
+    return {
+      summary,
+      usage,
+      beforeTokens,
+      afterTokens,
+      beforeMessages,
+      afterMessages: this.messages.length
+    };
   }
 
   /** 会话中热更新技能表 */
@@ -679,4 +821,5 @@ class Agent {
   }
 }
 
+Agent.buildSystemPrompt = buildSystemPrompt;
 module.exports = Agent;

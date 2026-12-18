@@ -41,16 +41,15 @@ class REPLFixedUI {
    * 打印 header
    */
   printHeader() {
-    const logo = [
-      ' █████╗ ██████╗ ██╗ ██████╗ ██████╗ ██████╗ ███████╗',
-      '██╔══██╗██╔══██╗██║██╔════╝██╔═══██╗██╔══██╗██╔════╝',
-      '███████║██████╔╝██║██║     ██║   ██║██║  ██║█████╗  ',
-      '██╔══██║██╔═══╝ ██║██║     ██║   ██║██║  ██║██╔══╝  ',
-      '██║  ██║██║     ██║╚██████╗╚██████╔╝██████╔╝███████╗',
-      '╚═╝  ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝'
-    ];
-    logo.forEach(line => console.log(chalk.cyan(line)));
-    console.log(chalk.gray(`\n模型: ${chalk.cyan(this.config.model)} | 输入 ${chalk.yellow('/help')} 查看命令\n`));
+    // lusion 风格页头：橙色竖块 + 粗体字标 + 细横线（与全屏 TUI 页头一致）
+    const T = require('./ui-fx').T;
+    let version = '';
+    try { version = require('../package.json').version; } catch (e) { version = ''; }
+    console.log('');
+    console.log(T.accent.bold('▌ ') + T.text.bold('APICODE') + (version ? T.faint('  v' + version) : ''));
+    console.log(T.dim('AI 对话 CLI') + T.dim('  ·  模型 ') + T.accentSoft.bold(this.config.model || ''));
+    console.log(T.faint('─'.repeat(46)));
+    console.log(T.dim('输入 ') + T.accent('/help') + T.dim(' 查看命令\n'));
   }
 
   /**
