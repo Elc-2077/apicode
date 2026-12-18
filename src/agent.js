@@ -59,9 +59,11 @@ class Agent {
     this.type = config.type || 'openai';
     this.model = config.model;
     this.rootDir = config.rootDir || process.cwd();
-    // 单轮工具循环上限：DeepSeek 等模型常一次只发一个工具调用，25 步很容易在做长任务时被截停
-    this.maxSteps = Number(config.maxSteps) > 0 ? Number(config.maxSteps) : (Number(process.env.APICODE_MAX_STEPS) > 0 ? Number(process.env.APICODE_MAX_STEPS) : 100);
-    this.maxEmptyRetries = Number.isFinite(Number(config.maxEmptyRetries)) ? Math.max(0, Number(config.maxEmptyRetries)) : 2;
+    // 单轮工具循环默认不设上限：一直等到模型给出最终回答（或用户按 Esc 中断）才结束本轮；
+    // 需要限制时可用 config.maxSteps 或环境变量 APICODE_MAX_STEPS 显式指定。
+    this.maxSteps = Number(config.maxSteps) > 0 ? Number(config.maxSteps) : (Number(process.env.APICODE_MAX_STEPS) > 0 ? Number(process.env.APICODE_MAX_STEPS) : Infinity);
+    // 空响应/只返回思考内容时自动继续，默认一直重试直到模型给出正文或工具调用
+    this.maxEmptyRetries = Number.isFinite(Number(config.maxEmptyRetries)) ? Math.max(0, Number(config.maxEmptyRetries)) : Infinity;
     // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
     this.streamIdleMs = Number(config.streamIdleMs) > 0 ? Number(config.streamIdleMs) : 120000;
     // 输出被 max_tokens 截断时自动续写的次数
@@ -125,6 +127,22 @@ class Agent {
    * 为单次模型请求创建组合信号：用户 Esc 中断 + 空闲/整体超时。
    * 流式响应每收到一个 chunk 调用 touch() 重置空闲计时；超时与用户中断用 timedOut/userAborted 区分。
    */
+  _sleep(ms, signal) {
+    return new Promise((resolve) => {
+      let timer = null;
+      const done = () => {
+        if (timer) clearTimeout(timer);
+        if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', done);
+        resolve();
+      };
+      timer = setTimeout(done, ms);
+      if (signal) {
+        if (signal.aborted) done();
+        else if (typeof signal.addEventListener === 'function') signal.addEventListener('abort', done, { once: true });
+      }
+    });
+  }
+
   _makeRequestSignal(hooks) {
     const ctrl = new AbortController();
     const userSignal = hooks && hooks.signal;
@@ -286,10 +304,10 @@ class Agent {
         if (hooks.onNotice) hooks.onNotice('\n⚠️ 工具调用参数被 max_tokens 截断，已丢弃不完整的调用并继续。');
       }
 
-      // 兜底：推理模型（DeepSeek-R1/o1 等）可能这一步只产出思考内容 reasoning_content，
-      // 而正文 content 为空（常见于正文被 max_tokens 截断）。既没有工具调用时，就把思考内容
-      // 当作回答返回，避免「假空」提前结束回合，也避免写入 content/tool_calls 皆空的助手消息。
-      const finalText = textContent || (toolCalls.length === 0 ? reasoningContent : '');
+      // 注意：reasoning_content 只是思考过程，不能当成最终回答返回。
+      // 如果模型这一步只产出了思考内容（content 为空且没有工具调用），
+      // 必须自动继续请求，直到模型真正给出正文或工具调用，否则对话会静默中断。
+      const finalText = textContent;
 
       // 构建消息对象
       const msg = {
@@ -325,12 +343,22 @@ class Agent {
         return { content: combinedText || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
       }
 
-      // 如果没有工具调用，返回结果
+      // 如果没有工具调用，返回结果；空响应 / 只返回思考内容则自动继续，直到模型真正完成
       if (toolCalls.length === 0) {
         if (!String(finalText || '').trim() && emptyRetries < this.maxEmptyRetries) {
           emptyRetries++;
-          if (hooks.onNotice) hooks.onNotice(`\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}/${this.maxEmptyRetries}）…\n`);
-          this.messages.push({ role: 'user', content: '上一条没有返回任何内容。请接着刚才的任务继续输出或调用工具。' });
+          const onlyThinking = String(reasoningContent || '').trim() !== '';
+          if (hooks.onNotice) {
+            const limit = Number.isFinite(this.maxEmptyRetries) ? `/${this.maxEmptyRetries}` : '';
+            hooks.onNotice(onlyThinking
+              ? `\n↪ 模型只返回了思考内容，正在自动继续（${emptyRetries}${limit}）…\n`
+              : `\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}${limit}）…\n`);
+          }
+          await this._sleep(300, hooks && hooks.signal);
+          if (hooks.signal && hooks.signal.aborted) {
+            return { content: combinedText + '（请求已中断）', usage: this.usage };
+          }
+          this.messages.push({ role: 'user', content: '上一条没有返回正文内容。请接着刚才的任务继续输出或调用工具，不要只输出思考过程。' });
           continue;
         }
         if (!String(finalText || '').trim() && hooks.onNotice) {
@@ -454,9 +482,11 @@ class Agent {
       // 收集文字块和工具请求块（thinking 块通过 onReasoning 展示，原样留在历史里供工具回合回传）
       const toolUses = [];
       let textOut = '';
+      let hadThinking = false;
       for (const block of resp.content) {
         if (block.type === 'text') textOut += block.text;
         else if (block.type === 'thinking') {
+          if (block.thinking) hadThinking = true;
           if (block.thinking && hooks.onReasoning) hooks.onReasoning(block.thinking);
         }
         else if (block.type === 'tool_use') toolUses.push(block);
@@ -501,8 +531,17 @@ class Agent {
       if (toolUses.length === 0 || resp.stop_reason !== 'tool_use') {
         if (!String(textOut || '').trim() && emptyRetries < this.maxEmptyRetries) {
           emptyRetries++;
-          if (hooks.onNotice) hooks.onNotice(`\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}/${this.maxEmptyRetries}）…\n`);
-          this.messages.push({ role: 'user', content: '上一条没有返回任何内容。请接着刚才的任务继续输出或调用工具。' });
+          if (hooks.onNotice) {
+            const limit = Number.isFinite(this.maxEmptyRetries) ? `/${this.maxEmptyRetries}` : '';
+            hooks.onNotice(hadThinking
+              ? `\n↪ 模型只返回了思考内容，正在自动继续（${emptyRetries}${limit}）…\n`
+              : `\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}${limit}）…\n`);
+          }
+          await this._sleep(300, hooks && hooks.signal);
+          if (hooks.signal && hooks.signal.aborted) {
+            return { content: combinedText + '（请求已中断）', usage: this.usage };
+          }
+          this.messages.push({ role: 'user', content: '上一条没有返回正文内容。请接着刚才的任务继续输出或调用工具，不要只输出思考过程。' });
           continue;
         }
         if (!String(textOut || '').trim() && hooks.onNotice) {
