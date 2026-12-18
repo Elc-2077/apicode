@@ -195,6 +195,9 @@ function activePrefix(active) {
 }
 
 const RESET = '\x1b[0m';
+// 同步输出（DEC 2026）：终端支持时把一帧内的多次写入合并成一次刷新，避免逐行重绘闪烁；不支持的终端会忽略该序列
+const SYNC_ON = '\x1b[?2026h';
+const SYNC_OFF = '\x1b[?2026l';
 
 // ─────────────────────────── 折行 / 裁剪 ───────────────────────────
 
@@ -373,6 +376,8 @@ function gradientText(text, fromHex, toHex, o = {}) {
 
 module.exports = {
   RESET,
+  SYNC_ON,
+  SYNC_OFF,
   codepointCols,
   charCols,
   stripAnsi,

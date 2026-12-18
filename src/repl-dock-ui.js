@@ -25,7 +25,7 @@ const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 const skillPanel = require('./skill-panel');
 const { shouldAnimate } = require('./boot-anim');
 const {
-  RESET, wrapAnsi, clipPlain, styleText, visWidth
+  RESET, SYNC_ON, SYNC_OFF, wrapAnsi, clipPlain, styleText, visWidth
 } = require('./tui/ansi');
 const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
 const { normalizeDroppedText, quotePath } = require('./file-drop');
@@ -1181,10 +1181,13 @@ class REPLDockUI {
     }
     for (let r = 0; r < rows.length; r++) {
       if (last && last[r] === rows[r]) continue;
-      outBuf += `\x1b[${r + 1};1H\x1b[2K${RESET}${rows[r]}`;
+      // 行宽已等于终端宽度时无需先擦除整行（\x1b[2K 会让旧行先闪成空白）；仅内容不足 W 列时才擦
+      const needErase = visWidth(rows[r]) < W ? '\x1b[2K' : '';
+      outBuf += `\x1b[${r + 1};1H${needErase}${rows[r]}`;
     }
     if (outBuf) {
-      try { this.out.write(outBuf); } catch (e) { /* 输出流已关闭 */ }
+      // 同步输出：同一帧的多行改写合并刷新，避免动画/悬停重绘时闪烁
+      try { this.out.write(SYNC_ON + outBuf + SYNC_OFF); } catch (e) { /* 输出流已关闭 */ }
     }
     this._lastRows = rows;
     this._lastHits = tHits.length ? tHits.concat(frame.hits || []) : (frame.hits || []);
@@ -1543,7 +1546,12 @@ class REPLDockUI {
   // ─────────────────────────── 鼠标 ───────────────────────────
 
   _setHoverChip(id) {
-    for (const cid of HOVER_CHIPS) this.chipTarget[cid] = cid === id ? 1 : 0;
+    let changed = false;
+    for (const cid of HOVER_CHIPS) {
+      const v = cid === id ? 1 : 0;
+      if (this.chipTarget[cid] !== v) { this.chipTarget[cid] = v; changed = true; }
+    }
+    return changed;
   }
 
   _handleMouse(name, data) {
@@ -1572,7 +1580,7 @@ class REPLDockUI {
 
   _hoverAt(x, y) {
     const hit = this._hitTest(x, y);
-    this._setHoverChip(hit && hit.kind === 'chip' ? hit.payload : null);
+    if (this._setHoverChip(hit && hit.kind === 'chip' ? hit.payload : null)) this._dirty = true;
 
     // 面板悬停行
     const p = this.panel;
@@ -1590,7 +1598,6 @@ class REPLDockUI {
       const eh = hit && hit.kind === 'effort-item' ? hit.payload : -1;
       if (eh !== this.effortState.hover) { this.effortState.hover = eh; this._dirty = true; }
     }
-    this._dirty = true;
   }
 
   _clickAt(x, y) {

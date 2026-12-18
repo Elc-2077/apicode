@@ -216,9 +216,12 @@ function playSplash(opts = {}) {
       if (!lastRows || lastRows.length !== H) buf += '\x1b[0m\x1b[2J';
       for (let r = 0; r < H; r++) {
         if (lastRows && lastRows[r] === rows[r]) continue;
-        buf += `\x1b[${r + 1};1H\x1b[2K${rows[r]}`;
+        // 每行恰好 W 列、自带完整底色，直接覆盖即可；不再先擦成空白再重画（那会在终端里闪一下）
+        const needErase = ansi.visWidth(rows[r]) < W ? '\x1b[2K' : '';
+        buf += `\x1b[${r + 1};1H${needErase}${rows[r]}`;
       }
-      if (buf) write(buf);
+      // 同步输出：整帧多行改动合并为一次刷新
+      if (buf) write(ansi.SYNC_ON + buf + ansi.SYNC_OFF);
       lastRows = rows;
     };
     write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J');

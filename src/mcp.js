@@ -236,7 +236,7 @@ class McpClient {
       const init = await this.request('initialize', {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: 'apicode', version: '1.11.2' }
+        clientInfo: { name: 'apicode', version: '1.11.3' }
       }, INIT_TIMEOUT_MS);
       this.serverInfo = init && init.serverInfo ? init.serverInfo : null;
       this.notify('notifications/initialized', {});

@@ -316,7 +316,7 @@ function drawStatusRow(W, st, hits, t) {
 // ─────────────────────────── 会话统计条（固定在输入框下方） ───────────────────────────
 
 /**
- * 固定底部统计条：只显示本次会话累计的 token 与费用（灰色高亮条，样式沿用原正文统计栏）。
+ * 固定底部统计条：只显示本次会话累计的 token 与费用（灰色字体，无底色高亮）。
  * 不再写入对话正文，也不会随对话滚动；切换会话 / /clear 后归零。
  */
 function drawStatsRow(W, st) {
@@ -332,7 +332,7 @@ function drawStatsRow(W, st) {
   for (const v of variants) { if (visWidth(v) <= W) { text = v; break; } }
   if (visWidth(text) > W) text = clipPlain(text, W).text;
   const chipW = visWidth(text);
-  const segs = [{ t: text, fg: PAL.dark, bg: '#9ca3af', bold: true }];
+  const segs = [{ t: text, fg: PAL.dim, bg: PAL.bar }];
   if (chipW < W) segs.push({ t: ' '.repeat(W - chipW), bg: PAL.bar });
   return paint(segs, W, PAL.bar);
 }
