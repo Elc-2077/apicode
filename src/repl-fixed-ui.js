@@ -5,7 +5,6 @@
 const termkit = require('terminal-kit');
 const term = termkit.terminal;
 const chalk = require('chalk');
-const { getStats } = require('./tracker');
 const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 
 class REPLFixedUI {
@@ -52,8 +51,11 @@ class REPLFixedUI {
       W: cols, t: 0, animate: false, bg: '#0b0c10', accent: '#ff6a2b', dim: '#4a5263', version
     }).forEach((l) => console.log(l));
     console.log(T.dim('AI 对话 CLI') + T.dim('  ·  模型 ') + T.accentSoft.bold(this.config.model || ''));
-    console.log(T.faint('─'.repeat(46)));
-    console.log(T.dim('输入 ') + T.accent('/help') + T.dim(' 查看命令\n'));
+    // 输入提示放在细横线右侧（与横线同一行）
+    const hint = T.dim('输入 ') + T.accent('/help') + T.dim(' 查看命令');
+    const ruleW = 46, hintW = 19;
+    console.log(T.faint('─'.repeat(ruleW - hintW - 1)) + ' ' + hint);
+    console.log('');
   }
 
   /**
@@ -69,22 +71,12 @@ class REPLFixedUI {
    * 打印统计栏
    */
   printStats() {
-    const totalStats = getStats({ days: 365 });
-    const s = this.sessionStats;
-    const t = totalStats;
-
-    const sessionTokens = s.totalTokens.toLocaleString();
-    const sessionCost = s.cost.toFixed(4);
-    const totalTokens = (t.totalInputTokens + t.totalOutputTokens).toLocaleString();
-    const totalCost = t.totalCost.toFixed(4);
-    // 默认风格不加后缀，保持这一行与原来一致；非默认才追加，避免窄终端换行
-    const styleSuffix = this.styleId !== DEFAULT_STYLE ? `│ ${styleTag(this.styleId)} ` : '';
-
+    // 只统计本次会话累计的 token / 费用（不再显示跨会话的「总计」）
+    const s = this.sessionStats || {};
+    const sessionTokens = (s.totalTokens || 0).toLocaleString();
+    const sessionCost = (s.cost || 0).toFixed(4);
     console.log(chalk.gray('─'.repeat(60)));
-    console.log(chalk.bgGray.black(
-      ` 📊 会话: ${sessionTokens} tokens ($${sessionCost}) │ ` +
-      `总计: ${totalTokens} tokens ($${totalCost}) ` + styleSuffix
-    ));
+    console.log(chalk.bgGray.black(` 会话: ${sessionTokens} tokens ($${sessionCost}) `));
     console.log(chalk.gray('─'.repeat(60)));
   }
 

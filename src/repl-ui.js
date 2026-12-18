@@ -230,10 +230,8 @@ class REPLUI {
   _drawSimpleStats(y) {
     term.moveTo(1, y);
     term.bgGray.black(
-      ` 📊 会话: ${this._formatNumber(this.statusBar.session.tokens)} tokens ` +
-      `($${this.statusBar.session.cost.toFixed(4)}) │ ` +
-      `总计: ${this._formatNumber(this.statusBar.total.tokens)} tokens ` +
-      `($${this.statusBar.total.cost.toFixed(4)}) `
+      ` 会话: ${this._formatNumber(this.statusBar.session.tokens)} tokens ` +
+      `($${this.statusBar.session.cost.toFixed(4)}) `
     );
     if (this.isStreaming) {
       term.bgGray.yellow(`│ ⏳ 生成中 ~${this._formatNumber(this.streamingTokensEst)} tokens `);

@@ -21,12 +21,11 @@
  */
 
 const chalk = require('chalk');
-const { getStats } = require('./tracker');
 const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 const skillPanel = require('./skill-panel');
 const { shouldAnimate } = require('./boot-anim');
 const {
-  RESET, wrapAnsi, clipPlain, styleText
+  RESET, wrapAnsi, clipPlain, styleText, visWidth
 } = require('./tui/ansi');
 const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
 const { normalizeDroppedText, quotePath } = require('./file-drop');
@@ -390,15 +389,21 @@ class REPLDockUI {
     this._wrapCache.push(null);
     this._hasWordmark = true;
     this._touchText();
-    const lines = [
-      styleText('AI 对话 CLI', { fg: PAL.dim }) +
-        styleText('  ·  模型 ', { fg: PAL.dim }) +
-        styleText(String(this.config.model || ''), { fg: PAL.accent2, bold: true }) +
-        (version ? styleText('  v' + version, { fg: PAL.faint }) : ''),
-      styleText('─'.repeat(ruleW), { fg: PAL.faint }),
-      styleText('输入 ', { fg: PAL.dim }) + styleText('/help', { fg: PAL.accent }) + styleText(' 查看命令', { fg: PAL.dim }),
-      ''
-    ];
+    const infoLine = styleText('AI 对话 CLI', { fg: PAL.dim }) +
+      styleText('  ·  模型 ', { fg: PAL.dim }) +
+      styleText(String(this.config.model || ''), { fg: PAL.accent2, bold: true }) +
+      (version ? styleText('  v' + version, { fg: PAL.faint }) : '');
+    const hint = styleText('输入 ', { fg: PAL.dim }) + styleText('/help', { fg: PAL.accent }) + styleText(' 查看命令', { fg: PAL.dim });
+    const hintW = visWidth('输入 /help 查看命令');
+    const lines = [infoLine];
+    if (ruleW >= hintW + 6) {
+      // 提示放在细横线的右侧（与横线同一行），左侧用横线填满
+      lines.push(styleText('─'.repeat(ruleW - hintW - 1), { fg: PAL.faint }) + ' ' + hint);
+    } else {
+      lines.push(styleText('─'.repeat(ruleW), { fg: PAL.faint }));
+      lines.push(hint);
+    }
+    lines.push('');
     this._splitPush(lines.join('\n'));
     this._afterAppend();
     this._dirty = true;
@@ -621,28 +626,17 @@ class REPLDockUI {
     return true;
   }
 
+  /**
+   * 统计条已固定在输入框下方（dock-renderer.drawStatsRow），只显示本次会话累计的 token / 费用；
+   * 不再写入对话正文（不会随对话滚动），这里只触发重绘。
+   */
   printStats() {
-    const totalStats = (() => { try { return getStats({ days: 365 }); } catch (e) { return {}; } })();
-    const s = this.sessionStats;
-    const t = totalStats || {};
-    const sessionTokens = (s.totalTokens || 0).toLocaleString();
-    const sessionCost = (s.cost || 0).toFixed(4);
-    const totalTokens = ((t.totalInputTokens || 0) + (t.totalOutputTokens || 0)).toLocaleString();
-    const totalCost = (t.totalCost || 0).toFixed(4);
-    const styleSuffix = this.styleId !== DEFAULT_STYLE ? ` │ ${styleTag(this.styleId)} ` : '';
-
-    const W = this._termWidth();
-    const sep = styleText('─'.repeat(Math.max(8, Math.min(60, W - 1))), { fg: PAL.faint });
-    const statsText = ` 会话: ${sessionTokens} tokens ($${sessionCost}) │ 总计: ${totalTokens} tokens ($${totalCost}) ${styleSuffix}`;
-    const statsLine = styleText(clipPlain(statsText, Math.max(8, W - 3)).text, { bg: '#9ca3af', fg: PAL.dark, bold: true });
-    this.print(sep);
-    this.print(statsLine);
-    this.print(sep);
+    this._dirty = true;
   }
 
   updateStats(sessionStats) {
     this.sessionStats = Object.assign({}, sessionStats);
-    this.printStats();
+    this._dirty = true;
   }
 
   showError(message) {

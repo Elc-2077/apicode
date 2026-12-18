@@ -12,7 +12,8 @@
  *   dockTop            输入框上边框（apicode 字标 + 缓慢扫光）
  *   dockTop+1          输入行（> 提示符 + 文本 + 光标块）
  *   dockTop+2          输入框下边框
- *   dockTop+3 (=H-1)   状态栏（可点击：model / style / help / clear，右侧是忙碌动画或滚动提示）
+ *   dockTop+3          会话统计条（固定显示本次会话的 token / 费用，灰色高亮）
+ *   dockTop+4 (=H-1)   状态栏（可点击：model / style / help / clear，右侧是忙碌动画或滚动提示）
  *
  * 动效全部是「时间 → 画面」的纯函数，st.animate=false 时输出静态终态
  * （APICODE_NO_ANIM / --no-anim / 非 TTY 走降级路径，不空转定时器）。
@@ -48,7 +49,7 @@ const PAL = {
   dark: '#0b0c10'
 };
 
-const DOCK_H = 4;           // 上边框 / 输入行 / 下边框 / 状态栏
+const DOCK_H = 5;           // 上边框 / 输入行 / 下边框 / 会话统计条 / 状态栏
 const FIELD_LEFT = 5;       // 输入框文本区起始列（1-based）：│ 空格 > 空格 ……
 const FIELD_RIGHT_PAD = 2;  // 文本区右侧固定占位：空格 + │
 const MAX_PANEL_BODY = 8;
@@ -277,8 +278,6 @@ function drawStatusRow(W, st, hits, t) {
     segs.push({ t: ' ', fg: PAL.dim, bg: PAL.bar });
     col += 1;
   }
-  const statsText = ` tok ${s.sessionTokens || '0'} ($${s.sessionCost || '0.0000'})`;
-
   // 右侧信息：忙碌动画 / 滚动提示 / 默认按键提示。宽度不够逐级降级（先丢修饰，再丢文案）
   const sp = st.animate ? SPINNER[Math.floor(t * 14) % SPINNER.length] : SPINNER[0];
   let candidates;
@@ -301,14 +300,8 @@ function drawStatusRow(W, st, hits, t) {
   }
   // col 是下一个可用列（1-based），可用宽度 = W - col + 1
   const avail = W - col + 1;
-  const statsW = visWidth(statsText);
-  // 文案优先于统计：先找放得下的最高优先候选，再看能不能把 token 统计也带上
-  let rightTxt = candidates.find((c) => visWidth(c) <= avail) || null;
-  const useStats = !!rightTxt && visWidth(rightTxt) + statsW <= avail;
-  if (useStats) {
-    segs.push({ t: statsText, fg: PAL.faint, bg: PAL.bar });
-    col += statsW;
-  }
+  // 会话统计已固定在上一行（drawStatsRow），这里只放最高优先级的右侧提示
+  const rightTxt = candidates.find((c) => visWidth(c) <= avail) || null;
   if (rightTxt) {
     const rw = visWidth(rightTxt);
     const gap = W - col + 1 - rw;
@@ -317,6 +310,30 @@ function drawStatusRow(W, st, hits, t) {
       segs.push({ t: rightTxt, fg: rightFg, bg: PAL.bar });
     }
   }
+  return paint(segs, W, PAL.bar);
+}
+
+// ─────────────────────────── 会话统计条（固定在输入框下方） ───────────────────────────
+
+/**
+ * 固定底部统计条：只显示本次会话累计的 token 与费用（灰色高亮条，样式沿用原正文统计栏）。
+ * 不再写入对话正文，也不会随对话滚动；切换会话 / /clear 后归零。
+ */
+function drawStatsRow(W, st) {
+  const s = st.status || {};
+  const tok = s.sessionTokens || '0';
+  const cost = s.sessionCost || '0.0000';
+  const variants = [
+    ` 会话: ${tok} tokens ($${cost}) `,
+    ` 会话: ${tok} tokens `,
+    ` tok ${tok} ($${cost}) `
+  ];
+  let text = variants[variants.length - 1];
+  for (const v of variants) { if (visWidth(v) <= W) { text = v; break; } }
+  if (visWidth(text) > W) text = clipPlain(text, W).text;
+  const chipW = visWidth(text);
+  const segs = [{ t: text, fg: PAL.dark, bg: '#9ca3af', bold: true }];
+  if (chipW < W) segs.push({ t: ' '.repeat(W - chipW), bg: PAL.bar });
   return paint(segs, W, PAL.bar);
 }
 
@@ -818,11 +835,12 @@ function renderFrame(st) {
     drawPanel(W, st, hits, t);
   }
 
-  // 3) 底部输入区（4 行）
+  // 3) 底部输入区（5 行：边框 / 输入行 / 下边框 / 会话统计条 / 状态栏）
   rows[dockTop] = drawTopBorder(W, st, t);
   rows[dockTop + 1] = drawInputRow(W, st, t);
   rows[dockTop + 2] = drawBottomBorder(W, st);
-  rows[dockTop + 3] = drawStatusRow(W, st, hits, t);
+  rows[dockTop + 3] = drawStatsRow(W, st);
+  rows[dockTop + 4] = drawStatusRow(W, st, hits, t);
 
   // 4) 输入区命中区域
   if (!st.busy && !st.confirm) {
@@ -856,6 +874,7 @@ module.exports = {
   paint,
   blankRow,
   renderFrame,
+  drawStatsRow,
   confirmLayout,
   effortColor
 };

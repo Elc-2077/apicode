@@ -6,7 +6,6 @@
 const termkit = require('terminal-kit');
 const term = termkit.terminal;
 const chalk = require('chalk');
-const { getStats } = require('./tracker');
 
 class REPLScrollUI {
   constructor(config) {
@@ -59,20 +58,13 @@ class REPLScrollUI {
    * 打印统计栏（带分隔线，仿 Claude Code 风格）
    */
   printStats() {
-    const totalStats = getStats({ days: 365 });
-    const s = this.sessionStats;
-    const t = totalStats;
-
-    const sessionTokens = s.totalTokens.toLocaleString();
-    const sessionCost = s.cost.toFixed(4);
-    const totalTokens = (t.totalInputTokens + t.totalOutputTokens).toLocaleString();
-    const totalCost = t.totalCost.toFixed(4);
+    // 只统计本次会话累计的 token / 费用
+    const s = this.sessionStats || {};
+    const sessionTokens = (s.totalTokens || 0).toLocaleString();
+    const sessionCost = (s.cost || 0).toFixed(4);
 
     console.log(chalk.gray('─'.repeat(60)));
-    console.log(chalk.bgGray.black(
-      ` 📊 会话: ${sessionTokens} tokens ($${sessionCost}) │ ` +
-      `总计: ${totalTokens} tokens ($${totalCost}) `
-    ));
+    console.log(chalk.bgGray.black(` 会话: ${sessionTokens} tokens ($${sessionCost}) `));
     console.log(chalk.gray('─'.repeat(60)));
   }
 
