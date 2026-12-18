@@ -22,6 +22,7 @@ const {
   RESET, stripAnsi, visWidth, clipPlain, clipAnsi, bgSeq, fgSeq, mixHex, styleText, colorLevel
 } = require('./ansi');
 const { inputView } = require('./input-model');
+const wordmark = require('../wordmark');
 
 // ─────────────────────────── 调色板（lusion 风格：深黑底 + 橙 / 青高对比） ───────────────────────────
 
@@ -144,12 +145,12 @@ function drawTopBorder(W, st, t) {
   const segs = [{ t: '╭─ ', fg: edge }];
   const sweepColor = busy ? PAL.cyan : PAL.accent2;
 
-  // 字标（lusion 风格）：橙色竖块标记 + 米白粗体字标，忙碌时带一点呼吸，不再逐字流动
+  // 字标（流水灯）：橙色竖块标记 + 逐字流动的彩色 APICODE（纯文本仍是 ▌APICODE）
   const pulse = st.animate ? 0.5 + 0.5 * Math.sin(t * 1.9) : 0.5;
   const markColor = mixHex(PAL.accent, sweepColor, busy ? 0.3 + 0.4 * pulse : 0.15 * pulse);
-  const wordColor = mixHex(PAL.text, PAL.accent2, Math.min(1, act * 0.35 + (busy ? 0.18 * pulse : 0)));
   segs.push({ t: '▌', fg: markColor, bold: true });
-  segs.push({ t: title, fg: wordColor, bold: true });
+  const titleSegs = wordmark.flowSegs(title, { t, animate: st.animate, bold: true, span: 12, speed: 0.9 });
+  for (const s of titleSegs) segs.push(s);
   segs.push({ t: ' ', fg: edge });
 
   // 边框填充线：一道柔光沿上边框来回扫（三角波折返，端点是缓入缓出而非瞬移）
@@ -677,6 +678,69 @@ function drawEffort(W, st, hits, t) {
   }
 }
 
+// ─────────────────────────── 对话衔接动画（开屏 → 对话） ───────────────────────────
+
+/**
+ * 进入对话时的衔接动画（lusion 风格：缓入缓出，不生硬）：
+ *   - 大字流水灯字标从屏幕中央出现（与开屏动画的落点连续）
+ *   - 字标连同页头信息一起向上滑到页头位置（第 0 行），横向从居中收到左侧
+ *   - 底部输入区从屏幕下方滑入
+ * p ∈ [0,1)，p=1 时由调用方撤掉 intro，画面与正常帧完全一致。
+ * @returns {boolean} 是否接管了这一帧
+ */
+function applyIntro(W, H, st, rows, hits, t) {
+  const it = st.intro;
+  if (!it || it.p == null) return false;
+  const p = clamp01(Number(it.p) || 0);
+  if (p >= 1) return false;
+  const bg = PAL.bg;
+  const dockTop = H - DOCK_H;
+  const base = rows.slice();
+  for (let r = 0; r < H; r++) rows[r] = blankRow(W, bg);
+
+  // 页头块：字标（大字或单行）+ 页头信息行，一直移动到第 0 行
+  const markRows = wordmark.headerSegRows('APICODE', {
+    W, t, animate: st.animate, bg, accent: PAL.accent, dim: PAL.faint,
+    version: it.version || ''
+  });
+  const mh = markRows.length;
+  const mw = markRows.reduce((m, r) => Math.max(m, wordmark.segsTextWidth(r)), 0);
+  let blockLines = 0;
+  const tl = st.tlines || [];
+  while (blockLines < tl.length && blockLines < dockTop && stripAnsi(String(tl[blockLines] == null ? '' : tl[blockLines])) !== '') blockLines++;
+  blockLines = Math.max(mh, blockLines);
+
+  const pMove = easeInOutCubic(clamp01((p - 0.30) / 0.70));
+  const centerTop = Math.max(0, Math.floor((dockTop - blockLines) / 2));
+  const top = Math.round(centerTop * (1 - pMove));
+  const left = Math.round(Math.max(0, Math.floor((W - mw) / 2)) * (1 - pMove));
+
+  for (let r = 0; r < mh; r++) {
+    const dst = top + r;
+    if (dst < 0 || dst >= dockTop) continue;
+    const segs = left > 0 ? [{ t: ' '.repeat(left) }].concat(markRows[r]) : markRows[r];
+    rows[dst] = paint(segs, W, bg);
+  }
+  for (let r = mh; r < blockLines; r++) {
+    const dst = top + r;
+    if (dst < 0 || dst >= dockTop) continue;
+    if (base[r] != null) rows[dst] = base[r];
+  }
+
+  // 底部输入区从屏幕下方滑入（easeOutCubic）
+  const dockP = easeOutCubic(clamp01((p - 0.18) / 0.52));
+  if (dockP > 0) {
+    const off = Math.round((1 - dockP) * DOCK_H);
+    for (let r = 0; r < DOCK_H; r++) {
+      const dst = dockTop + r + off;
+      if (dst >= 0 && dst < H) rows[dst] = base[dockTop + r];
+    }
+  }
+
+  hits.length = 0;   // 衔接动画期间不响应点击
+  return true;
+}
+
 // ─────────────────────────── 主入口 ───────────────────────────
 
 /**
@@ -727,6 +791,11 @@ function renderFrame(st) {
     hits.push({ x1: FIELD_LEFT, y1: y, x2: W - FIELD_RIGHT_PAD, y2: y, kind: 'input', payload: null });
     hits.push({ x1: 1, y1: y - 1, x2: W, y2: y - 1, kind: 'dock-focus', payload: null });
     hits.push({ x1: 1, y1: y + 1, x2: W, y2: y + 1, kind: 'dock-focus', payload: null });
+  }
+
+  // 5) 对话衔接动画：覆盖整帧（字标从中央滑到页头 + 输入区从底部滑入）
+  if (st.intro && st.intro.p != null && st.intro.p < 1) {
+    applyIntro(W, H, st, rows, hits, t);
   }
 
   void wrapHits;

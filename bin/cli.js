@@ -24,7 +24,7 @@ const { MODES, MODES_META, normalizeMode, listModes, isValidMode } = require('..
 const { loadMcpServers } = require('../src/mcp');
 const { newSessionId, makeTitle, saveSession, loadSession, listSessions, formatTime } = require('../src/sessions');
 const { startAutoUpdate } = require('../src/updater');
-// 跳转页面的居中排版 + 主题色（纯观感层，见 src/ui-fx.js 头注释；开屏与跳转动画已取消）
+// 跳转页面的居中排版 + 主题色（纯观感层，见 src/ui-fx.js 头注释）
 const uifx = require('../src/ui-fx');
 const readline = require('readline');
 const fs = require('fs');
@@ -110,9 +110,18 @@ if (args[0] === 'monitor') {
 startREPL();
 
 async function startREPL() {
+  // 开屏动画：lusion 风格大字流水灯（备用屏内播放约 2 秒，任意键跳过；非 TTY / --no-anim 不播）
+  // 只接管备用屏，不往主屏或对话记录里写任何一帧；播完归还主屏后再进入配置选择。
+  if (process.stdout.isTTY && process.stdin.isTTY) {
+    try {
+      await require('../src/boot-anim').bootScreen({
+        version: require('../package.json').version,
+        out: process.stdout
+      });
+    } catch (e) { /* 纯观感层：异常不影响启动 */ }
+  }
   term.clear();
 
-  // 开屏动画已取消：直接进入配置选择
   // 选择或添加 API 配置
   const apiConfig = await selectOrAddAPI();
 

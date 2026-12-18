@@ -233,9 +233,18 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 - **run_shell 异步执行**：命令运行期间界面不冻结，Esc 可中断并结束整个进程树；超时会返回明确原因。
 - **自动检查更新与自动下载**：启动后异步检查最新版本，发现新版本后台自动执行 `npm install -g api-code-cli@latest`，完成后提示重启生效；默认 24 小时检查一次。
 
-## 开屏与跳转动画（已取消）
+## 开屏动画与对话衔接（参考 lusion.co）
 
-启动 `apicode` 不再播放开屏动画：直接进入 API 配置选择 / 对话界面，不接管备用屏、不隐藏光标、不播语音。`src/splash.js` 与 `src/splash-voice.js` 仍保留在仓库里（旧的 `node test-render.js` 验证脚本会用到），但启动流程不再加载它们；`--splash-fast` / `--splash-duration` / `APICODE_SPLASH_*` 等旧参数已无效果。`src/boot-anim.js` 的 `bootScreen()` 现在只输出一行 `APICode v<版本> · AI 对话 CLI`，`shouldAnimate()`（非 TTY / `--no-anim` / `APICODE_NO_ANIM=1`）继续控制对话界面自身的动效。
+- **开屏动画**：TTY 下启动 `apicode` 时在**备用屏**内播放约 2 秒的开屏 —— 大字 `APICODE` 彩色流水灯字标从下方缓动升起、色带持续横向流动，下方强调色细线从中心展开并淡入 `AI 对话 CLI · v版本`，结尾整体淡出后归还主屏。任意键立即跳过，Ctrl+C 退出；不往主屏或对话记录里写任何一帧。
+- **开关与时长**：非 TTY、`--no-anim`、`APICODE_NO_ANIM=1`、`--no-splash`、`APICODE_NO_SPLASH=1` 不播放；终端小于 80×24 或颜色等级 0 时降级为一行 `APICode v<版本> · AI 对话 CLI`。时长用 `--splash-duration <秒>` 或 `APICODE_SPLASH_DURATION` 调整（0.3–15 秒，默认 2.0）。
+- **对话衔接**：进入全屏对话界面（`REPLDockUI.init()`）时播放约 1.15 秒的衔接动画：大字流水灯字标连同页头信息从屏幕中央滑到页头位置，底部输入框从屏幕下方滑入；任意按键立即跳过且不吞按键。`--no-anim` / `APICODE_NO_ANIM=1` 下不播放，直接显示静态彩色大字页头。
+- 旧的长按确认 / 圆环扫描 / 语音开屏 `src/splash.js`、`src/splash-voice.js` 仍保留在仓库里（旧的 `node test-render.js` 验证脚本会用到），启动流程不再加载它们。
+
+## 字标：大字彩色流水灯（`src/wordmark.js`）
+
+- 所有出现 APICODE 的地方统一走 `src/wordmark.js`：5 行块状大字字形 + 循环色环（橙→琥珀→黄→绿→青→蓝紫→紫→玫红）横向流动 + 灯珠高光；终端宽度不足 42 列时退回单行 `▌ APICODE` 流水灯。
+- 出现位置：开屏动画、对话衔接动画、对话页头（大字字标，约 12fps 流动）、输入框上边框 `▌APICODE`、配置 / 模型选择页品牌页头、固定输出界面页头、旧版全屏 UI 页头与 `apicode agent` 旧入口横幅。
+- 颜色等级 0（`NO_COLOR` / 非 TTY）下只输出纯文本字形，不带任何转义序列；颜色按 8 级量化，`fgSeq` 缓存有界。
 
 ## 跳转页面：居中排版（无动画）
 
@@ -243,7 +252,7 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 
 - **居中**：按**显示列**计算偏移，不用 `String.length` —— 中文与全角字符占 2 列，用字符数居中会整体偏右。列表按**最宽一行**整体平移（逐行各自居中会把编号打散成锯齿）；提示行 `请选择 (…)` 用同一个补白，光标才会落在列表左边界下方。终端比内容还窄时自动放弃居中、退回贴左排版，并把每行按显示列裁剪（越界即物理折行，会把整屏排版打乱）。
 - **静态等待提示**：会等待的步骤（拉 `GET /models`、验活）只打一行静态的 `▌ 正在…` 提示，请求结束就把那一行擦干净；不再有来回扫描的载入动画，也没有 `transition()` 的跳转等待（该函数保留为空操作）。
-- **主题（参考 lusion.co）**：近黑底、米白字、单一橙色强调（`#ff6a2b`）+ 低饱和灰做次要信息。页头是「橙色竖块 `▌` + 粗体 `APICODE` + 版本号 + 细横线」的简洁字标，取代了原来的 ASCII 大 Logo；对话界面顶部边框的字标也改为 `▌ APICODE`。
+- **主题（参考 lusion.co）**：近黑底、米白字、单一橙色强调（`#ff6a2b`）+ 低饱和灰做次要信息。页头是「橙色竖块 `▌` + 大字彩色流水灯 `APICODE` + 版本号 + 细横线」；对话界面顶部边框的字标也是流动的 `▌ APICODE`。
 
 ## Agent 风格（/style）
 

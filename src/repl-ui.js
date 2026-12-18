@@ -55,28 +55,25 @@ class REPLUI {
    * 绘制顶部标题
    */
   drawHeader() {
-    term.moveTo(1, 1);
-
-    // 显示 APICODE Logo（和登录界面一致的样式）
-    const logoLines = [
-      ' █████╗ ██████╗ ██╗ ██████╗ ██████╗ ██████╗ ███████╗',
-      '██╔══██╗██╔══██╗██║██╔════╝██╔═══██╗██╔══██╗██╔════╝',
-      '███████║██████╔╝██║██║     ██║   ██║██║  ██║█████╗  ',
-      '██╔══██║██╔═══╝ ██║██║     ██║   ██║██║  ██║██╔══╝  ',
-      '██║  ██║██║     ██║╚██████╗╚██████╔╝██████╔╝███████╗',
-      '╚═╝  ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝'
-    ];
-
-    logoLines.forEach((line, i) => {
+    // 大字彩色流水灯字标（与主界面页头共用 wordmark 模块）
+    const wordmark = require('./wordmark');
+    let version = '';
+    try { version = require('../package.json').version; } catch (e) { version = ''; }
+    const W = Number.isFinite(term.width) && term.width > 0 ? term.width : 80;
+    const rows = wordmark.headerRows('APICODE', {
+      W, t: 0, animate: false, bg: '#0b0c10', accent: '#ff6a2b', dim: '#4a5263', version
+    });
+    rows.forEach((line, i) => {
       term.moveTo(1, 1 + i);
-      term.cyan(line);
+      process.stdout.write(line);
     });
 
-    term.moveTo(1, 8);
+    const infoY = 1 + rows.length + 1;
+    term.moveTo(1, infoY);
     term.gray('模型: ').cyan(this.config.model);
     term.gray(' | 输入 /help 查看命令');
     term('\n');
-    term.gray('─'.repeat(term.width));
+    term.gray('─'.repeat(W));
     term('\n');
   }
 

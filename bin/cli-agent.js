@@ -22,7 +22,15 @@ async function ask(promptText) {
 }
 
 function printBanner(rootDir, cfgName, model) {
-  console.log(chalk.cyan.bold('\n  🤖 APICODE Agent  ') + chalk.gray('（读写文件 / 搜索 / 跑命令，危险操作会先问你）'));
+  // 大字彩色流水灯字标（与主界面页头共用 wordmark 模块）
+  let version = '';
+  try { version = require('../package.json').version; } catch (e) { version = ''; }
+  const wm = require('../src/wordmark').headerRows('APICODE', {
+    W: 80, t: 0, animate: false, bg: '#0b0c10', accent: '#ff6a2b', dim: '#4a5263', version
+  });
+  console.log('');
+  wm.forEach((l) => console.log(l));
+  console.log(chalk.gray('  Agent（读写文件 / 搜索 / 跑命令，危险操作会先问你）'));
   console.log(chalk.gray('  ─'.repeat(40)));
   console.log('  ' + chalk.gray('工作目录: ') + chalk.white(rootDir));
   console.log('  ' + chalk.gray('接口: ') + chalk.white(cfgName) + chalk.gray('   模型: ') + chalk.white(model));

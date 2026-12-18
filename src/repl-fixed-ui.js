@@ -41,12 +41,16 @@ class REPLFixedUI {
    * 打印 header
    */
   printHeader() {
-    // lusion 风格页头：橙色竖块 + 粗体字标 + 细横线（与全屏 TUI 页头一致）
+    // lusion 风格页头：大字彩色流水灯字标（终端够宽 5 行大字，不够宽退回单行流水灯）+ 细横线
     const T = require('./ui-fx').T;
+    const wordmark = require('./wordmark');
     let version = '';
     try { version = require('../package.json').version; } catch (e) { version = ''; }
+    const cols = Number.isFinite(process.stdout.columns) && process.stdout.columns > 0 ? process.stdout.columns : 80;
     console.log('');
-    console.log(T.accent.bold('▌ ') + T.text.bold('APICODE') + (version ? T.faint('  v' + version) : ''));
+    wordmark.headerRows('APICODE', {
+      W: cols, t: 0, animate: false, bg: '#0b0c10', accent: '#ff6a2b', dim: '#4a5263', version
+    }).forEach((l) => console.log(l));
     console.log(T.dim('AI 对话 CLI') + T.dim('  ·  模型 ') + T.accentSoft.bold(this.config.model || ''));
     console.log(T.faint('─'.repeat(46)));
     console.log(T.dim('输入 ') + T.accent('/help') + T.dim(' 查看命令\n'));

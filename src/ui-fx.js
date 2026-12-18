@@ -114,23 +114,25 @@ function versionOf() {
 
 /**
  * 生成品牌页头（未加左侧补白的若干行）：
- *   ▌ APICODE   v1.10.0
+ *   ▌ ███  ...（大字彩色流水灯字标，终端够宽时 5 行；不够宽退回单行）
+ *   v1.10.0
  *   选择 API 配置
  *   ──────────────────────────────
- * 参照 lusion.co 的排版：单色粗体字标 + 橙色竖块标记 + 细横线，不堆装饰。
- * @param {{title?:string, version?:string, width?:number}} [o]
+ * 参照 lusion.co 的排版：大字字标 + 橙色竖块标记 + 细横线，不堆装饰。
+ * @param {{title?:string, version?:string, width?:number, cols?:number}} [o]
  * @returns {string[]}
  */
 function brandLines(o = {}) {
+  const wordmark = require('./wordmark');
   const version = o.version != null ? o.version : versionOf();
-  const cols = colsOf();
+  const cols = colsOf(o.cols);
   const width = Math.max(16, Math.min(o.width || 46, cols - 4));
   const lines = [];
-  lines.push(
-    T.accent.bold('▌ ') +
-    T.text.bold('APICODE') +
-    (version ? '  ' + T.faint('v' + version) : '')
-  );
+  const wm = wordmark.headerRows('APICODE', {
+    W: cols, t: 0, animate: false, bg: '#0b0c10', accent: '#ff6a2b', dim: '#4a5263', version
+  });
+  for (const l of wm) lines.push(l);
+  if (version && wm.length > 1) lines.push(T.faint('v' + version));
   if (o.title) lines.push(T.dim(o.title));
   lines.push(T.faint('─'.repeat(width)));
   return lines;
@@ -138,7 +140,7 @@ function brandLines(o = {}) {
 
 /** 居中打印品牌页头 + 空行（选择配置 / 选择模型 / 配置向导等页面共用） */
 function printBrand(title, opts = {}) {
-  const lines = brandLines({ title, version: opts.version, width: opts.width });
+  const lines = brandLines({ title, version: opts.version, width: opts.width, cols: opts.cols });
   centerLines(lines, colsOf(opts.cols)).forEach((l) => console.log(l));
   console.log();
   return padWidth(lines, colsOf(opts.cols));

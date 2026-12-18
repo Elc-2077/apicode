@@ -75,6 +75,11 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - **`src/tui/dock-renderer.js` 的 `clipPlain` 返回 `{text, width}` 对象**，不是字符串（`ansi.js` 里如此）；在 `paint` / `centerLabel` 等拼接处要取 `.text`，否则彩色级别 0 的纯文本终端会出现 `[object Object]`。
 - **`node test-round2.js`** 是第二轮功能的本地验证脚本（不入包、不提交），覆盖 modes / 压缩 726K / AGENTS.md / 备份回滚 / batch_edit / run_build / run_tests / MCP 假 stdio 服务 / 模式浮层与粘贴折叠。
 
+- **字标 / 开屏 / 对话衔接（第三轮）**（旧的 `boot-anim.js` / `ui-fx.js` 条目里关于 `splash.js` 15 秒动画与 `scanRail` 载入动画的描述已过时，以本条为准）：
+  - `src/wordmark.js`：**大字彩色流水灯字标**，所有出现 APICODE 的地方共用（开屏、对话衔接、对话页头、输入框上边框、`ui-fx.brandLines`、固定 UI / 旧全屏 UI / `cli-agent` 横幅）。5 行块状字形（宽 39 列）+ 循环色环 `FLOW_STOPS` 横向流动 + 灯珠高光；`headerSegRows/headerRows` 在终端 ≥ 42 列时输出带 `▌ ` 竖条的 5 行大字，否则退回单行 `▌ APICODE  v版本`；`flowSegs/flowAnsi` 是单行流水灯（`dock-renderer.js` 的 `drawTopBorder`）；`bigSegRows/bigAnsi` 供开屏与衔接动画。颜色是「列坐标/span − t×speed」的纯函数，`animate=false` 冻结在 t=0；颜色按 8 级量化（`quantizeHex`）防止 `ansi.js` 的 `fgSeq` 缓存无限增长；`colorLevel()<=0` 只输出纯文本字形。新增 APICODE 展示位一律走本模块，不要另写 Logo。
+  - `src/splash-intro.js`：开屏动画（lusion.co 风格，约 2 秒，备用屏内播放，不往主屏 / 对话记录写任何一帧）。`renderSplash(t, W, H, o)` 是纯函数（大字流水灯字标缓动升起 + 强调色细线从中心展开 + `AI 对话 CLI · v版本` 淡入 + 结尾淡出），`playSplash()` 负责时钟、任意键跳过、Ctrl+C 退出与异常静默降级。开关 `animAllowed()`（`--no-anim` / `--no-splash` / `APICODE_NO_ANIM=1` / `APICODE_NO_SPLASH=1`）且终端 ≥ 80×24；时长 `--splash-duration` / `APICODE_SPLASH_DURATION`（0.3–15s，默认 2.0）。`boot-anim.js` 的 `bootScreen()` 在 TTY + `shouldAnimate()` + ≥80×24 时委托 `playSplash()`，否则输出一行 `APICode v<版本> · AI 对话 CLI`（`test-render.js` 断言这行降级文本）；`bin/cli.js` 的 `startREPL` 开头调用 `bootScreen`。
+  - **对话衔接**：`REPLDockUI.init()` 在 `animate` 时设 `this.intro`（约 1150ms，任意键跳过且不吞键）；`dock-renderer.js` 的 `applyIntro()` 把页头字标块（大字 + 信息行）从屏幕中央滑到第 0 行、底部输入框从下方滑入，`p=1` 时与正常帧逐行一致，动画期间 `hits` 清空。页头字标在 transcript 里是 `{ __wordmark:true, version }` 占位块，`_syncWrapped` 按 `WORDMARK_MS`（80ms）分桶重算流水灯颜色。旧 `src/splash.js` / `src/splash-voice.js` 保留但启动流程不再加载（`test-render.js` 仍测旧 render）。本地验证脚本 `node test-wordmark.js`（不入包、不提交）。
+
 ## 动手前建议先读
 
 - `PLAN.md` — REPL 改造的完整设计文档（架构图、分层、状态栏设计）

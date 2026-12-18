@@ -1,15 +1,14 @@
 /**
- * APICode 启动适配层（开屏动画已取消）
+ * APICode 启动适配层
  *
- * 原先这里把 `bootScreen(opts)` 接到 `src/splash.js` 的 `runSplash`，播放 15 秒的
- * 开机动画（长按确认、备用屏、圆环扫描、语音播报）。按用户要求，开屏动画已取消：
- * 启动时不再接管备用屏、不再隐藏光标、不再播放任何动画或语音，直接进入主流程。
+ * `bootScreen(opts)` 在 TTY + 动画开启 + 终端 ≥ 80×24 时播放 `src/splash-intro.js` 的
+ * lusion 风格开屏动画（备用屏内播放，不写入主屏 / 对话记录）；不满足条件时降级成
+ * 一行纯文本 `APICode v<版本> · AI 对话 CLI`。
  *
- * 保留本文件的其余职责（`src/ui-fx.js`、`src/repl-dock-ui.js` 与 `test-render.js` 依赖）：
+ * 本文件的其余职责（`src/ui-fx.js`、`src/repl-dock-ui.js` 与 `test-render.js` 依赖）：
  *   - 宽度工具：glyphWidth / clipG / clipLine / padTo / padLeftTo / centerIn
  *   - 唯一开关：shouldAnimate()（非 TTY / `--no-anim` / `APICODE_NO_ANIM=1`）
  *   - 语义色 colors（保持原值，供旧调用方使用）
- *   - bootScreen()：只输出一行纯文本启动标识，不再播放动画
  */
 
 const { charWidth } = require('./term-width');
@@ -121,12 +120,20 @@ function shouldAnimate() {
 }
 
 /**
- * 开屏动画已取消：只输出一行纯文本启动标识。
- * 保留函数签名（opts.version / opts.out）兼容旧调用方。
+ * 开屏：TTY 且允许动画时播放 lusion 风格开屏动画（备用屏，约 2 秒，任意键跳过），
+ * 否则降级成一行纯文本启动标识。保留函数签名（opts.version / opts.out）兼容旧调用方。
  */
 async function bootScreen(opts = {}) {
   const version = opts.version || '0.0.0';
   const out = opts.out || process.stdout;
+  const cols = Number(out.columns) || 0;
+  const rows = Number(out.rows) || 0;
+  if (out.isTTY && shouldAnimate() && cols >= 80 && rows >= 24) {
+    try {
+      const played = await require('./splash-intro').playSplash({ version, out, inp: opts.inp });
+      if (played) return;
+    } catch (e) { /* 纯观感层：异常静默降级 */ }
+  }
   out.write('APICode v' + version + ' · AI 对话 CLI\n');
 }
 

@@ -34,11 +34,14 @@ const { readClipboard } = require('./clipboard');
 const { normalizeReasoningEffort } = require('./reasoning');
 const { normalizeMode } = require('./modes');
 const { PasteStore, PASTE_FOLD_THRESHOLD } = require('./paste-fold');
+const wordmark = require('./wordmark');
 const {
   PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, renderFrame, confirmLayout
 } = require('./tui/dock-renderer');
 
 const FRAME_MS = 33;          // 动画帧间隔（约 30fps）
+const WORDMARK_MS = 80;       // 页头流水灯字标的刷新间隔（约 12fps，避免整块高频重绘）
+const INTRO_MS = 1150;        // 进入对话的衔接动画时长
 const WHEEL_LINES = 3;
 const HOVER_CHIPS = ['model', 'style', 'think', 'mode', 'help', 'clear'];
 const CONFIRM_IDS = ['y', 'n', 'a'];
@@ -56,7 +59,8 @@ class REPLDockUI {
       loadedNames: () => [],
       onSubmit: async () => {},
       onAbort: () => {},
-      onAcceptItem: () => {}
+      onAcceptItem: () => {},
+      intro: true
     }, opts);
 
     this.styleId = (config && config.style) || DEFAULT_STYLE;
@@ -130,6 +134,12 @@ class REPLDockUI {
     this._dirty = true;
     this._busyLabelDefault = '处理中';
 
+    // 流水灯字标（页头）+ 进入对话的衔接动画
+    this._t0 = this.now();
+    this._hasWordmark = false;
+    this._wordmarkBucket = -1;
+    this.intro = null;
+
     // 绑定监听器（removeListener 需要同一引用）
     this._onKey = (name, matches, data) => this._handleKey(name, matches, data);
     this._onMouse = (name, data) => this._handleMouse(name, data);
@@ -177,7 +187,13 @@ class REPLDockUI {
     this.term.on('mouse', this._onMouse);
     this.term.on('resize', this._onResizeEv);
     this.lastKeyAt = this.now();
+    this._t0 = this.now();
     this.printHeader();
+    if (this.animate && this.opts.intro !== false) {
+      let version = '';
+      try { version = require('../package.json').version; } catch (e) { version = ''; }
+      this.intro = { startedAt: this.now(), dur: INTRO_MS, p: 0, version };
+    }
     this._renderNow();
     this._timer = setInterval(() => this._tick(), FRAME_MS);
     if (this._timer && this._timer.unref) this._timer.unref();
@@ -200,6 +216,7 @@ class REPLDockUI {
       }
     } catch (e) { /* ignore */ }
     this._origOnStdin = null;
+    this.intro = null;
     try { this.term.grabInput(false); } catch (e) { /* ignore */ }
     try {
       this.out.write('\x1b[?2004l' + RESET + '\x1b[?25h\x1b[?1049l');
@@ -341,17 +358,21 @@ class REPLDockUI {
   // ─────────────────────────── 正文输出（供 cli 调用） ───────────────────────────
 
   printHeader() {
-    // lusion 风格页头：橙色竖块 + 粗体字标 + 细横线，替代原来的 ASCII 大 Logo
+    // lusion 风格页头：大字彩色流水灯字标（终端够宽 5 行大字，不够宽退回单行流水灯），
+    // 下面跟信息行 + 细横线 + 输入提示。字标放进 transcript 的 { __wordmark } 占位块，
+    // 由 _syncWrapped 按时间重算颜色（流水灯持续流动）。
     let version = '';
     try { version = require('../package.json').version; } catch (e) { version = ''; }
     const ruleW = Math.max(16, Math.min(52, this._termWidth() - 4));
+    this.transcript.push({ __wordmark: true, version });
+    this._wrapCache.push(null);
+    this._hasWordmark = true;
+    this._touchText();
     const lines = [
-      styleText('▌ ', { fg: PAL.accent, bold: true }) +
-        styleText('APICODE', { fg: PAL.text, bold: true }) +
-        (version ? styleText('  v' + version, { fg: PAL.faint }) : ''),
       styleText('AI 对话 CLI', { fg: PAL.dim }) +
         styleText('  ·  模型 ', { fg: PAL.dim }) +
-        styleText(String(this.config.model || ''), { fg: PAL.accent2, bold: true }),
+        styleText(String(this.config.model || ''), { fg: PAL.accent2, bold: true }) +
+        (version ? styleText('  v' + version, { fg: PAL.faint }) : ''),
       styleText('─'.repeat(ruleW), { fg: PAL.faint }),
       styleText('输入 ', { fg: PAL.dim }) + styleText('/help', { fg: PAL.accent }) + styleText(' 查看命令', { fg: PAL.dim }),
       ''
@@ -359,6 +380,14 @@ class REPLDockUI {
     this._splitPush(lines.join('\n'));
     this._afterAppend();
     this._dirty = true;
+  }
+
+  /** 页头字标行：与衔接动画共用 wordmark.headerRows，保证落点一致 */
+  _wordmarkLines(entry, W, t) {
+    return wordmark.headerRows('APICODE', {
+      W, t, animate: this.animate, bg: PAL.bg, accent: PAL.accent, dim: PAL.faint,
+      version: (entry && entry.version) || ''
+    });
   }
 
   print(text) {
@@ -887,6 +916,18 @@ class REPLDockUI {
     for (let i = 0; i < this.transcript.length; i++) {
       const src = this.transcript[i];
       let ent = this._wrapCache[i];
+      // 页头流水灯字标：颜色随时间流动，按 WORDMARK_MS 分桶重算
+      if (src && typeof src === 'object' && src.__wordmark) {
+        const t = this.animate ? (this.now() - (this._t0 || this.now())) / 1000 : 0;
+        const bucket = this.animate ? Math.floor(this.now() / WORDMARK_MS) : 0;
+        const key = bucket + '|' + W + '|' + (src.version || '');
+        if (!ent || ent.src !== src || ent.key !== key) {
+          ent = { src, key, lines: this._wordmarkLines(src, W, t) };
+          this._wrapCache[i] = ent;
+        }
+        for (const l of ent.lines) { flat.push(l); meta.push(null); }
+        continue;
+      }
       if (src && typeof src === 'object' && src.__reasoning) {
         const blk = this._blocks.get(src.__reasoning);
         const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.text}` : '';
@@ -970,6 +1011,18 @@ class REPLDockUI {
     }
     if (this.busy) {
       this.busy.elapsed = ((now - this.busy.startedAt) / 1000).toFixed(1);
+    }
+
+    // 对话衔接动画：p 从 0 走到 1 后撤掉 intro，画面交还给正常帧
+    if (this.intro) {
+      const ip = (now - this.intro.startedAt) / this.intro.dur;
+      if (ip >= 1) { this.intro = null; this._dirty = true; }
+      else this.intro.p = Math.max(0, ip);
+    }
+    // 页头流水灯：按分桶节流地触发一次重排（_syncWrapped 只重算字标那几行）
+    if (this.animate && this._hasWordmark) {
+      const b = Math.floor(now / WORDMARK_MS);
+      if (b !== this._wordmarkBucket) { this._wordmarkBucket = b; this._touchText(); }
     }
 
     if (this.animate || this._dirty) this._renderNow();
@@ -1064,6 +1117,7 @@ class REPLDockUI {
       panel: panelState,
       confirm: confirmView,
       effort: effortView,
+      intro: this.intro ? { p: this.intro.p, version: this.intro.version || '' } : null,
       chipsHover: this.chipsHover,
       status: {
         model: this.config.model || '',
@@ -1146,6 +1200,9 @@ class REPLDockUI {
       : (data && data.isCharacter && typeof data.code === 'number' ? data.code : null);
     const ch = cp !== null && cp !== undefined ? String.fromCodePoint(cp) : '';
     const isChar = !!(data && data.isCharacter && !data.isControl);
+
+    // 0) 对话衔接动画进行中：任意按键立即结束衔接（不吞按键，照常处理）
+    if (this.intro) { this.intro = null; this._dirty = true; }
 
     // 1) 确认卡片优先
     if (this.confirmState) {
