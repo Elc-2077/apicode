@@ -22,6 +22,7 @@ const { listStyles, isValidStyle, styleTag, DEFAULT_STYLE } = require('../src/st
 const { REASONING_LEVELS, REASONING_META, normalizeReasoningEffort, listReasoningLevels } = require('../src/reasoning');
 const { newSessionId, makeTitle, saveSession, loadSession, listSessions, formatTime } = require('../src/sessions');
 const { bootScreen } = require('../src/boot-anim');
+const { startAutoUpdate } = require('../src/updater');
 // 跳转页面的居中排版 + 载入动画（纯观感层，见 src/ui-fx.js 头注释）
 const uifx = require('../src/ui-fx');
 const readline = require('readline');
@@ -146,6 +147,8 @@ async function startREPL() {
   config.style = isValidStyle(savedStyle) ? savedStyle : DEFAULT_STYLE;
   // 读回上次选择的思考强度（全局偏好，config.json 的 reasoningEffort 字段）
   config.reasoningEffort = normalizeReasoningEffort(savedCfg.reasoningEffort);
+  // 自动检查更新/自动下载开关（config.json 的 autoUpdate 字段，默认开启）
+  config.autoUpdate = savedCfg.autoUpdate !== false;
 
   const engine = new REPLAgentEngine(config);
 
@@ -173,6 +176,13 @@ async function startREPL() {
   if (config.style !== DEFAULT_STYLE) {
     ui.showInfo(`当前风格：${styleTag(config.style)}（只改表达方式，代码能力与危险操作确认不变；/style code 切回）`);
   }
+
+  // 启动后异步检查更新，发现新版本自动后台下载安装（不阻塞界面）
+  startAutoUpdate({
+    currentVersion: require('../package.json').version,
+    enabled: config.autoUpdate !== false,
+    notify: (msg) => { try { ui.showInfo(msg); } catch (e) { /* ignore */ } }
+  });
 
   // 确认函数（危险操作逐条询问）
   const confirmState = { allowAll: false };
@@ -1980,4 +1990,11 @@ async function startDockREPL(config, engine) {
   if (config.style !== DEFAULT_STYLE) {
     ui.showInfo(`当前风格：${styleTag(config.style)}（只改表达方式，代码能力与危险操作确认不变；/style code 切回）`);
   }
+
+  // 启动后异步检查更新，发现新版本自动后台下载安装（不阻塞界面）
+  startAutoUpdate({
+    currentVersion: require('../package.json').version,
+    enabled: config.autoUpdate !== false,
+    notify: (msg) => { try { ui.showInfo(msg); } catch (e) { /* ignore */ } }
+  });
 }

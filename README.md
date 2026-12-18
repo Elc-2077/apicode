@@ -151,6 +151,11 @@ apicode serve
 # - 工具循环步数上限提高到 100（可用 APICODE_MAX_STEPS 调整）；达到上限或模型空响应会明确提示并自动重试
 # - 同一轮里的多个工具调用会并行执行；危险操作确认框自动排队，一次只弹一个
 # - 工具循环轮数和并行工具数量默认都不设上限（可用 APICODE_MAX_STEPS / APICODE_MAX_PARALLEL_TOOLS 显式限制）；空响应/只返回思考内容会自动继续，直到模型给出最终回答或按 Esc 中断
+# 自动检查更新与自动下载（v1.8.9）
+# - 启动后异步检查 npm registry 最新版本（默认 24 小时一次，不阻塞界面）
+# - 发现新版本会后台自动执行 npm install -g api-code-cli@latest，完成后提示重启生效
+# - 关闭：环境变量 APICODE_NO_AUTO_UPDATE=1 或 config.json 设置 "autoUpdate": false
+# - 自定义 registry：环境变量 APICODE_UPDATE_REGISTRY=https://registry.npmjs.org
 
 # 输入 / 即可打开实时搜索面板（↑↓ 选择，PgUp/PgDn 翻页，回车加载）
 ```
