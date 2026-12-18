@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.11.3**。
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.12.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -22,7 +22,16 @@
 -  **并行工具调用**: 同一轮返回多个工具调用时并行执行，确认框自动排队
 -  **长任务不中断**: 工具循环和并行工具数量默认不设上限，空响应/只返回思考内容会自动继续，直到模型给出最终回答或按 Esc 中断
 -  **自动更新**: 启动时异步检查更新，发现新版本后台自动下载安装
--  **多 API 支持**: OpenAI、Anthropic Claude、DeepSeek 等
+-  **多 API 支持**: OpenAI、Anthropic Claude、DeepSeek，以及 Azure / GitHub Copilot / AWS Bedrock / Google Vertex 托管通道
+-  **非交互模式**: `apicode -p "..."` 不打开界面直接运行，支持 stdin 管道、`--output-format json|stream-json` 与程序可读的退出码，适合脚本 / CI
+-  **可编程集成**: Node SDK（`src/sdk.js`）与 LSP 服务（`apicode lsp`），可供 IDE 插件对接
+-  **Agent 能力**: 子 Agent（`task`，可并行、上下文隔离）、`todo_write` 任务清单、`maxSteps` 默认上限 100、消息编辑重跑（`/edit`、`/retry`）与会话分叉（`/fork`）
+-  **成本与上下文**: Anthropic 提示缓存、真实 BPE tokenizer（gpt-tokenizer）、`max_tokens` 自适应、局部压缩（`/compact partial`）、分层长期记忆（`remember` / `memory_search`）
+-  **安全与权限**: 细粒度权限规则（allow / deny / ask，可按工具 / 路径 / 命令匹配，确认框按 `s` 记住选择）、hooks 系统（PreToolUse / PostToolUse / UserPromptSubmit / Stop）、路径边界校验、强制先读后写、更新包 SRI 完整性校验
+-  **编辑质量**: 模糊匹配回退、按行号替换、AST 级结构化修改（`ast_edit`，基于 acorn）
+-  **可观测性**: 日志分级（`/log`）、请求 trace 与工具 / 模型耗时 span（`/trace`）
+-  **多模态输入**: 截图粘贴（剪贴板图片）、图像 / PDF / 音频（视频给出抽帧提示）
+-  **工程质量**: `npm test` 测试套件、GitHub Actions CI、Issue / PR 模板
 -  **安全机制**: 危险操作需用户确认
 -  **交互模式**: 类似 Claude Code 的对话式编程体验
 
@@ -133,7 +142,15 @@ You › 读取 chart.png 并总结图表中的数据趋势
 | `run_tests` 🆕 | 运行测试：`target` 指定测试文件/过滤，`full=true` 跑全量测试（优先 `test:full` / `test:all` / `test` 脚本） | ✅ |
 | `read_image` 🆕 | 读取和分析图像 | ❌ |
 | `load_skill` 🆕 | 按名称读取本机技能（SKILL.md）完整指令 | ❌ |
-| `mcp__<服务>__<工具>` 🆕 | 外部 MCP 服务的工具（IDE / 画图 / 剪辑 / PCB 等，见「MCP 外部工具」） | ✅（默认需确认；自动模式直接放行；计划模式禁止） |
+| `mcp__<服务>__<工具>` 🆕 | 外部 MCP 服务的工具（IDE / 画图 / 剪辑 / PCB 等，见「MCP 外部工具」）；支持 stdio、Streamable HTTP 与 SSE 传输，以及 resources / prompts / sampling / OAuth | ✅（默认需确认；自动模式直接放行；计划模式禁止） |
+| `web_search` 🆕 | 联网搜索（DuckDuckGo HTML）并返回标题 / 链接 / 摘要 | ❌ |
+| `web_fetch` 🆕 | 抓取网页并转成纯文本（含标题、自动截断） | ❌ |
+| `git_status` / `git_diff` / `git_log` / `git_blame` 🆕 | 查看 Git 状态、差异、提交历史与逐行溯源 | ❌ |
+| `git_commit` 🆕 | 暂存全部改动并提交（可指定 message / 仅暂存指定文件） | ✅ |
+| `task` 🆕 | 启动子 Agent：独立上下文运行子任务（可并行、最多嵌套 2 层、token 计入父 Agent） | ❌（子 Agent 内工具照常确认） |
+| `todo_write` 🆕 | 维护任务清单（pending / in_progress / completed），`/todo` 查看 | ❌ |
+| `remember` / `memory_search` 🆕 | 写入 / 检索长期记忆（全局 + 项目两层，`/memory` 查看） | ❌ |
+| `ast_edit` 🆕 | JS/TS 的 AST 级结构化修改：list / replace / insert_after / insert_before / delete | ✅ |
 
 > 所有写文件类工具（`write_file` / `edit_file` / `batch_edit`）在执行前都会**自动备份原文件的未改动版本**，可用 `/rollback` 一键回滚。
 
@@ -149,6 +166,17 @@ apicode update
 # 启动代理服务器（可选）
 apicode serve
 
+# 非交互模式（不打开界面）：直接运行一次任务，适合脚本 / CI / 管道
+apicode -p "解释这个仓库的结构"
+git diff | apicode -p "审查这些改动" --output-format json
+apicode -p "修复测试" --auto --max-steps 30
+# 选项：--output-format text|json|stream-json  --api  --model  --auto/--yolo  --mode  --style  --think
+#       --max-steps  --max-tokens  --allow-outside  --no-hooks  --no-memory  --no-mcp  --cwd  --timeout
+# 退出码：0 成功 · 1 运行错误 · 2 用法/配置错误 · 130 被中断
+
+# 启动 LSP 服务（stdio，供 IDE 插件对接；支持 apicode.ask / apicode.explain / apicode.fix 与 apicode/run）
+apicode lsp
+
 # 在对话模式中的命令
 /exit    # 返回对话界面（只收拾界面，会话不重置，可继续聊）
 /clear   # 清空对话上下文（也会清掉已加载的技能）
@@ -161,6 +189,14 @@ apicode serve
 /history # 历史对话（回车弹列表打开并恢复；/history <编号或ID前缀> 直接打开；/history back 返回上一个会话）
 /attach  # 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行；输入框里也可直接按 Ctrl+V）
 /skills  # 技能状态（/skills <名称> 直接加载、/skills all 重扫并列前 40 个）
+/todo    # 查看当前任务清单（由 todo_write 工具维护）
+/fork    # 会话分叉：复制当前上下文得到一个独立会话（后续消息互不影响）
+/retry   # 重新发送最后一条用户消息（重跑）
+/edit    # 编辑最后一条用户消息并截断其后的历史后重跑
+/memory  # 查看长期记忆（全局 + 项目两层）
+/trace   # 查看最近一次请求的 trace（模型 / 工具耗时 span）
+/log     # 查看或切换日志级别（/log debug、/log info、/log warn）
+/paste   # 把剪贴板图片保存为临时 PNG 并让 AI 读取（截图后直接粘贴）
 /quit    # 退出 apicode（同 Ctrl+C）
 
 # 拖拽文件到输入框：终端会粘贴文件路径，自动规范化为绝对路径；提交后 AI 直接读取代码
@@ -394,8 +430,15 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 │ const express = require('express');
 │ ...
 
-执行吗？(y=同意 / n=拒绝 / a=本次全部同意): 
+执行吗？(y=同意 / n=拒绝 / a=本次全部同意 / s=始终允许并记住): 
 ```
+
+- **细粒度权限规则**（`config.json` 的 `permissions` 字段）：`allow` / `deny` / `ask` 三组规则，格式如 `run_shell(npm test*)`、`write_file(secret/*)`、`edit_file`、`mcp__github__*`；优先级 deny > allow > ask。自动模式下 deny 与 ask 仍然生效。
+- **记住选择**：确认时按 `s`（始终允许）会把对应规则写回 `~/.api-usage-tracker/config.json`，下次同类操作不再询问。也可以用 `/allow` 系列命令（见帮助）或直接编辑配置。
+- **路径边界校验**：默认禁止读写项目根目录以外的路径（`allowOutsideProject: true` 或权限规则 `allow:write_file(../*)` 可放行）。
+- **强制先读后写**：修改已存在文件前必须先 `read_file`（新文件可直接写）；`requireReadBeforeWrite: false` 可关闭。
+- **Hooks 系统**：在 `config.json` 的 `hooks`、`~/.api-usage-tracker/hooks.json` 或 `<项目>/.apicode/hooks.json` 配置 PreToolUse / PostToolUse / UserPromptSubmit / Stop 命令；退出码 2 或输出 `{"decision":"deny","reason":"..."}` 可拦截，`{"additionalContext":"..."}` 可向对话注入上下文。`--no-hooks` 或 `/hooks off` 可禁用。
+- **自动更新校验**：启动时自动更新会先从 npm registry 下载 tarball 并做 SRI（sha512/sha256/sha1）完整性校验，校验失败绝不安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭。
 
 ## Contributors / 共创者
 
@@ -418,7 +461,10 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 
 ##  贡献
 
-欢迎提交 Issue 和 Pull Request！
+欢迎提交 Issue 和 Pull Request！详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+- 开发测试：`npm test`（Node 内置测试运行器，`test/*.test.js`）
+- 提交前请确保 `npm test` 全部通过，且不要提交本地临时文件（`test-*.js`、`_*.html`）
 
 ##  许可证
 

@@ -49,7 +49,22 @@ function loadMcpServers(rootDir, savedCfg) {
     if (!obj || typeof obj !== 'object') return;
     const servers = obj.mcpServers && typeof obj.mcpServers === 'object' ? obj.mcpServers : obj;
     for (const [name, def] of Object.entries(servers)) {
-      if (!def || typeof def !== 'object' || !def.command) continue;
+      if (!def || typeof def !== 'object') continue;
+      // 远程传输：HTTP（Streamable HTTP）或 SSE，配置里给 url 即可
+      if (def.url || /^(http|sse)$/i.test(String(def.type || ''))) {
+        if (!def.url) continue;
+        const t = String(def.type || 'http').toLowerCase();
+        merged[name] = {
+          url: String(def.url),
+          type: t === 'sse' ? 'sse' : 'http',
+          headers: def.headers && typeof def.headers === 'object' ? def.headers : {},
+          token: def.token ? String(def.token) : '',
+          oauth: def.oauth && typeof def.oauth === 'object' ? def.oauth : null,
+          disabled: !!def.disabled
+        };
+        continue;
+      }
+      if (!def.command) continue;
       merged[name] = {
         command: String(def.command),
         args: Array.isArray(def.args) ? def.args.map(String) : [],
@@ -117,6 +132,438 @@ function flattenContent(result) {
   return text;
 }
 
+/** 解析 SSE 文本流（供 HTTP 响应流与 SSE 传输共用） */
+function createSseParser(onEvent) {
+  let buf = '';
+  let event = 'message';
+  let dataLines = [];
+  const dispatch = () => {
+    if (dataLines.length) onEvent(event, dataLines.join('\n'));
+    event = 'message';
+    dataLines = [];
+  };
+  return {
+    feed(chunk) {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        let line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        if (line === '') { dispatch(); continue; }
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+      }
+    },
+    end() { if (buf.trim()) { const l = buf.trim(); if (l.startsWith('data:')) dataLines.push(l.slice(5).replace(/^ /, '')); } dispatch(); }
+  };
+}
+
+/** OAuth：发现受保护资源的授权服务器元数据（RFC 9728 / RFC 8414） */
+async function discoverOAuthMetadata(serverUrl, opts = {}) {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') return null;
+  let u;
+  try { u = new URL(serverUrl); } catch (e) { return null; }
+  const tryJson = async (url) => {
+    try {
+      const res = await fetchImpl(url, { headers: { Accept: 'application/json' } });
+      if (!res || !res.ok) return null;
+      return await res.json();
+    } catch (e) { return null; }
+  };
+  const candidates = [];
+  if (opts.resourceMetadataUrl) candidates.push(opts.resourceMetadataUrl);
+  candidates.push(`${u.origin}/.well-known/oauth-protected-resource`);
+  if (u.pathname && u.pathname !== '/') candidates.push(`${u.origin}/.well-known/oauth-protected-resource${u.pathname.replace(/\/+$/, '')}`);
+  let authServer = null;
+  for (const c of candidates) {
+    const j = await tryJson(c);
+    if (!j) continue;
+    if (Array.isArray(j.authorization_servers) && j.authorization_servers[0]) { authServer = String(j.authorization_servers[0]); break; }
+    if (j.token_endpoint) return { tokenEndpoint: j.token_endpoint, authorizationEndpoint: j.authorization_endpoint || '', registrationEndpoint: j.registration_endpoint || '' };
+  }
+  const asBase = authServer ? authServer.replace(/\/+$/, '') : u.origin;
+  const meta = await tryJson(`${asBase}/.well-known/oauth-authorization-server`) || await tryJson(`${asBase}/.well-known/openid-configuration`);
+  if (meta && meta.token_endpoint) return { tokenEndpoint: meta.token_endpoint, authorizationEndpoint: meta.authorization_endpoint || '', registrationEndpoint: meta.registration_endpoint || '' };
+  return null;
+}
+
+/**
+ * 获取 OAuth access token。
+ * 支持：静态 token（oauth.token）、client_credentials、refresh_token；tokenUrl 可省略并自动发现。
+ */
+async function getOAuthToken(def, opts = {}) {
+  const o = (def && def.oauth) || {};
+  const cache = opts.cache || def;
+  if (o.token) return String(o.token);
+  if (cache && cache._oauthToken && cache._oauthToken.token && (!cache._oauthToken.expiresAt || cache._oauthToken.expiresAt > Date.now() + 60000)) return cache._oauthToken.token;
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') throw new Error('当前 Node 不支持 fetch，无法进行 OAuth 认证');
+  let tokenUrl = o.tokenUrl || o.tokenEndpoint || '';
+  if (!tokenUrl && o.discover !== false && def && def.url) {
+    const meta = await discoverOAuthMetadata(def.url, { fetchImpl, resourceMetadataUrl: o.resourceMetadataUrl });
+    if (meta) tokenUrl = meta.tokenEndpoint;
+  }
+  if (!tokenUrl) throw new Error('OAuth 配置缺少 tokenUrl（且无法自动发现 token_endpoint）');
+  const grant = o.grantType || (o.refreshToken ? 'refresh_token' : 'client_credentials');
+  const params = new URLSearchParams();
+  params.set('grant_type', grant);
+  if (grant === 'refresh_token') {
+    params.set('refresh_token', String(o.refreshToken || ''));
+    if (o.clientId) params.set('client_id', String(o.clientId));
+  } else {
+    params.set('client_id', String(o.clientId || ''));
+    params.set('client_secret', String(o.clientSecret || ''));
+  }
+  if (o.scope) params.set('scope', String(o.scope));
+  if (o.resource || (def && def.url)) params.set('resource', String(o.resource || def.url));
+  const headers = Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, o.headers || {});
+  if (o.basicAuth && o.clientId) headers.Authorization = 'Basic ' + Buffer.from(`${o.clientId}:${o.clientSecret || ''}`).toString('base64');
+  const res = await fetchImpl(tokenUrl, { method: 'POST', headers, body: params.toString() });
+  if (!res || !res.ok) throw new Error(`OAuth token 请求失败：HTTP ${res ? res.status : '?'}`);
+  const data = await res.json();
+  if (!data || !data.access_token) throw new Error('OAuth token 响应缺少 access_token');
+  const tok = { token: String(data.access_token), expiresAt: data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0 };
+  if (cache) cache._oauthToken = tok;
+  return tok.token;
+}
+
+/** 把 MCP resources/read 的结果压成文本 */
+function flattenResource(result) {
+  const parts = [];
+  for (const c of (result && Array.isArray(result.contents) ? result.contents : [])) {
+    if (!c) continue;
+    if (typeof c.text === 'string') parts.push(`[${c.uri || ''}${c.mimeType ? ' · ' + c.mimeType : ''}]\n${c.text}`);
+    else if (c.blob) parts.push(`[${c.uri || ''} 二进制资源 ${c.mimeType || ''}，base64 ${c.blob.length} 字符]`);
+  }
+  return parts.join('\n\n') || '(资源为空)';
+}
+
+/** 把 MCP prompts/get 的结果压成文本 */
+function flattenPrompt(result) {
+  const parts = [];
+  if (result && result.description) parts.push(result.description);
+  for (const m of (result && Array.isArray(result.messages) ? result.messages : [])) {
+    if (!m) continue;
+    const role = m.role || 'user';
+    const c = m.content;
+    if (c && typeof c === 'object') {
+      if (c.type === 'text') parts.push(`[${role}] ${c.text || ''}`);
+      else if (c.type === 'resource' && c.resource) parts.push(`[${role}] [resource ${c.resource.uri || ''}] ${c.resource.text || ''}`);
+      else parts.push(`[${role}] ${JSON.stringify(c)}`);
+    } else parts.push(`[${role}] ${String(c == null ? '' : c)}`);
+  }
+  return parts.join('\n') || '(提示词为空)';
+}
+
+/**
+ * 远程 MCP 客户端：支持 Streamable HTTP（POST JSON / SSE 响应流）与旧版 SSE 传输（GET 事件流 + POST endpoint）。
+ * 额外支持 resources / prompts / sampling（服务端向客户端发起的 sampling/createMessage 请求）/ OAuth。
+ */
+class McpRemoteClient {
+  constructor(name, def, opts = {}) {
+    this.name = name;
+    this.def = def;
+    this.transport = String(def.type || 'http').toLowerCase() === 'sse' ? 'sse' : 'http';
+    this.url = String(def.url || '');
+    this.fetchImpl = opts.fetchImpl || globalThis.fetch;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.tools = [];
+    this.resources = [];
+    this.prompts = [];
+    this.status = 'idle';
+    this.error = null;
+    this.serverInfo = null;
+    this.capabilities = {};
+    this.sessionId = null;
+    this.endpoint = null;
+    this.abort = null;
+    this.samplingHandler = opts.samplingHandler || null;
+    this._sseAbort = null;
+  }
+
+  async _authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    for (const [k, v] of Object.entries(this.def.headers || {})) h[k] = String(v);
+    let token = this.def.token || this.def.apiKey || process.env['APICODE_MCP_TOKEN_' + String(this.name).toUpperCase().replace(/[^A-Z0-9]/g, '_')] || '';
+    if (!token && this.def.oauth) {
+      try { token = await getOAuthToken(this.def, { fetchImpl: this.fetchImpl, cache: this }); } catch (e) { if (!this.def.headers || !this.def.headers.Authorization) throw e; }
+    }
+    if (!token && this.def.auth && this.def.auth.token) token = this.def.auth.token;
+    if (token) h.Authorization = /^bearer /i.test(token) ? token : 'Bearer ' + token;
+    if (this.sessionId) h['Mcp-Session-Id'] = this.sessionId;
+    return h;
+  }
+
+  _settle(msg) {
+    if (!msg || msg.id == null) return false;
+    const p = this.pending.get(msg.id);
+    if (!p) return false;
+    this.pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+    else p.resolve(msg.result);
+    return true;
+  }
+
+  _rejectAll(err) {
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      try { p.reject(err); } catch (e) { /* ignore */ }
+      this.pending.delete(id);
+    }
+  }
+
+  async _handleMessage(data) {
+    let msg;
+    try { msg = JSON.parse(data); } catch (e) { return; }
+    const list = Array.isArray(msg) ? msg : [msg];
+    for (const m of list) {
+      if (!m || typeof m !== 'object') continue;
+      if (m.id != null && (m.result !== undefined || m.error !== undefined)) { this._settle(m); continue; }
+      if (m.method && m.id != null) await this._handleServerRequest(m);
+    }
+  }
+
+  async _sendRaw(obj) {
+    try {
+      if (this.transport === 'sse') {
+        if (!this.endpoint) return false;
+        const headers = await this._authHeaders({ 'Content-Type': 'application/json' });
+        await this.fetchImpl(this.endpoint, { method: 'POST', headers, body: JSON.stringify(obj) });
+        return true;
+      }
+      const headers = await this._authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' });
+      await this.fetchImpl(this.url, { method: 'POST', headers, body: JSON.stringify(obj) });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  async _handleServerRequest(msg) {
+    const reply = (result, error) => this._sendRaw(Object.assign({ jsonrpc: '2.0', id: msg.id }, error ? { error } : { result }));
+    try {
+      if (msg.method === 'sampling/createMessage') {
+        if (typeof this.samplingHandler !== 'function') return await reply(null, { code: -32601, message: 'sampling 未配置处理器（可在 config.json 的 samplingHandler 中提供）' });
+        const r = await this.samplingHandler(msg.params || {}, this);
+        return await reply(r);
+      }
+      if (msg.method === 'roots/list') {
+        const root = 'file://' + process.cwd().replace(/\\/g, '/');
+        return await reply({ roots: [{ uri: root, name: 'cwd' }] });
+      }
+      if (msg.method === 'ping') return await reply({});
+      return await reply(null, { code: -32601, message: 'Method not found: ' + msg.method });
+    } catch (e) {
+      return await reply(null, { code: -32000, message: String((e && e.message) || e) });
+    }
+  }
+
+  async _connectSse() {
+    if (typeof this.fetchImpl !== 'function') throw new Error('当前 Node 不支持 fetch，无法使用 SSE 传输');
+    const ctrl = new AbortController();
+    this._sseAbort = ctrl;
+    const headers = await this._authHeaders({ Accept: 'text/event-stream' });
+    const res = await this.fetchImpl(this.url, { method: 'GET', headers, signal: ctrl.signal });
+    if (!res || !res.ok || !res.body) throw new Error(`SSE 连接失败：HTTP ${res ? res.status : '?'}`);
+    let resolveEp, rejectEp;
+    const epReady = new Promise((res2, rej2) => { resolveEp = res2; rejectEp = rej2; });
+    this._epReady = epReady;
+    const parser = createSseParser((event, data) => {
+      if (event === 'endpoint') {
+        try { this.endpoint = new URL(data.trim(), this.url).toString(); resolveEp(this.endpoint); } catch (e) { rejectEp(new Error('SSE endpoint 地址无效: ' + data)); }
+      } else if (event === 'message' || !event) {
+        this._handleMessage(data);
+      }
+    });
+    const reader = res.body.getReader ? res.body.getReader() : null;
+    if (!reader) throw new Error('SSE 响应不支持流式读取');
+    const dec = new TextDecoder();
+    (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          parser.feed(dec.decode(value, { stream: true }));
+        }
+        parser.end();
+      } catch (e) { /* aborted / closed */ }
+      this._rejectAll(new Error('MCP SSE 连接已断开'));
+    })();
+    let timer = null;
+    await Promise.race([
+      epReady,
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('等待 SSE endpoint 超时')), INIT_TIMEOUT_MS); if (timer.unref) timer.unref(); })
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+  }
+
+  async _httpPost(body, timeoutMs, retried) {
+    const headers = await this._authHeaders({ 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, timeoutMs || INIT_TIMEOUT_MS);
+    if (timer.unref) timer.unref();
+    try {
+      const res = await this.fetchImpl(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+      const sid = res.headers && typeof res.headers.get === 'function' ? res.headers.get('mcp-session-id') : null;
+      if (sid) this.sessionId = sid;
+      if (res.status === 401 && this.def.oauth && !retried) {
+        this._oauthToken = null; this.def._oauthToken = null;
+        return await this._httpPost(body, timeoutMs, true);
+      }
+      if (res.status === 202 || res.status === 204) return null;
+      const ct = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '') || '';
+      if (!res.ok) {
+        let txt = '';
+        try { txt = await res.text(); } catch (e) { /* ignore */ }
+        throw new Error(`HTTP ${res.status}${txt ? ': ' + txt.slice(0, 300) : ''}`);
+      }
+      if (ct.includes('text/event-stream') && res.body && res.body.getReader) {
+        const wantId = body && body.id;
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let found = null;
+        const parser = createSseParser((event, data) => {
+          if (found) return;
+          let msg;
+          try { msg = JSON.parse(data); } catch (e) { return; }
+          const list = Array.isArray(msg) ? msg : [msg];
+          for (const m of list) {
+            if (!m || typeof m !== 'object') continue;
+            if (m.id != null && (m.result !== undefined || m.error !== undefined) && m.id === wantId) { found = m; return; }
+            if (m.method && m.id != null) this._handleServerRequest(m);
+            else if (m.id != null && (m.result !== undefined || m.error !== undefined)) this._settle(m);
+          }
+        });
+        while (!found) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          parser.feed(dec.decode(value, { stream: true }));
+        }
+        parser.end();
+        try { reader.cancel(); } catch (e) { /* ignore */ }
+        return found;
+      }
+      const text = await res.text();
+      if (!text.trim()) return null;
+      try { return JSON.parse(text); } catch (e) { throw new Error('MCP 响应不是合法 JSON'); }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  _transmit(body, timeoutMs) {
+    if (this.transport === 'sse') {
+      if (!this.endpoint) return Promise.reject(new Error('MCP SSE 连接尚未就绪'));
+      return this._authHeaders({ 'Content-Type': 'application/json' }).then(async (headers) => {
+        const res = await this.fetchImpl(this.endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return null;
+      });
+    }
+    return this._httpPost(body, timeoutMs, false);
+  }
+
+  request(method, params, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (typeof this.fetchImpl !== 'function') { reject(new Error('当前 Node 不支持 fetch，无法使用 HTTP/SSE MCP 传输')); return; }
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${method} 超时（${Math.round((timeoutMs || INIT_TIMEOUT_MS) / 1000)} 秒）`));
+      }, timeoutMs || INIT_TIMEOUT_MS);
+      if (timer.unref) timer.unref();
+      this.pending.set(id, { resolve, reject, timer });
+      const body = { jsonrpc: '2.0', id, method, params: params || {} };
+      this._transmit(body, timeoutMs).then((msg) => {
+        if (msg) this._settle(msg);
+      }).catch((e) => {
+        const p = this.pending.get(id);
+        if (p) { this.pending.delete(id); clearTimeout(p.timer); reject(e); }
+      });
+    });
+  }
+
+  notify(method, params) {
+    const body = { jsonrpc: '2.0', method, params: params || {} };
+    this._transmit(body).catch(() => {});
+  }
+
+  async start() {
+    if (this.status === 'starting' || this.status === 'ready') return this;
+    this.status = 'starting';
+    this.error = null;
+    try {
+      if (typeof this.fetchImpl !== 'function') throw new Error('当前 Node 不支持 fetch，无法使用 HTTP/SSE MCP 传输');
+      if (!this.url) throw new Error('MCP HTTP/SSE 服务缺少 url');
+      if (this.transport === 'sse') await this._connectSse();
+      const init = await this.request('initialize', {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { sampling: {}, roots: {} },
+        clientInfo: { name: 'apicode', version: '1.12.0' }
+      }, INIT_TIMEOUT_MS);
+      this.serverInfo = init && init.serverInfo ? init.serverInfo : null;
+      this.capabilities = (init && init.capabilities) || {};
+      this.notify('notifications/initialized', {});
+      const listed = await this.request('tools/list', {}, LIST_TIMEOUT_MS);
+      this.tools = normalizeTools(this.name, listed && listed.tools);
+      if (this.capabilities.resources) {
+        try { const r = await this.request('resources/list', {}, LIST_TIMEOUT_MS); this.resources = (r && Array.isArray(r.resources)) ? r.resources : []; } catch (e) { /* ignore */ }
+      }
+      if (this.capabilities.prompts) {
+        try { const p = await this.request('prompts/list', {}, LIST_TIMEOUT_MS); this.prompts = (p && Array.isArray(p.prompts)) ? p.prompts : []; } catch (e) { /* ignore */ }
+      }
+      this.status = 'ready';
+      return this;
+    } catch (e) {
+      this.error = e && e.message ? e.message : String(e);
+      this.status = 'error';
+      this.stop();
+      this.status = 'error';
+      return this;
+    }
+  }
+
+  async callTool(toolName, args) {
+    if (this.status !== 'ready') throw new Error(`MCP 服务 ${this.name} 未就绪（${this.status}${this.error ? ': ' + this.error : ''}）`);
+    const res = await this.request('tools/call', { name: toolName, arguments: args && typeof args === 'object' ? args : {} }, CALL_TIMEOUT_MS);
+    return flattenContent(res);
+  }
+
+  async listResources() {
+    const r = await this.request('resources/list', {}, LIST_TIMEOUT_MS);
+    this.resources = (r && Array.isArray(r.resources)) ? r.resources : [];
+    return this.resources;
+  }
+
+  async readResource(uri) {
+    if (this.status !== 'ready') throw new Error(`MCP 服务 ${this.name} 未就绪`);
+    const res = await this.request('resources/read', { uri: String(uri || '') }, CALL_TIMEOUT_MS);
+    return flattenResource(res);
+  }
+
+  async listPrompts() {
+    const r = await this.request('prompts/list', {}, LIST_TIMEOUT_MS);
+    this.prompts = (r && Array.isArray(r.prompts)) ? r.prompts : [];
+    return this.prompts;
+  }
+
+  async getPrompt(name, args) {
+    if (this.status !== 'ready') throw new Error(`MCP 服务 ${this.name} 未就绪`);
+    const res = await this.request('prompts/get', { name: String(name || ''), arguments: args && typeof args === 'object' ? args : {} }, CALL_TIMEOUT_MS);
+    return flattenPrompt(res);
+  }
+
+  stop() {
+    this._rejectAll(new Error('MCP 连接已关闭'));
+    if (this._sseAbort) { try { this._sseAbort.abort(); } catch (e) { /* ignore */ } this._sseAbort = null; }
+    this.endpoint = null;
+    this.sessionId = null;
+    if (this.status !== 'error') this.status = 'stopped';
+  }
+}
+
 class McpClient {
   constructor(name, def, opts = {}) {
     this.name = name;
@@ -130,6 +577,27 @@ class McpClient {
     this.status = 'idle';     // idle | starting | ready | error | stopped
     this.error = null;
     this.stderrTail = '';
+    this.serverInfo = null;
+    this.capabilities = {};
+    this.resources = [];
+    this.prompts = [];
+    this.samplingHandler = opts.samplingHandler || null;
+  }
+
+  async _handleServerRequest(msg) {
+    const reply = (result, error) => { this._send(Object.assign({ jsonrpc: '2.0', id: msg.id }, error ? { error } : { result })); };
+    try {
+      if (msg.method === 'sampling/createMessage') {
+        if (typeof this.samplingHandler !== 'function') return reply(null, { code: -32601, message: 'sampling 未配置处理器' });
+        const r = await this.samplingHandler(msg.params || {}, this);
+        return reply(r);
+      }
+      if (msg.method === 'roots/list') return reply({ roots: [{ uri: 'file://' + process.cwd().replace(/\\/g, '/'), name: 'cwd' }] });
+      if (msg.method === 'ping') return reply({});
+      return reply(null, { code: -32601, message: 'Method not found: ' + msg.method });
+    } catch (e) {
+      return reply(null, { code: -32000, message: String((e && e.message) || e) });
+    }
   }
 
   _spawnEnv() {
@@ -159,8 +627,10 @@ class McpClient {
       clearTimeout(p.timer);
       if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
       else p.resolve(msg.result);
+      return;
     }
-    // 服务端主动发来的通知 / 请求（如 notifications/message）这里忽略，不影响工具调用
+    // 服务端主动发来的请求（sampling/createMessage、roots/list、ping 等）
+    if (msg && msg.method && msg.id != null) this._handleServerRequest(msg);
   }
 
   _onData(chunk) {
@@ -235,13 +705,20 @@ class McpClient {
 
       const init = await this.request('initialize', {
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: 'apicode', version: '1.11.3' }
+        capabilities: { sampling: {}, roots: {} },
+        clientInfo: { name: 'apicode', version: '1.12.0' }
       }, INIT_TIMEOUT_MS);
       this.serverInfo = init && init.serverInfo ? init.serverInfo : null;
+      this.capabilities = (init && init.capabilities) || {};
       this.notify('notifications/initialized', {});
       const listed = await this.request('tools/list', {}, LIST_TIMEOUT_MS);
       this.tools = normalizeTools(this.name, listed && listed.tools);
+      if (this.capabilities.resources) {
+        try { const r = await this.request('resources/list', {}, LIST_TIMEOUT_MS); this.resources = (r && Array.isArray(r.resources)) ? r.resources : []; } catch (e) { /* ignore */ }
+      }
+      if (this.capabilities.prompts) {
+        try { const p = await this.request('prompts/list', {}, LIST_TIMEOUT_MS); this.prompts = (p && Array.isArray(p.prompts)) ? p.prompts : []; } catch (e) { /* ignore */ }
+      }
       this.status = 'ready';
       return this;
     } catch (e) {
@@ -267,6 +744,30 @@ class McpClient {
     return flattenContent(res);
   }
 
+  async listResources() {
+    const r = await this.request('resources/list', {}, LIST_TIMEOUT_MS);
+    this.resources = (r && Array.isArray(r.resources)) ? r.resources : [];
+    return this.resources;
+  }
+
+  async readResource(uri) {
+    if (this.status !== 'ready') throw new Error(`MCP 服务 ${this.name} 未就绪`);
+    const res = await this.request('resources/read', { uri: String(uri || '') }, CALL_TIMEOUT_MS);
+    return flattenResource(res);
+  }
+
+  async listPrompts() {
+    const r = await this.request('prompts/list', {}, LIST_TIMEOUT_MS);
+    this.prompts = (r && Array.isArray(r.prompts)) ? r.prompts : [];
+    return this.prompts;
+  }
+
+  async getPrompt(name, args) {
+    if (this.status !== 'ready') throw new Error(`MCP 服务 ${this.name} 未就绪`);
+    const res = await this.request('prompts/get', { name: String(name || ''), arguments: args && typeof args === 'object' ? args : {} }, CALL_TIMEOUT_MS);
+    return flattenPrompt(res);
+  }
+
   stop() {
     this._rejectAll(new Error('MCP 连接已关闭'));
     const c = this.child;
@@ -281,7 +782,9 @@ class McpClient {
 class McpManager {
   constructor(opts = {}) {
     this.rootDir = opts.rootDir || process.cwd();
-    this.servers = new Map();   // name -> McpClient
+    this.servers = new Map();   // name -> McpClient | McpRemoteClient
+    this.samplingHandler = opts.samplingHandler || null;
+    this.fetchImpl = opts.fetchImpl || null;
   }
 
   /**
@@ -295,7 +798,9 @@ class McpManager {
     const jobs = [];
     for (const [name, def] of Object.entries(defs)) {
       if (def.disabled) continue;
-      const client = new McpClient(name, def, { rootDir: this.rootDir });
+      const client = def.url
+        ? new McpRemoteClient(name, def, { rootDir: this.rootDir, samplingHandler: this.samplingHandler, fetchImpl: this.fetchImpl || undefined })
+        : new McpClient(name, def, { rootDir: this.rootDir, samplingHandler: this.samplingHandler });
       this.servers.set(name, client);
       jobs.push(client.start());
     }
@@ -314,11 +819,26 @@ class McpManager {
     }
   }
 
+  /** 由 resources / prompts 能力派生的工具（list_resources / read_resource / list_prompts / get_prompt） */
+  _syntheticTools(c) {
+    const out = [];
+    const caps = c.capabilities || {};
+    if (caps.resources) {
+      out.push({ name: makeToolName(c.name, 'list_resources'), synthetic: 'list_resources', mcpName: 'list_resources', server: c.name, description: `[MCP ${c.name}] 列出该服务提供的 resources`, parameters: { type: 'object', properties: {} } });
+      out.push({ name: makeToolName(c.name, 'read_resource'), synthetic: 'read_resource', mcpName: 'read_resource', server: c.name, description: `[MCP ${c.name}] 读取指定 URI 的 resource 内容`, parameters: { type: 'object', properties: { uri: { type: 'string', description: '资源 URI' } }, required: ['uri'] } });
+    }
+    if (caps.prompts) {
+      out.push({ name: makeToolName(c.name, 'list_prompts'), synthetic: 'list_prompts', mcpName: 'list_prompts', server: c.name, description: `[MCP ${c.name}] 列出该服务提供的 prompts`, parameters: { type: 'object', properties: {} } });
+      out.push({ name: makeToolName(c.name, 'get_prompt'), synthetic: 'get_prompt', mcpName: 'get_prompt', server: c.name, description: `[MCP ${c.name}] 获取指定 prompt 的渲染结果`, parameters: { type: 'object', properties: { name: { type: 'string', description: 'prompt 名称' }, arguments: { type: 'object', description: 'prompt 参数' } }, required: ['name'] } });
+    }
+    return out;
+  }
+
   /** 当前所有可用 MCP 工具（内部格式：name/mcpName/server/description/parameters） */
   listTools() {
     const out = [];
     for (const c of this.servers.values()) {
-      if (c.status === 'ready') out.push(...c.tools);
+      if (c.status === 'ready') out.push(...c.tools, ...this._syntheticTools(c));
     }
     return out;
   }
@@ -342,8 +862,49 @@ class McpManager {
       if (c.status !== 'ready') continue;
       const t = c.tools.find(x => x.name === name);
       if (t) return c.callTool(t.mcpName, args);
+      const syn = this._syntheticTools(c).find(x => x.name === name);
+      if (syn) return this._callSynthetic(c, syn.synthetic, args || {});
     }
     return `❌ 未找到 MCP 工具 ${name}（可能服务未连接或工具列表已变化，可输入 /mcp 查看）`;
+  }
+
+  async _callSynthetic(c, kind, args) {
+    try {
+      if (kind === 'list_resources') {
+        const list = await c.listResources();
+        if (!list.length) return `（MCP ${c.name} 没有可用 resources）`;
+        return list.map(r => `- ${r.uri}${r.name ? ' · ' + r.name : ''}${r.mimeType ? ' (' + r.mimeType + ')' : ''}${r.description ? ' — ' + r.description : ''}`).join('\n');
+      }
+      if (kind === 'read_resource') return await c.readResource(args.uri);
+      if (kind === 'list_prompts') {
+        const list = await c.listPrompts();
+        if (!list.length) return `（MCP ${c.name} 没有可用 prompts）`;
+        return list.map(p => `- ${p.name}${p.description ? ' — ' + p.description : ''}${Array.isArray(p.arguments) && p.arguments.length ? '（参数：' + p.arguments.map(a => a.name + (a.required ? '*' : '')).join(', ') + '）' : ''}`).join('\n');
+      }
+      if (kind === 'get_prompt') return await c.getPrompt(args.name, args.arguments || {});
+      return `未知的 MCP 资源操作: ${kind}`;
+    } catch (e) {
+      return `❌ MCP ${kind} 失败：${e && e.message ? e.message : e}`;
+    }
+  }
+
+  /** 所有已连接服务的 resources / prompts 汇总（供 /mcp 展示） */
+  listResources() {
+    const out = [];
+    for (const c of this.servers.values()) if (c.status === 'ready') for (const r of (c.resources || [])) out.push(Object.assign({ server: c.name }, r));
+    return out;
+  }
+
+  listPrompts() {
+    const out = [];
+    for (const c of this.servers.values()) if (c.status === 'ready') for (const p of (c.prompts || [])) out.push(Object.assign({ server: c.name }, p));
+    return out;
+  }
+
+  /** 设置 sampling 处理器：服务端发起 sampling/createMessage 时调用 (params, client) => { model, role:'assistant', content:{type:'text',text} } */
+  setSamplingHandler(fn) {
+    this.samplingHandler = typeof fn === 'function' ? fn : null;
+    for (const c of this.servers.values()) c.samplingHandler = this.samplingHandler;
   }
 
   /** 状态清单（给 /mcp 命令展示） */
@@ -354,9 +915,13 @@ class McpManager {
         name,
         status: c.status,
         error: c.error || '',
+        transport: c.def.url ? (c.transport || 'http') : 'stdio',
         command: c.def.command,
+        url: c.def.url || '',
         args: c.def.args || [],
         tools: c.tools.map(t => ({ name: t.mcpName, tool: t.name, description: t.description })),
+        resources: (c.resources || []).map(r => ({ uri: r.uri, name: r.name, mimeType: r.mimeType })),
+        prompts: (c.prompts || []).map(p => ({ name: p.name, description: p.description })),
         serverInfo: c.serverInfo || null
       });
     }
@@ -367,9 +932,15 @@ class McpManager {
 module.exports = {
   PROTOCOL_VERSION,
   McpClient,
+  McpRemoteClient,
   McpManager,
   loadMcpServers,
   makeToolName,
   normalizeTools,
-  flattenContent
+  flattenContent,
+  flattenResource,
+  flattenPrompt,
+  createSseParser,
+  discoverOAuthMetadata,
+  getOAuthToken
 };

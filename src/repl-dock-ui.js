@@ -29,7 +29,7 @@ const {
 } = require('./tui/ansi');
 const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
 const { normalizeDroppedText, quotePath } = require('./file-drop');
-const { readClipboard } = require('./clipboard');
+const { readClipboard, readClipboardImage } = require('./clipboard');
 const { normalizeReasoningEffort } = require('./reasoning');
 const { normalizeMode } = require('./modes');
 const { PasteStore, PASTE_FOLD_THRESHOLD } = require('./paste-fold');
@@ -44,7 +44,7 @@ const WORDMARK_MS = 60;       // 页头流水灯字标的刷新间隔（约 16fp
 const INTRO_MS = 1400;        // 进入对话的衔接动画时长
 const WHEEL_LINES = 3;
 const HOVER_CHIPS = ['model', 'style', 'think', 'mode', 'help', 'clear'];
-const CONFIRM_IDS = ['y', 'n', 'a'];
+const CONFIRM_IDS = ['y', 'n', 'a', 's'];
 
 // 输入框占位提示（纯 ASCII / 中文，宽度由 visWidth 统一计算）
 const PLACEHOLDER = '输入消息，Enter 发送 · 以 / 开头唤起命令面板';
@@ -372,7 +372,17 @@ class REPLDockUI {
     }
     if (res.type === 'unsupported') { this.showError('当前平台不支持读取剪贴板'); return { ok: false }; }
     if (res.type === 'error') { this.showError('读取剪贴板失败: ' + res.message); return { ok: false }; }
-    this.showInfo('剪贴板里没有文件或文本（先在资源管理器 Ctrl+C 复制文件，再按 Ctrl+V 或输入 /attach）');
+    // 没有文件/文本时尝试读取剪贴板图片（截图后直接 Ctrl+V 粘贴）
+    let img;
+    try { img = readClipboardImage(); } catch (e) { img = { type: 'error', message: e && e.message ? e.message : String(e) }; }
+    if (img && img.type === 'image') {
+      const hint = `请用 read_image 查看这张剪贴板图片：${img.file} `;
+      this.input.insert(hint);
+      this._afterInputChange();
+      this.showInfo(`已从剪贴板粘贴图片（${Math.round(img.bytes / 1024)} KB）→ ${img.file}`);
+      return { ok: true, type: 'image', file: img.file, bytes: img.bytes };
+    }
+    this.showInfo('剪贴板里没有文件、文本或图片（先在资源管理器 Ctrl+C 复制文件，或截图后按 Ctrl+V / 输入 /attach）');
     return { ok: false };
   }
 
@@ -1358,7 +1368,7 @@ class REPLDockUI {
     if (!c) return;
     if (isChar) {
       const low = ch.toLowerCase();
-      if (low === 'y' || low === 'n' || low === 'a') { this._resolveConfirm(low); return; }
+      if (low === 'y' || low === 'n' || low === 'a' || low === 's') { this._resolveConfirm(low); return; }
     }
     switch (name) {
       case 'LEFT': case 'UP': case 'SHIFT_TAB':

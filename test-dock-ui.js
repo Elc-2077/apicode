@@ -290,8 +290,8 @@ function measureFrame(st, label) {
   });
   const f = measureFrame(st, '确认帧');
   const btns = f.hits.filter(h => h.kind === 'confirm-btn');
-  eq(btns.length, 3, '3 个确认按钮');
-  eq(btns.map(b => b.payload).join(','), 'y,n,a', '按钮 id 顺序');
+  eq(btns.length, 4, '4 个确认按钮');
+  eq(btns.map(b => b.payload).join(','), 'y,n,a,s', '按钮 id 顺序');
   check(btns[0].x1 < btns[1].x1 && btns[1].x1 < btns[2].x1, '按钮从左到右');
   const plainBtn = ANSI.stripAnsi(f.rows[btns[0].y1 - 1]);
   check(colSlice(plainBtn, btns[0].x1, btns[0].x2) === '[ 允许 y ]', '按钮文字与命中区对齐');
@@ -604,7 +604,7 @@ function makeHarness(opts = {}) {
   const show = () => { h.ui._renderNow(); return h.ui._lastHits.filter(x => x.kind === 'confirm-btn'); };
   const c1 = h.ui.confirm({ name: 'write_file', preview: 'a\nb\nc\nd' });
   let btns = show();
-  eq(btns.length, 3, '确认卡片 3 个按钮');
+  eq(btns.length, 4, '确认卡片 4 个按钮');
   h.key('y', { isCharacter: true, codepoint: 121 });
   eq(await c1, 'y', '按 y → 允许');
   const c2 = h.ui.confirm({ name: 'run_shell', preview: 'rm -rf x' });
@@ -1196,7 +1196,7 @@ function makeHarness(opts = {}) {
   // 默认无上限：工具循环轮数、并行工具数量都不设上限（仅显式配置时才限制）
   const Agent = require(path.join(__dirname, 'src', 'agent.js'));
   const d = new Agent({ type: 'openai', baseUrl: 'http://127.0.0.1', apiKey: 'x', model: 'm' });
-  eq(d.maxSteps, Infinity, '默认工具循环轮数无上限');
+  eq(d.maxSteps, 100, '默认工具循环轮数上限 100');
   eq(d.maxParallelTools, Infinity, '默认并行工具数量无上限');
   const lim = new Agent({ type: 'openai', baseUrl: 'http://127.0.0.1', apiKey: 'x', model: 'm', maxParallelTools: 2, maxSteps: 5 });
   eq(lim.maxParallelTools, 2, '显式配置并行上限生效');
@@ -1223,7 +1223,7 @@ function makeHarness(opts = {}) {
   let installedWith = null;
   const msgs1 = [];
   const r1 = await UP.checkAndAutoUpdate({
-    currentVersion: '1.8.8', stateFile: sf, now: 10000,
+    currentVersion: '1.8.8', stateFile: sf, now: 10000, skipVerify: true,
     fetchLatest: async () => '9.9.9',
     install: async (v) => { installedWith = v; return { ok: true }; },
     notify: (m) => msgs1.push(m)
@@ -1259,7 +1259,7 @@ function makeHarness(opts = {}) {
   // 安装失败 → 明确提示
   const msgs4 = [];
   const r4 = await UP.checkAndAutoUpdate({
-    currentVersion: '1.8.8', stateFile: sf, now: 999999999, force: true,
+    currentVersion: '1.8.8', stateFile: sf, now: 999999999, force: true, skipVerify: true,
     fetchLatest: async () => '10.0.0',
     install: async () => ({ ok: false, error: 'npm 权限不足' }),
     notify: (m) => msgs4.push(m)

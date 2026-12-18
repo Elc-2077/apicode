@@ -11,6 +11,9 @@ const { loadAgentsMd } = require('./agents-md');
 const { createBackupSession, rollbackBackups, listBackups } = require('./backups');
 const { resolveCompactThreshold, estimateTokens } = require('./context-compact');
 const { McpManager } = require('./mcp');
+const { Logger } = require('./logger');
+const { loadHookConfig } = require('./hooks');
+const { loadRules } = require('./permissions');
 const chalk = require('chalk');
 
 class REPLAgentEngine {
@@ -20,19 +23,16 @@ class REPLAgentEngine {
     this.backupSession = createBackupSession();
     // MCP 客户端管理器：外部服务（IDE / 画图 / 剪辑 / PCB 等）的工具接入
     this.mcp = new McpManager({ rootDir: process.cwd() });
-    this.agent = new Agent({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      model: config.model,
-      type: config.type,
-      rootDir: process.cwd(), // 当前工作目录
-      skills: Array.isArray(config.skills) ? config.skills : [], // 本机技能表（进 system prompt + 供 load_skill 查表）
-      style: config.style || 'code', // 表达风格（只追加提示词末尾的风格段落）
-      reasoningEffort: config.reasoningEffort || 'off', // 思考强度
-      mode: config.mode || 'default', // 运行模式（default / auto / plan）
-      backupSession: this.backupSession,
-      mcp: this.mcp
-    });
+    // 日志 / trace：日志分级写文件，trace 记录每次模型与工具调用的耗时
+    this.logger = config.logger || new Logger();
+    // 跨工具调用共享的状态：已读文件（先读后写校验）、任务清单、权限规则
+    this.readFiles = new Set();
+    this.todos = [];
+    this.sessionState = { todos: this.todos, memoryNotes: [] };
+    this.permissions = loadRules(config.permissions || config);
+    this.hooksConfig = loadHookConfig(config, process.cwd());
+    this.agent = new Agent(this._agentConfig());
+    this.agentConfig = this._agentConfig();
 
     // 会话统计
     this.sessionStats = {
@@ -49,6 +49,45 @@ class REPLAgentEngine {
     this.pendingSkills = [];
     // 已随消息进入对话历史的技能名（正文此后每轮都会重发，/clear 才移除）
     this.loadedSkillNames = [];
+  }
+
+  /** 构造 Agent 所需配置（构造函数、switchModel、fork 共用） */
+  _agentConfig() {
+    const c = this.config || {};
+    return {
+      baseUrl: c.baseUrl,
+      apiKey: c.apiKey,
+      model: c.model,
+      type: c.type,
+      rootDir: process.cwd(), // 当前工作目录
+      skills: Array.isArray(c.skills) ? c.skills : [], // 本机技能表（进 system prompt + 供 load_skill 查表）
+      style: c.style || 'code', // 表达风格（只追加提示词末尾的风格段落）
+      reasoningEffort: c.reasoningEffort || 'off', // 思考强度
+      mode: c.mode || 'default', // 运行模式（default / auto / plan）
+      backupSession: this.backupSession,
+      mcp: this.mcp,
+      logger: this.logger,
+      permissions: this.permissions,
+      configFile: c.configFile || null,
+      hooksConfig: this.hooksConfig,
+      hooksEnabled: c.hooksEnabled !== false,
+      readFiles: this.readFiles,
+      todos: this.todos,
+      sessionState: this.sessionState,
+      allowOutsideProject: c.allowOutsideProject === true,
+      requireReadBeforeWrite: c.requireReadBeforeWrite !== false,
+      maxOutputTokens: c.maxOutputTokens,
+      maxSteps: c.maxSteps,
+      maxParallelTools: c.maxParallelTools,
+      promptCaching: c.promptCaching,
+      // 托管通道参数
+      deployment: c.deployment,
+      apiVersion: c.apiVersion,
+      region: c.region,
+      projectId: c.projectId,
+      headers: c.headers,
+      query: c.query
+    };
   }
 
   /**
@@ -109,7 +148,99 @@ class REPLAgentEngine {
   getContextTokens() {
     if (!this.agent) return 0;
     if (typeof this.agent.contextTokens === 'function') return this.agent.contextTokens();
-    return estimateTokens(this.agent.messages || [], this.agent.systemPrompt || '');
+    return estimateTokens(this.agent.messages || [], this.agent.systemPrompt || '', this.agent.model);
+  }
+
+  /** 局部压缩：只截断较早的大体积工具输出（/compact partial） */
+  compactPartial(opts = {}) {
+    if (!this.agent || typeof this.agent.compactPartial !== 'function') throw new Error('当前引擎不支持局部压缩');
+    const res = this.agent.compactPartial(opts);
+    this.logger.info('compact.partial', { changed: res.changed, savedChars: res.savedChars, beforeTokens: res.beforeTokens, afterTokens: res.afterTokens });
+    return res;
+  }
+
+  /** 当前任务清单 */
+  getTodos() {
+    return Array.isArray(this.todos) ? this.todos : [];
+  }
+
+  /** 重新读取长期记忆并刷新系统提示 */
+  refreshMemory() {
+    if (this.agent && typeof this.agent.refreshMemory === 'function') return this.agent.refreshMemory();
+    return null;
+  }
+
+  /** 最近一次运行的 trace（含各模型/工具调用耗时） */
+  getTrace(id) {
+    return this.logger ? this.logger.getTrace(id) : null;
+  }
+
+  getLogger() {
+    return this.logger;
+  }
+
+  /** 设置日志级别（silent / error / warn / info / debug） */
+  setLogLevel(level) {
+    return this.logger ? this.logger.setLevel(level) : null;
+  }
+
+  /** 热更新权限规则（会同步到当前 Agent） */
+  setPermissions(permissions) {
+    this.permissions = loadRules(permissions || {});
+    if (this.agent && typeof this.agent.setPermissions === 'function') this.agent.setPermissions(this.permissions);
+    return this.permissions;
+  }
+
+  /** 允许访问项目根目录以外的路径 */
+  enableOutsideProject(on = true) {
+    this.config.allowOutsideProject = on !== false;
+    if (this.agent) this.agent.allowOutside = on !== false;
+    return this.config.allowOutsideProject;
+  }
+
+  /** 热重载 hooks 配置 */
+  reloadHooks() {
+    this.hooksConfig = loadHookConfig(this.config || {}, process.cwd());
+    if (this.agent && typeof this.agent.setHooks === 'function') this.agent.setHooks(this.hooksConfig);
+    return this.hooksConfig;
+  }
+
+  /**
+   * 会话分叉：复制当前 Agent 的全部上下文生成一个独立分支（消息、用量、任务清单互不影响）。
+   * @returns {Agent} 新的 Agent 实例（调用方负责决定如何保存/切换）
+   */
+  fork() {
+    const child = this.agent.fork(this._agentConfig());
+    return child;
+  }
+
+  /** 会话分叉并直接切换当前引擎到新分支（/fork） */
+  forkSession() {
+    if (!this.agent || typeof this.agent.fork !== 'function') throw new Error('当前引擎不支持会话分叉');
+    const child = this.agent.fork(this._agentConfig());
+    this.agent = child;
+    return child;
+  }
+
+  /**
+   * 编辑最后一条用户消息并截断其后的历史（之后由调用方重新 sendMessage 重跑）。
+   * @returns {{ok:boolean, index?:number, text?:string}}
+   */
+  editLastUser(newText) {
+    if (!this.agent || typeof this.agent.editLastUser !== 'function') return { ok: false };
+    if (newText === undefined) {
+      const idx = this.agent.lastUserIndex();
+      return { ok: idx >= 0, index: idx, text: idx >= 0 ? this.agent.lastUserText() : '' };
+    }
+    const idx = this.agent.editLastUser(newText);
+    if (idx < 0) return { ok: false };
+    return { ok: true, index: idx, text: String(newText) };
+  }
+
+  /** 最后一条用户消息文本（/retry 用） */
+  getLastUserText() {
+    if (this.agent && typeof this.agent.lastUserText === 'function') return this.agent.lastUserText();
+    return '';
   }
 
   /**
@@ -171,6 +302,7 @@ class REPLAgentEngine {
         confirm: hooks.confirm,
         signal: hooks.signal  // 传递 AbortSignal
       });
+      this.logger.info('turn.complete', { model: this.agent.model, tokens: result.usage && result.usage.totalTokens, todos: this.todos.length });
 
       const usage = result.usage;
 
@@ -320,20 +452,10 @@ class REPLAgentEngine {
     // 切换前留存当前对话历史，切换后继续同一上下文（不清空）
     const prevMessages = this.agent ? this.agent.messages : null;
     this.config.model = newModel;
-    this.agent = new Agent({
-      baseUrl: this.config.baseUrl,
-      apiKey: this.config.apiKey,
+    this.agent = new Agent(Object.assign({}, this._agentConfig(), {
       model: newModel,
-      type: this.config.type,
-      rootDir: process.cwd(),
-      skills: Array.isArray(this.config.skills) ? this.config.skills : [],
-      style: this.config.style || 'code',
-      reasoningEffort: this.config.reasoningEffort || 'off',
-      mode: this.config.mode || 'default',
-      agentsMd: this.agent ? this.agent.agentsMd : undefined,
-      backupSession: this.backupSession,
-      mcp: this.mcp
-    });
+      agentsMd: this.agent ? this.agent.agentsMd : undefined
+    }));
     // 恢复上下文：Anthropic 直接沿用；OpenAI 保留新模型的 system 提示再接上旧对话
     if (prevMessages && prevMessages.length) {
       if (this.agent.type === 'anthropic') {

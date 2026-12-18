@@ -1,0 +1,57 @@
+name: Bug 报告 / Bug report
+description: 报告一个可复现的问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量提供可复现的信息。提交前请先搜索是否已有相同 issue。
+  - type: input
+    id: version
+    attributes:
+      label: apicode 版本
+      description: 运行 `apicode --version` 的输出
+      placeholder: 1.12.0
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      description: 操作系统、Node.js 版本、终端（Windows Terminal / iTerm2 等）
+      placeholder: Windows 11 / Node 24.16 / Windows Terminal
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 运行方式
+      options:
+        - 交互模式（TUI）
+        - 非交互模式（-p）
+        - LSP / SDK
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动 apicode
+        2. 输入 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 报错信息
+      description: 可用 `/log debug` 打开调试日志，或设置 `APICODE_LOG_LEVEL=debug`；注意隐去 API Key 等敏感信息
+      render: text

@@ -59,8 +59,8 @@ function tmpDir(tag) {
   }
   eq(cc.estimateTextTokens(''), 0, '空文本 0 token');
   check(cc.estimateTextTokens('中文中文') === 4, 'CJK 1 字符 ≈ 1 token');
-  check(cc.estimateTextTokens('abcdefgh') === 2, 'ASCII 4 字符 ≈ 1 token');
-  check(cc.estimateTokens([{ role: 'user', content: 'x'.repeat(400) }], '') === 104, '消息含 4 token 开销');
+  check(cc.estimateTextTokens('abcdefgh') === 1, '真实分词器：abcdefgh = 1 token');
+  check(cc.estimateTokens([{ role: 'user', content: 'x'.repeat(400) }], '') === 54, '真实分词器：400 个 x 约 50 token + 4 开销');
   {
     // 726K 阈值边界：纯中文 726000 字 → 达阈值；少 1 字不触发
     const hit = [{ role: 'user', content: '字'.repeat(726000) }];
@@ -93,7 +93,7 @@ function tmpDir(tag) {
   {
     // system 提示也计入 token
     const big = cc.estimateTokens([{ role: 'user', content: 'hi' }], 'x'.repeat(400));
-    check(big >= 104, 'system 提示计入估算');
+    check(big >= 50, 'system 提示计入估算（400 个 x ≈ 50 token）');
   }
 
   // ═══════════ 3. paste-fold ═══════════

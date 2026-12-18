@@ -34,6 +34,46 @@ const os = require('os');
 // 解析命令行参数
 const args = process.argv.slice(2);
 
+const MAIN_HELP = `apicode — AI 编码助手 CLI
+
+用法:
+  apicode                     交互模式（全屏对话界面）
+  apicode -p "<提示词>"        非交互模式：不开界面运行一次并退出（apicode -p --help 查看全部选项）
+  apicode lsp                 启动 LSP 服务（stdio，供 IDE 插件对接）
+  apicode update              检查并更新
+  apicode serve [--port N]    启动代理服务器
+  apicode monitor             监控模式
+  apicode --version           显示版本号
+  apicode --help              显示本帮助
+
+示例:
+  git diff | apicode -p "审查这些改动" --output-format json
+  apicode -p "修复测试" --auto --max-steps 30
+`;
+
+// LSP 服务端（IDE 插件对接）
+if (args[0] === 'lsp') {
+  const { startLspServer } = require('../src/lsp-server');
+  startLspServer({});
+  return;
+}
+
+// 非交互模式（-p / --print / --help / --version）
+{
+  const { parsePrintArgs, runPrint, isPrintInvocation } = require('../src/print-mode');
+  if (args.length && (isPrintInvocation(args) || args.includes('-p') || args.includes('--print'))) {
+    const parsed = parsePrintArgs(args);
+    if (!parsed.print && parsed.help) { console.log(MAIN_HELP); return; }
+    if (!parsed.print && parsed.version) { console.log(require('../package.json').version); return; }
+    const { fetchSiteModels } = require('../src/api');
+    (async () => {
+      const res = await runPrint(Object.assign({}, parsed, { fetchModels: fetchSiteModels }));
+      process.exitCode = res && typeof res.code === 'number' ? res.code : 0;
+    })().catch((e) => { console.error('apicode: ' + ((e && e.message) || e)); process.exitCode = 1; });
+    return;
+  }
+}
+
 // 缓存上一次 /model 拉取到的模型列表，供按编号切换
 let lastModelList = [];
 
@@ -161,6 +201,20 @@ async function startREPL() {
   if (savedCfg.compactThreshold) config.compactThreshold = savedCfg.compactThreshold;
   // 自动检查更新/自动下载开关（config.json 的 autoUpdate 字段，默认开启）
   config.autoUpdate = savedCfg.autoUpdate !== false;
+  // 安全 / 权限 / hooks / 长期记忆 / 输出上限（config.json 可配置）
+  config.permissions = savedCfg.permissions;
+  config.hooks = savedCfg.hooks;
+  config.configFile = path.join(os.homedir(), '.api-usage-tracker', 'config.json');
+  config.allowOutsideProject = savedCfg.allowOutsideProject === true;
+  config.requireReadBeforeWrite = savedCfg.requireReadBeforeWrite !== false;
+  if (savedCfg.maxSteps) config.maxSteps = savedCfg.maxSteps;
+  if (savedCfg.maxOutputTokens) config.maxOutputTokens = savedCfg.maxOutputTokens;
+  if (savedCfg.deployment || apiConfig.deployment) config.deployment = savedCfg.deployment || apiConfig.deployment;
+  if (savedCfg.apiVersion || apiConfig.apiVersion) config.apiVersion = savedCfg.apiVersion || apiConfig.apiVersion;
+  if (savedCfg.region || apiConfig.region) config.region = savedCfg.region || apiConfig.region;
+  if (savedCfg.projectId || apiConfig.projectId) config.projectId = savedCfg.projectId || apiConfig.projectId;
+  // 记住本次选择的 API 配置与模型（供 apicode -p / SDK 非交互模式直接使用）
+  try { saveConfig({ ...loadConfig(), lastApi: apiConfig.name, lastModel: model }); } catch (e) { /* ignore */ }
 
   const engine = new REPLAgentEngine(config);
 
@@ -219,13 +273,15 @@ async function startREPL() {
     }
 
     return new Promise((resolve) => {
-      term.yellow('确认? (y=同意 / n=拒绝 / a=本次全部同意): ');
+      term.yellow('确认? (y=同意 / n=拒绝 / a=本次全部同意 / s=始终允许并记住): ');
       term.inputField({ cancelable: false }, (err, input) => {
         console.log(''); // 换行
         const choice = (input || '').trim().toLowerCase();
         if (choice === 'a') {
           state.allowAll = true;
           resolve(true);
+        } else if (choice === 's') {
+          resolve({ approved: true, remember: true });
         } else {
           resolve(choice === 'y');
         }
@@ -1372,6 +1428,14 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /skills - 技能状态（/skills <名称> 加载、/skills all 重扫列表）'));
       ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开；列表顶部可「回到会话」；/history back 返回上一个会话）'));
       ui.print(chalk.gray('  /attach - 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行，等同拖拽；也可直接在输入框按 Ctrl+V）'));
+      ui.print(chalk.gray('  /paste  - 从剪贴板粘贴文件 / 文本 / 截图（图片会保存为临时 PNG 并提示用 read_image 查看）'));
+      ui.print(chalk.gray('  /todo   - 查看当前任务清单（模型用 todo_write 维护）'));
+      ui.print(chalk.gray('  /fork   - 分叉当前会话（复制全部上下文到新分支，后续对话互不影响）'));
+      ui.print(chalk.gray('  /retry  - 重跑上一条用户消息；/edit <新内容> 编辑上一条消息后重跑'));
+      ui.print(chalk.gray('  /memory - 查看长期记忆（/memory reload 重新读取；/memory add <内容> 写入项目记忆）'));
+      ui.print(chalk.gray('  /trace  - 查看最近一次运行的耗时 trace（模型与工具调用）'));
+      ui.print(chalk.gray('  /log    - 查看/设置日志级别（silent/error/warn/info/debug）'));
+      ui.print(chalk.gray('  确认框：y 允许 · n 拒绝 · a 本次全部同意 · s 始终允许并记住（写入 config.json 的 permissions.allow）'));
       ui.print(chalk.gray('  /exit   - 返回对话界面（不清空会话，可继续聊）'));
       ui.print(chalk.gray('  /quit   - 退出 apicode（同 Ctrl+C）'));
       ui.print(chalk.gray('  提示：输入 / 弹出技能搜索面板，可搜索全部 ' + engine.getSkills().length + ' 个技能'));
@@ -1626,6 +1690,105 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/todo': {
+      const { formatTodos } = require('../src/tools-extra');
+      const todos = typeof engine.getTodos === 'function' ? engine.getTodos() : [];
+      ui.print(chalk.cyan('\n' + formatTodos(todos || [])));
+      if (!todos || !todos.length) ui.showInfo('模型处理多步骤任务时会用 todo_write 工具维护任务清单');
+      break;
+    }
+
+    case '/fork': {
+      try {
+        const child = typeof engine.forkSession === 'function' ? engine.forkSession() : null;
+        if (!child) { ui.showError('当前引擎不支持会话分叉'); break; }
+        const n = Array.isArray(child.messages) ? child.messages.filter(m => m && m.role !== 'system').length : 0;
+        ui.showInfo(`已分叉会话：新分支包含 ${n} 条消息，后续对话与任务清单互不影响`);
+      } catch (e) { ui.showError('分叉失败: ' + e.message); }
+      break;
+    }
+
+    case '/retry': {
+      if (typeof skillUi.retryLast === 'function') { await skillUi.retryLast(); break; }
+      const t = typeof engine.getLastUserText === 'function' ? engine.getLastUserText() : '';
+      if (!t) { ui.showError('没有可重跑的用户消息'); break; }
+      ui.showInfo('当前界面请在底部输入框使用 /retry 重跑上一条消息');
+      break;
+    }
+
+    case '/edit': {
+      const newText = command.slice(cmd.length).trim();
+      if (!newText) {
+        const t = typeof engine.getLastUserText === 'function' ? engine.getLastUserText() : '';
+        if (!t) { ui.showError('没有可编辑的用户消息'); break; }
+        ui.print(chalk.cyan('\n上一条用户消息：'));
+        ui.print(chalk.white(t));
+        ui.showInfo('使用 /edit <新内容> 替换上一条消息并重跑（其后的对话历史会被截断）');
+        break;
+      }
+      if (typeof skillUi.editAndRerun === 'function') { await skillUi.editAndRerun(newText); break; }
+      const r = typeof engine.editLastUser === 'function' ? engine.editLastUser(newText) : { ok: false };
+      ui.showInfo(r.ok ? '已替换上一条用户消息（当前界面请在底部输入框使用 /edit）' : '没有可编辑的用户消息');
+      break;
+    }
+
+    case '/memory': {
+      const { loadMemories, memoryPaths, appendMemory } = require('../src/memory');
+      const arg = command.slice(cmd.length).trim();
+      if (arg === 'reload') {
+        const mem = typeof engine.refreshMemory === 'function' ? engine.refreshMemory() : loadMemories(process.cwd());
+        ui.showInfo(`已重新读取长期记忆（项目 ${mem.project.length} 字符 · 全局 ${mem.global.length} 字符）`);
+        break;
+      }
+      if (/^add\s+/i.test(arg)) {
+        const text = arg.replace(/^add\s+/i, '').trim();
+        if (!text) { ui.showError('用法：/memory add <要记住的内容>'); break; }
+        try {
+          const r = appendMemory(text, { scope: 'project', rootDir: process.cwd() });
+          if (typeof engine.refreshMemory === 'function') engine.refreshMemory();
+          ui.showInfo(`已写入项目记忆：${r.file}`);
+        } catch (e) { ui.showError('写入记忆失败: ' + e.message); }
+        break;
+      }
+      const mem = loadMemories(process.cwd());
+      const paths = memoryPaths(process.cwd());
+      ui.print(chalk.cyan('\n长期记忆:'));
+      ui.print(chalk.gray(`  项目记忆：${paths.project}（${mem.project.length} 字符）`));
+      if (mem.project) ui.print(chalk.white(mem.project.slice(0, 3000)));
+      ui.print(chalk.gray(`  全局记忆：${paths.global}（${mem.global.length} 字符）`));
+      if (mem.global) ui.print(chalk.white(mem.global.slice(0, 3000)));
+      ui.showInfo('/memory add <内容> 写入项目记忆 · /memory reload 重新读取（模型也可用 remember / memory_search 工具）');
+      break;
+    }
+
+    case '/trace': {
+      const t = typeof engine.getTrace === 'function' ? engine.getTrace() : null;
+      if (!t) { ui.showInfo('还没有 trace（发起一次对话后可用 /trace 查看各模型 / 工具调用耗时）'); break; }
+      ui.print(chalk.cyan(`\n最近一次运行 trace ${t.id}（总耗时 ${t.durationMs} ms）:`));
+      if (!t.spans.length) ui.print(chalk.gray('  （无 span）'));
+      for (const sp of t.spans) {
+        ui.print(chalk.gray(`  ${String(sp.durationMs == null ? '-' : sp.durationMs + 'ms').padStart(8)}  ${sp.status === 'ok' ? '✓' : '✗'}  ${sp.name}`) + (sp.error ? chalk.red('  ' + sp.error) : ''));
+      }
+      break;
+    }
+
+    case '/log': {
+      const arg = command.slice(cmd.length).trim().toLowerCase();
+      const { LEVELS, logDir } = require('../src/logger');
+      if (arg && arg in LEVELS) {
+        if (typeof engine.setLogLevel === 'function') engine.setLogLevel(arg);
+        ui.showInfo(`日志级别已设为 ${arg}（日志目录：${logDir()}）`);
+      } else if (arg) {
+        ui.showError(`未知日志级别「${arg}」，可选：${Object.keys(LEVELS).join(' / ')}`);
+      } else {
+        const cur = engine.getLogger ? engine.getLogger().level : 'warn';
+        ui.print(chalk.cyan('\n日志:'));
+        ui.print(chalk.gray(`  当前级别：${cur} · 目录：${logDir()}`));
+        ui.showInfo('用法：/log silent|error|warn|info|debug（也可用环境变量 APICODE_LOG_LEVEL / APICODE_TRACE_FILE）');
+      }
+      break;
+    }
+
     case '/exit':
       // 软返回：只收拾界面，不动会话。上下文、已加载技能、待发送队列原样保留。
       // 真正退出走 /quit 或 Ctrl+C —— 这里绝不 process.exit。
@@ -1784,6 +1947,14 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
   { cmd: '/history', desc: '历史对话：查看并恢复' },
+  { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
+  { cmd: '/fork', desc: '分叉当前会话（复制上下文，后续互不影响）' },
+  { cmd: '/retry', desc: '重跑上一条用户消息' },
+  { cmd: '/edit', desc: '编辑上一条用户消息并重跑（/edit <新内容>）' },
+  { cmd: '/memory', desc: '查看长期记忆（/memory reload | /memory add <内容>）' },
+  { cmd: '/trace', desc: '查看最近一次运行的耗时 trace' },
+  { cmd: '/log', desc: '日志级别（/log silent|error|warn|info|debug）' },
+  { cmd: '/paste', desc: '从剪贴板粘贴文件 / 文本 / 图片（Ctrl+V）' },
   { cmd: '/attach', desc: '从剪贴板挂入文件（Ctrl+V）' },
   { cmd: '/exit', desc: '返回对话界面（会话保留）' },
   { cmd: '/quit', desc: '退出 apicode（同 Ctrl+C）' }
@@ -1872,13 +2043,14 @@ async function startDockREPL(config, engine) {
     }
   });
 
-  // 危险操作确认：浮层卡片（可点击按钮 / y n a 键 / ←→ + Enter）
+  // 危险操作确认：浮层卡片（可点击按钮 / y n a s 键 / ←→ + Enter）
   const makeConfirm = (state) => async ({ name, preview }) => {
     if (state.allowAll) return true;
     ui.endStream();
     ui.print(chalk.yellow('🔧 工具调用: ') + chalk.bold(name));
     const choice = await ui.confirm({ name, preview });
     if (choice === 'a') { state.allowAll = true; return true; }
+    if (choice === 's') return { approved: true, remember: true };
     return choice === 'y';
   };
 
@@ -1886,6 +2058,8 @@ async function startDockREPL(config, engine) {
   const skillUi = {
     report: (r) => reportDockSkillQueue(r, ui),
     attachClipboard: () => (typeof ui.pasteClipboard === 'function' ? ui.pasteClipboard() : { ok: false }),
+    retryLast: async () => { const t = engine.getLastUserText(); if (!t) { ui.showError('没有可重跑的用户消息'); return; } ui.showInfo('重跑上一条消息…'); await handleDockSubmit(t); },
+    editAndRerun: async (newText) => { const r = engine.editLastUser(newText); if (!r.ok) { ui.showError('没有可编辑的用户消息'); return; } ui.showInfo('已编辑上一条消息并重跑…'); await handleDockSubmit(newText); },
     softExit: () => {
       ui.inputBuffer = '';
       ui.showInfo('已返回对话界面（会话保留，可继续聊；退出请输入 /quit 或按 Ctrl+C）');

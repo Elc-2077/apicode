@@ -477,7 +477,8 @@ function drawConfirm(W, st, hits, t) {
   const full = [
     { id: 'y', label: '[ 允许 y ]' },
     { id: 'n', label: '[ 拒绝 n ]' },
-    { id: 'a', label: '[ 本次全部同意 a ]', short: '[ 全部 a ]', mini: '[ a ]' }
+    { id: 'a', label: '[ 本次全部同意 a ]', short: '[ 全部 a ]', mini: '[ a ]' },
+    { id: 's', label: '[ 始终允许 s ]', short: '[ 记住 s ]', mini: '[ s ]' }
   ].map((b) => {
     b.short = b.short || b.label;
     b.mini = b.mini || b.label;

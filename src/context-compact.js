@@ -7,6 +7,7 @@
  */
 
 const DEFAULT_COMPACT_THRESHOLD = 726000;
+const { countTokens } = require('./tokenizer');
 
 const SUMMARY_PREFIX = '【上下文压缩摘要】此前的对话因上下文过长已被压缩为以下摘要，请基于摘要与后续消息继续工作（不要重复已完成的操作，也不要向用户索要已列在摘要里的信息）：\n\n';
 const SUMMARY_SUFFIX = '\n\n（以上是压缩前的对话历史摘要，原始消息已从上下文中移除。）';
@@ -37,21 +38,9 @@ function resolveCompactThreshold(value) {
  *  - 其他字符（英文、数字、符号）约 4 字符 ≈ 1 token
  * 这是一个不依赖 tokenizer 的保守近似值（宁高勿低，保证 726K 阈值可靠触发）。
  */
-function estimateTextTokens(text) {
-  const s = String(text == null ? '' : text);
-  if (!s) return 0;
-  let cjk = 0;
-  let other = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    // CJK 统一表意文字、中日韩标点、全角符号、假名、谚文
-    if ((c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef)) {
-      cjk++;
-    } else {
-      other++;
-    }
-  }
-  return Math.ceil(cjk + other / 4);
+// 使用真实 BPE 分词器（gpt-tokenizer）；不可用时自动回退到按字符估算
+function estimateTextTokens(text, model) {
+  return countTokens(text, model);
 }
 
 function contentText(content) {
@@ -89,15 +78,57 @@ function messageText(m) {
 }
 
 /** 估算消息数组 + system 提示的 token 总数（每条消息加少量协议开销） */
-function estimateTokens(messages, systemPrompt) {
-  let total = estimateTextTokens(systemPrompt || '');
+function estimateTokens(messages, systemPrompt, model) {
+  let total = estimateTextTokens(systemPrompt || '', model);
   const list = Array.isArray(messages) ? messages : [];
   for (const m of list) {
     if (!m) continue;
-    if (m.role === 'system') { total += estimateTextTokens(contentText(m.content)); continue; }
-    total += 4 + estimateTextTokens(messageText(m));
+    if (m.role === 'system') { total += estimateTextTokens(contentText(m.content), model); continue; }
+    total += 4 + estimateTextTokens(messageText(m), model);
   }
   return total;
+}
+
+/**
+ * 局部压缩：只把较早的、体积较大的工具输出替换为占位摘要，保留最近 keepLast 条消息与全部对话文本。
+ * 用于在达到整体压缩阈值之前先低成本回收上下文。
+ * @returns {{messages:Array, changed:number, savedChars:number, beforeTokens:number, afterTokens:number}}
+ */
+function partialCompactMessages(messages, opts = {}) {
+  const keepLast = Number.isFinite(Number(opts.keepLast)) && Number(opts.keepLast) >= 0 ? Math.floor(Number(opts.keepLast)) : 8;
+  const maxChars = Number(opts.maxChars) > 0 ? Math.floor(Number(opts.maxChars)) : 600;
+  const model = opts.model;
+  const list = Array.isArray(messages) ? messages : [];
+  const beforeTokens = estimateTokens(list, '', model);
+  const cutoff = Math.max(0, list.length - keepLast);
+  let changed = 0;
+  let savedChars = 0;
+  const placeholder = (len) => `[较早的工具输出已省略，原长 ${len} 字符；如仍需请重新调用相应工具]`;
+  const out = list.map((m, idx) => {
+    if (!m || idx >= cutoff) return m;
+    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > maxChars) {
+      savedChars += m.content.length; changed++;
+      return Object.assign({}, m, { content: placeholder(m.content.length) });
+    }
+    if (Array.isArray(m.content)) {
+      let touched = false;
+      const blocks = m.content.map(b => {
+        if (!b || typeof b !== 'object') return b;
+        if (b.type === 'tool_result') {
+          const txt = contentText(b.content);
+          if (txt.length > maxChars) { touched = true; savedChars += txt.length; return Object.assign({}, b, { content: placeholder(txt.length) }); }
+        }
+        if (b.type === 'text' && typeof b.text === 'string' && b.text.length > maxChars * 4) {
+          touched = true; savedChars += b.text.length; return Object.assign({}, b, { text: b.text.slice(0, 200) + '…' + placeholder(b.text.length) });
+        }
+        return b;
+      });
+      if (touched) { changed++; return Object.assign({}, m, { content: blocks }); }
+    }
+    return m;
+  });
+  const afterTokens = estimateTokens(out, '', model);
+  return { messages: out, changed, savedChars, beforeTokens, afterTokens };
 }
 
 function shouldCompact(messages, systemPrompt, threshold) {
@@ -173,5 +204,6 @@ module.exports = {
   buildSummaryPrompt,
   buildCompactedMessages,
   countMessages,
-  messageText
+  messageText,
+  partialCompactMessages
 };

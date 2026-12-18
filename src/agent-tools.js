@@ -13,6 +13,11 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { findSkill, readSkillBody, isSkillRecordSafe, posixPath } = require('./skills');
 const { ensureBackup } = require('./backups');
+const { EXTRA_SCHEMAS, EXTRA_DANGEROUS, runExtraTool } = require('./tools-extra');
+const { countMatches, replaceLines, fuzzyRegExp } = require('./edit-match');
+const media = require('./media');
+const { evaluatePermission, rememberRule, persistRule } = require('./permissions');
+const { runHooks } = require('./hooks');
 
 // —— 工具 schema（OpenAI function 格式；Anthropic 会在 agent 里转换）——
 const TOOL_SCHEMAS = [
@@ -174,7 +179,7 @@ const TOOL_SCHEMAS = [
   },
   {
     name: 'read_image',
-    description: '读取图像文件并返回 base64 编码的数据，用于视觉分析。支持 PNG、JPEG、GIF、WebP 格式。',
+    description: '读取图像 / PDF / 音频 / 视频文件并返回 base64 数据用于多模态分析（PNG、JPEG、GIF、WebP、PDF、mp3、wav、m4a、ogg、flac 等；视频会提示改用抽帧）。',
     parameters: {
       type: 'object',
       properties: {
@@ -194,9 +199,9 @@ const TOOL_SCHEMAS = [
       required: ['name']
     }
   }
-];
+].concat(EXTRA_SCHEMAS);
 
-const DANGEROUS = new Set(['write_file', 'edit_file', 'batch_edit', 'create_dir', 'run_shell', 'run_build', 'run_tests']);
+const DANGEROUS = new Set(['write_file', 'edit_file', 'batch_edit', 'create_dir', 'run_shell', 'run_build', 'run_tests'].concat(Array.from(EXTRA_DANGEROUS)));
 const MAX_READ_BYTES = 200 * 1024;
 const MAX_OUTPUT = 30 * 1024;
 
@@ -314,6 +319,11 @@ function previewFor(name, args, rootDir) {
     const cmd = args.command ? String(args.command) : (det.build || '(未识别到构建脚本)');
     return `编译/构建 (cwd=${cwd}):\n$ ${cmd}`;
   }
+  if (name === 'web_fetch') return `抓取网页: ${args.url}`;
+  if (name === 'web_search') return `搜索网页: ${args.query}`;
+  if (name === 'git_commit') return `Git 提交${args.cwd ? ` (cwd=${resolve(args.cwd)})` : ''}${args.add_all !== false ? '（先 git add -A）' : ''}:\n${args.message || ''}`;
+  if (name === 'ast_edit') return `AST 编辑文件: ${resolve(args.path)}\n操作: ${args.op || 'list'}${args.symbol ? ' · 符号 ' + args.symbol : ''}`;
+  if (name === 'task') return `启动子 Agent: ${args.description || ''}\n任务: ${truncate(args.prompt, 300)}`;
   if (name === 'run_tests') {
     const cwd = args.cwd ? resolve(args.cwd) : rootDir;
     const det = detectProjectCommands(cwd);
@@ -392,6 +402,29 @@ function runShellAsync(command, cwd, opts = {}) {
   });
 }
 
+/** 归一化路径（解析符号链接，Windows 下忽略大小写）用于 readFiles / 边界比较 */
+function normPath(p) {
+  let cur = path.resolve(String(p));
+  const tail = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync.native(cur);
+      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
+      return process.platform === 'win32' ? full.toLowerCase() : full;
+    } catch (e) {
+      const parent = path.dirname(cur);
+      if (parent === cur) { const abs = path.resolve(String(p)); return process.platform === 'win32' ? abs.toLowerCase() : abs; }
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function isInsideRoot(p, rootDir) {
+  const rel = path.relative(normPath(rootDir), normPath(p));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 /**
  * 执行一个工具。
  * @param {string} name
@@ -404,6 +437,7 @@ async function executeTool(name, args, ctx = {}) {
   const rootDir = ctx.rootDir || process.cwd();
   const resolve = p => path.resolve(rootDir, p || '.');
   const mode = ctx.mode || 'default';
+  if (typeof ctx === 'object' && ctx) ctx._normPath = normPath;
 
   // MCP 外部工具（mcp__server__tool）：计划模式禁止；默认模式先确认；自动模式直接执行
   if (String(name || '').startsWith('mcp__')) {
@@ -423,19 +457,85 @@ async function executeTool(name, args, ctx = {}) {
     }
   }
 
-  // 危险操作：计划模式一律拒绝；自动模式跳过确认；默认模式逐条确认
-  if (DANGEROUS.has(name)) {
-    if (mode === 'plan') {
-      return `⛔ 当前是计划模式（plan），禁止执行 ${name}（不会修改任何文件或运行命令）。请仅用只读工具调研，并输出实施计划供用户确认；需要执行时请让用户用 /mod default 或 /mod auto 切回。`;
+  // ── Hooks：PreToolUse（可拦截） ──
+  if (ctx.hooks && typeof ctx.hooks === 'object') {
+    try {
+      const pre = await runHooks(ctx.hooks, 'PreToolUse', { event: 'PreToolUse', tool_name: name, tool_input: args, cwd: rootDir });
+      if (pre.blocked) return `⛔ ${name} 被 PreToolUse hook 拦截：${pre.reason}`;
+    } catch (e) { /* hook 自身异常不影响工具执行 */ }
+  }
+
+  // ── 路径边界校验：默认限制在项目根目录内（allowOutside=true / boundary=off 可关闭） ──
+  const boundaryOff = ctx.allowOutside === true || ctx.boundary === 'off' || ctx.boundary === false;
+  const outsidePaths = [];
+  if (!boundaryOff) {
+    const checkP = (raw) => {
+      if (raw == null || raw === '') return;
+      const abs = resolve(raw);
+      if (!isInsideRoot(abs, rootDir)) outsidePaths.push(abs);
+    };
+    if (['read_file', 'write_file', 'edit_file', 'create_dir', 'read_image', 'ast_edit'].includes(name)) checkP(args.path);
+    if (name === 'batch_edit') {
+      for (const e of Array.isArray(args.edits) ? args.edits : []) if (e) checkP(e.path);
+      for (const w of Array.isArray(args.writes) ? args.writes : []) if (w) checkP(w.path);
     }
-    if (mode !== 'auto') {
-      const preview = previewFor(name, args, rootDir);
-      let approved = true;
-      if (typeof ctx.confirm === 'function') {
-        approved = await ctx.confirm({ name, args, preview, dangerous: true });
+    if ((name === 'run_shell' || name === 'run_build' || name === 'run_tests' || String(name).startsWith('git_')) && args.cwd) checkP(args.cwd);
+  }
+
+  // ── 细粒度权限规则：deny > allow > ask ──
+  const perm = evaluatePermission(ctx.permissions || null, name, args, { rootDir });
+  if (perm.action === 'deny') {
+    return `⛔ 权限规则拒绝执行 ${name}（规则：${perm.rule.action}:${perm.rule.tool}${perm.rule.pattern ? '(' + perm.rule.pattern + ')' : ''}）。`;
+  }
+  if (outsidePaths.length && perm.action !== 'allow') {
+    return `⛔ 路径越界：${outsidePaths[0]} 不在项目根目录 ${rootDir} 内，已阻止。如确需访问项目外路径，请在 config.json 设置 "allowOutsideProject": true，或添加权限规则如 allow:${name}(../*)。`;
+  }
+
+  // ── 先读后写：修改已存在文件前必须先 read_file ──
+  if (ctx.requireReadBeforeWrite !== false && ctx.readFiles && typeof ctx.readFiles.has === 'function') {
+    const unwritten = [];
+    const needRead = (raw) => {
+      if (raw == null || raw === '') return;
+      const abs = resolve(raw);
+      try {
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile() && !ctx.readFiles.has(normPath(abs))) unwritten.push(abs);
+      } catch (e) { /* ignore */ }
+    };
+    if (name === 'write_file' || name === 'edit_file' || name === 'ast_edit') needRead(args.path);
+    if (name === 'batch_edit') {
+      for (const e of Array.isArray(args.edits) ? args.edits : []) if (e) needRead(e.path);
+      for (const w of Array.isArray(args.writes) ? args.writes : []) if (w) needRead(w.path);
+    }
+    if (unwritten.length) return `❌ 先读后写：请先用 read_file 读取 ${unwritten[0]} 的最新内容，再进行修改（文件未改动）。`;
+  }
+
+  // 危险操作：计划模式一律拒绝；自动模式跳过确认（显式 ask 规则除外）；默认模式逐条确认
+  const dangerous = DANGEROUS.has(name);
+  if (mode === 'plan' && dangerous) {
+    return `⛔ 当前是计划模式（plan），禁止执行 ${name}（不会修改任何文件或运行命令）。请仅用只读工具调研，并输出实施计划供用户确认；需要执行时请让用户用 /mod default 或 /mod auto 切回。`;
+  }
+  const needAsk = perm.action === 'ask' || (dangerous && mode !== 'auto' && perm.action !== 'allow');
+  if (needAsk) {
+    const preview = previewFor(name, args, rootDir);
+    let approved = true;
+    if (typeof ctx.confirm === 'function') {
+      const res = await ctx.confirm({ name, args, preview, dangerous, rule: perm.rule || null });
+      const remember = res === 'allow_always' || res === 'remember' || !!(res && res.remember);
+      approved = res === true || res === 'allow_always' || res === 'remember' || !!(res && res.approved);
+      if (remember && approved) {
+        try {
+          const rule = rememberRule(name, args, { rootDir });
+          if (ctx.configFile) persistRule(rule, ctx.configFile);
+          if (ctx.permissions && typeof ctx.permissions === 'object') {
+            if (!Array.isArray(ctx.permissions.allow)) ctx.permissions.allow = [];
+            const plain = rule.replace(/^allow:/, '');
+            if (!ctx.permissions.allow.includes(plain)) ctx.permissions.allow.push(plain);
+          }
+          if (typeof ctx.onRemember === 'function') ctx.onRemember(rule);
+        } catch (e) { /* 持久化失败不影响本次放行 */ }
       }
-      if (!approved) return `❌ 用户拒绝了该操作（${name}），未执行。请换个方案或询问用户。`;
     }
+    if (!approved) return `❌ 用户拒绝了该操作（${name}），未执行。请换个方案或询问用户。`;
   }
 
   // 修改文件前自动备份原始未改动版本（每个文件只备份一次，/rollback 可回滚）
@@ -447,13 +547,16 @@ async function executeTool(name, args, ctx = {}) {
     } catch (e) { return ''; }
   };
 
+  let resultText;
   try {
+    resultText = await (async () => {
     switch (name) {
       case 'read_file': {
         const p = resolve(args.path);
         const stat = fs.statSync(p);
         if (stat.size > MAX_READ_BYTES) return `文件过大(${stat.size} 字节)，请用 offset/limit 分段读取或用 grep。`;
         const text = fs.readFileSync(p, 'utf-8');
+        if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
         let lines = text.split('\n');
         const offset = args.offset && args.offset > 0 ? args.offset - 1 : 0;
         const limit = args.limit && args.limit > 0 ? args.limit : 2000;
@@ -503,22 +606,48 @@ async function executeTool(name, args, ctx = {}) {
         const note = backup(p);
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, String(args.content ?? ''), 'utf-8');
+        if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
         return `✅ 已写入 ${p}（${String(args.content ?? '').length} 字符）${note}`;
       }
       case 'edit_file': {
         const p = resolve(args.path);
         const content = fs.readFileSync(p, 'utf-8');
-        const oldStr = String(args.old_string);
-        if (!oldStr) return `❌ old_string 不能为空，文件未改动。`;
-        if (!content.includes(oldStr)) return `❌ 未找到要替换的原文，文件未改动。请先 read_file 确认精确内容。`;
-        if (!args.replace_all) {
-          const count = content.split(oldStr).length - 1;
-          if (count > 1) return `❌ old_string 匹配到 ${count} 处（不唯一）。请提供更长的唯一片段，或设 replace_all=true。`;
+        const oldStr = args.old_string == null ? '' : String(args.old_string);
+        const newStr = String(args.new_string == null ? '' : args.new_string);
+        let next = null;
+        let how = '';
+        if (oldStr) {
+          const counts = countMatches(content, oldStr);
+          const total = counts.exact || counts.fuzzy;
+          if (total === 0) {
+            if (args.start_line) {
+              next = replaceLines(content, args.start_line, args.end_line || args.start_line, newStr);
+              if (next == null) return `❌ 未找到要替换的原文，行号 ${args.start_line} 也超出文件范围，文件未改动。请先 read_file 确认精确内容。`;
+              how = `（按行 ${args.start_line}-${args.end_line || args.start_line} 替换）`;
+            } else {
+              return `❌ 未找到要替换的原文（精确与空白模糊匹配均失败），文件未改动。请先 read_file 确认精确内容，或传 start_line/end_line 按行替换。`;
+            }
+          } else {
+            if (!args.replace_all && total > 1) return `❌ old_string 匹配到 ${total} 处（不唯一）。请提供更长的唯一片段，或设 replace_all=true。`;
+            if (counts.exact > 0) {
+              next = args.replace_all ? content.split(oldStr).join(newStr) : content.replace(oldStr, () => newStr);
+              how = args.replace_all ? '（替换全部匹配）' : '';
+            } else {
+              next = content.replace(new RegExp(fuzzyRegExp(oldStr).source, 'g'), () => newStr);
+              how = '（空白模糊匹配）';
+            }
+          }
+        } else if (args.start_line) {
+          next = replaceLines(content, args.start_line, args.end_line || args.start_line, newStr);
+          if (next == null) return `❌ 行号 ${args.start_line} 超出文件范围，文件未改动。`;
+          how = `（按行 ${args.start_line}-${args.end_line || args.start_line} 替换）`;
+        } else {
+          return `❌ old_string 不能为空，文件未改动。`;
         }
-        const next = args.replace_all ? content.split(oldStr).join(String(args.new_string)) : content.replace(oldStr, () => String(args.new_string));
         const note = backup(p);
         fs.writeFileSync(p, next, 'utf-8');
-        return `✅ 已编辑 ${p}${note}`;
+        if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
+        return `✅ 已编辑 ${p}${how}${note}`;
       }
       case 'batch_edit': {
         const edits = Array.isArray(args.edits) ? args.edits : [];
@@ -545,11 +674,30 @@ async function executeTool(name, args, ctx = {}) {
           }
           const content = mem.get(p);
           const oldStr = String(e.old_string == null ? '' : e.old_string);
-          if (!oldStr) return `❌ edits[${i}] old_string 为空，全部未改动。`;
-          const count = content.split(oldStr).length - 1;
-          if (count === 0) return `❌ edits[${i}] 在 ${p} 未找到要替换的原文，全部未改动。请先 read_file 确认精确内容。`;
+          if (!oldStr) {
+            if (e.start_line) {
+              const n2 = replaceLines(content, e.start_line, e.end_line || e.start_line, String(e.new_string));
+              if (n2 == null) return `❌ edits[${i}] 行号 ${e.start_line} 超出范围，全部未改动。`;
+              mem.set(p, n2);
+              continue;
+            }
+            return `❌ edits[${i}] old_string 为空，全部未改动。`;
+          }
+          const counts = countMatches(content, oldStr);
+          const count = counts.exact || counts.fuzzy;
+          if (count === 0) {
+            if (e.start_line) {
+              const n2 = replaceLines(content, e.start_line, e.end_line || e.start_line, String(e.new_string));
+              if (n2 == null) return `❌ edits[${i}] 在 ${p} 未找到原文，行号 ${e.start_line} 也超出范围，全部未改动。`;
+              mem.set(p, n2);
+              continue;
+            }
+            return `❌ edits[${i}] 在 ${p} 未找到要替换的原文，全部未改动。请先 read_file 确认精确内容。`;
+          }
           if (!e.replace_all && count > 1) return `❌ edits[${i}] 在 ${p} 匹配到 ${count} 处（不唯一），全部未改动。请提供更长的唯一片段，或设 replace_all=true。`;
-          const next = e.replace_all ? content.split(oldStr).join(String(e.new_string)) : content.replace(oldStr, () => String(e.new_string));
+          const next = counts.exact > 0
+            ? (e.replace_all ? content.split(oldStr).join(String(e.new_string)) : content.replace(oldStr, () => String(e.new_string)))
+            : content.replace(new RegExp(fuzzyRegExp(oldStr).source, 'g'), () => String(e.new_string));
           mem.set(p, next);
         }
         // 2) 全部校验通过：备份原文件后统一写盘
@@ -557,6 +705,7 @@ async function executeTool(name, args, ctx = {}) {
           backup(p);
           fs.mkdirSync(path.dirname(p), { recursive: true });
           fs.writeFileSync(p, mem.get(p), 'utf-8');
+          if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
         }
         return `✅ 批量编辑完成：${edits.length} 处替换、${writes.length} 次写入，涉及 ${order.length} 个文件（原文件已自动备份，/rollback 可回滚）：\n` +
           order.map(p => '  - ' + p).join('\n');
@@ -603,30 +752,15 @@ async function executeTool(name, args, ctx = {}) {
       }
       case 'read_image': {
         const p = resolve(args.path);
-        const stat = fs.statSync(p);
-        if (stat.size > 20 * 1024 * 1024) return `图像文件过大(${stat.size} 字节)，仅支持 20MB 以内的图像。`;
-
-        // 读取图像并转为 base64
-        const buffer = fs.readFileSync(p);
-        const base64 = buffer.toString('base64');
-
-        // 检测图像类型
-        const ext = path.extname(p).toLowerCase();
-        let mediaType = 'image/jpeg';
-        if (ext === '.png') mediaType = 'image/png';
-        else if (ext === '.gif') mediaType = 'image/gif';
-        else if (ext === '.webp') mediaType = 'image/webp';
-
-        // 返回一个特殊标记，让 agent 知道这是图像数据
-        return JSON.stringify({
-          type: 'image',
-          source: {
-            type: 'base64',
-            media_type: mediaType,
-            data: base64
-          },
-          path: p
-        });
+        const m = media.readMediaFile(p);
+        if (!m.ok) return `❌ ${m.error}`;
+        if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
+        if (m.kind === 'video') return media.unsupportedText(m, '当前对话');
+        if (m.kind === 'image') {
+          // 保持旧格式（type: 'image'），兼容既有 agent 处理分支
+          return JSON.stringify({ type: 'image', source: { type: 'base64', media_type: m.mime, data: m.data }, path: p });
+        }
+        return JSON.stringify({ type: 'media', kind: m.kind, name: m.name, source: { type: 'base64', media_type: m.mime, data: m.data }, path: p });
       }
       case 'load_skill': {
         const skill = findSkill(ctx.skills, args.name);
@@ -644,12 +778,23 @@ async function executeTool(name, args, ctx = {}) {
           `\n（该目录内的脚本/资源：用 run_shell 并把 cwd 设为上述目录执行，或按相对路径 read_file 读取）\n\n`;
         return truncate(head + body);
       }
-      default:
-        return `未知工具: ${name}`;
+      default: {
+        const extra = await runExtraTool(name, args, ctx);
+        return extra != null ? extra : `未知工具: ${name}`;
+      }
     }
+    })();
   } catch (err) {
-    return `❌ 执行 ${name} 出错: ${err.message}`;
+    resultText = `❌ 执行 ${name} 出错: ${err && err.message ? err.message : err}`;
   }
+  // ── Hooks：PostToolUse（可附带 additionalContext） ──
+  if (ctx.hooks && typeof ctx.hooks === 'object') {
+    try {
+      const post = await runHooks(ctx.hooks, 'PostToolUse', { event: 'PostToolUse', tool_name: name, tool_input: args, tool_response: String(resultText).slice(0, 4000), cwd: rootDir });
+      if (post.contexts && post.contexts.length) resultText += '\n' + post.contexts.join('\n');
+    } catch (e) { /* ignore */ }
+  }
+  return resultText;
 }
 
 /** 统一格式化构建 / 测试命令的结果（给模型看：明确通过与否 + 命令 + 输出） */

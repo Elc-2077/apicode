@@ -71,4 +71,61 @@ function readClipboard(opts = {}) {
   return parseClipboardOutput(r.stdout);
 }
 
-module.exports = { readClipboard, parseClipboardOutput };
+const IMAGE_PS_SCRIPT = [
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  'Add-Type -AssemblyName System.Windows.Forms',
+  'Add-Type -AssemblyName System.Drawing',
+  'try {',
+  '  $img = [System.Windows.Forms.Clipboard]::GetImage()',
+  '  if ($img -ne $null) {',
+  "    $p = Join-Path $env:TEMP ('apicode-clip-' + [guid]::NewGuid().ToString('N') + '.png')",
+  '    $img.Save($p, [System.Drawing.Imaging.ImageFormat]::Png)',
+  "    Write-Output 'IMAGE'; Write-Output $p",
+  "  } else { Write-Output 'EMPTY' }",
+  "} catch { Write-Output 'ERROR'; Write-Output $_.Exception.Message }"
+].join('; ');
+
+/**
+ * 解析剪贴板图片脚本输出（纯函数，便于单测）。
+ * @returns {{type:'image', file:string}|{type:'empty'}|{type:'error', message:string}}
+ */
+function parseClipboardImageOutput(stdout) {
+  const raw = String(stdout == null ? '' : stdout).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const nl = raw.indexOf('\n');
+  const head = (nl >= 0 ? raw.slice(0, nl) : raw).trim();
+  const rest = nl >= 0 ? raw.slice(nl + 1).trim() : '';
+  if (head === 'IMAGE' && rest) return { type: 'image', file: rest.split('\n')[0].trim() };
+  if (head === 'ERROR') return { type: 'error', message: rest || '读取剪贴板图片失败' };
+  return { type: 'empty' };
+}
+
+/**
+ * 读取剪贴板中的图片（截图粘贴）：保存为临时 PNG，返回路径与 base64。
+ * 仅 Windows 支持；非 Windows 返回 unsupported。
+ */
+function readClipboardImage(opts = {}) {
+  if (process.platform !== 'win32') return { type: 'unsupported' };
+  const timeout = opts.timeout > 0 ? opts.timeout : 6000;
+  let r;
+  try {
+    r = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-Command', IMAGE_PS_SCRIPT], { encoding: 'utf8', timeout, windowsHide: true });
+  } catch (e) {
+    return { type: 'error', message: e && e.message ? e.message : String(e) };
+  }
+  if (r.error) return { type: 'error', message: r.error.message || String(r.error) };
+  if (r.status !== 0 && !r.stdout) {
+    const err = String(r.stderr || '').trim().split('\n')[0];
+    return { type: 'error', message: err || ('powershell 退出码 ' + r.status) };
+  }
+  const parsed = parseClipboardImageOutput(r.stdout);
+  if (parsed.type !== 'image') return parsed;
+  try {
+    const fs = require('fs');
+    const data = fs.readFileSync(parsed.file);
+    return { type: 'image', file: parsed.file, mime: 'image/png', bytes: data.length, data: data.toString('base64') };
+  } catch (e) {
+    return { type: 'error', message: '读取剪贴板图片文件失败: ' + e.message };
+  }
+}
+
+module.exports = { readClipboard, parseClipboardOutput, readClipboardImage, parseClipboardImageOutput };
