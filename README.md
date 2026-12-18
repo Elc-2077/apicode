@@ -315,6 +315,25 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 执行吗？(y=同意 / n=拒绝 / a=本次全部同意): 
 ```
 
+## Contributors / 共创者
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/Elc-2077">
+        <img src="https://github.com/Elc-2077.png" width="80" alt="Elc-2077" /><br />
+        <sub><b>Elc-2077</b></sub>
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://github.com/aoye666">
+        <img src="https://github.com/aoye666.png" width="80" alt="aoye666" /><br />
+        <sub><b>aoye666</b></sub>
+      </a>
+    </td>
+  </tr>
+</table>
+
 ##  贡献
 
 欢迎提交 Issue 和 Pull Request！
@@ -334,4 +353,4 @@ MIT License - 详见 [LICENSE](LICENSE)
 ---
 
 
-Made with ❤️ by [Elc-2077](https://github.com/Elc-2077)
+Made with ❤️ by [Elc-2077](https://github.com/Elc-2077) and [aoye666](https://github.com/aoye666)

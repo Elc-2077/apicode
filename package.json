@@ -27,6 +27,13 @@
     "automation"
   ],
   "author": "Elc-2077",
+  "contributors": [
+    "Elc-2077",
+    {
+      "name": "aoye666",
+      "url": "https://github.com/aoye666"
+    }
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
