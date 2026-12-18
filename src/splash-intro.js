@@ -75,7 +75,7 @@ function paintRow(segs, W, bg) {
     if (remain <= 0) break;
     const t = ansi.visWidth(x.t) > remain ? ansi.clipAnsi(x.t, remain) : x.t;
     if (x.fg) {
-      out += ansi.RESET + ansi.bgSeq(bg) + ansi.fgSeq(x.fg) + (x.bold ? '\x1b[1m' : '') + t;
+      out += ansi.RESET + ansi.bgSeq(x.bg || bg) + ansi.fgSeq(x.fg) + (x.bold ? '\x1b[1m' : '') + t;
     } else {
       out += t;
     }
@@ -115,27 +115,34 @@ function renderSplash(t, W, H, o = {}) {
   const alpha = fadeIn * fadeOut;
   if (alpha <= 0.01) return rows;
 
-  const big = W >= 44 && H >= 12;
+  const big = wordmark.bigFits(W, 'APICODE') && H >= 12;
   const version = o.version ? String(o.version) : '';
 
-  // 字标：从下方缓动升起（easeOutExpo），流水灯色带随时间流动
-  const rise = Math.round((1 - easeOutExpo(clamp01(time / 0.6))) * 4);
-  let markRows;
-  let markH;
-  if (big) {
-    markRows = wordmark.bigSegRows('APICODE', { t: time, animate: true, fade: alpha, bg });
-    markH = markRows.length;
-  } else {
-    markRows = [wordmark.flowSegs('APICODE', { t: time, animate: true, fade: alpha, bg, bold: true, span: 9, speed: 0.8 })];
-    markH = 1;
-  }
+  // 字标：从下方缓动升起（easeOutExpo），流水灯色带随时间流动。
+  // 大字用半行分辨率升起（▀/▄ 双色半块），比整行跳动顺滑一倍。
+  const riseF = (1 - easeOutExpo(clamp01(time / 0.6))) * 4;
+  const markH = big ? wordmark.BIG_H : 1;
   const blockH = markH + 4; // 字标 + 细线 + 标语
-  const top = Math.max(0, Math.floor((H - blockH) / 2)) + rise;
-
-  for (let r = 0; r < markH; r++) {
-    const y = top + r;
-    if (y < 0 || y >= H) continue;
-    rows[y] = paintRow(padSegs(markRows[r], W), W, bg);
+  const centerTop = Math.max(0, Math.floor((H - blockH) / 2));
+  let top;
+  if (big) {
+    const half = wordmark.bigHalfSegRows('APICODE', {
+      top: Math.round((centerTop + riseF) * 2) / 2, t: time, animate: true, fade: alpha, bg, accent: ACCENT
+    });
+    for (let r = 0; r < half.rows.length; r++) {
+      const y = half.start + r;
+      if (y < 0 || y >= H) continue;
+      rows[y] = paintRow(padSegs(half.rows[r], W), W, bg);
+    }
+    top = centerTop + Math.round(riseF);
+  } else {
+    const markRows = [wordmark.flowSegs('APICODE', { t: time, animate: true, fade: alpha, bg, bold: true, span: 9, speed: 0.8 })];
+    top = centerTop + Math.round(riseF);
+    for (let r = 0; r < 1; r++) {
+      const y = top + r;
+      if (y < 0 || y >= H) continue;
+      rows[y] = paintRow(padSegs(markRows[r], W), W, bg);
+    }
   }
 
   // 强调色细线：从中心向两侧展开

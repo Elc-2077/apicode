@@ -680,12 +680,24 @@ function drawEffort(W, st, hits, t) {
 
 // ─────────────────────────── 对话衔接动画（开屏 → 对话） ───────────────────────────
 
+/** 把一行 ANSI 文本里的真彩前景色按 alpha 混向背景色（衔接动画开头淡入用） */
+function fadeAnsiRow(line, alpha, bg) {
+  const a = clamp01(Number(alpha) || 0);
+  if (a >= 0.999) return line;
+  return String(line == null ? '' : line).replace(/\x1b\[38;2;(\d+);(\d+);(\d+)m/g, (m, r, g, b) => {
+    const hex = '#' + [r, g, b].map((v) => Number(v).toString(16).padStart(2, '0')).join('');
+    const c = mixHex(bg, hex, a).replace('#', '');
+    return `\x1b[38;2;${parseInt(c.slice(0, 2), 16)};${parseInt(c.slice(2, 4), 16)};${parseInt(c.slice(4, 6), 16)}m`;
+  });
+}
+
 /**
- * 进入对话时的衔接动画（lusion 风格：缓入缓出，不生硬）：
- *   - 大字流水灯字标从屏幕中央出现（与开屏动画的落点连续）
- *   - 字标连同页头信息一起向上滑到页头位置（第 0 行），横向从居中收到左侧
+ * 进入对话时的衔接动画（lusion 风格：缓入缓出、连续无停顿）：
+ *   - 开头字标从背景里淡入（接住开屏的淡出，不是硬切）
+ *   - 大字字标以「半行」为步长（▀/▄ 双色半块）从屏幕中央滑到页头第 0 行，
+ *     页头信息行随字标一起上移；横向从居中收到左侧
  *   - 底部输入区从屏幕下方滑入
- * p ∈ [0,1)，p=1 时由调用方撤掉 intro，画面与正常帧完全一致。
+ * p ∈ [0,1)，p=1 时由调用方撤掉 intro，画面与正常帧完全一致（颜色相位也一致）。
  * @returns {boolean} 是否接管了这一帧
  */
 function applyIntro(W, H, st, rows, hits, t) {
@@ -698,11 +710,18 @@ function applyIntro(W, H, st, rows, hits, t) {
   const base = rows.slice();
   for (let r = 0; r < H; r++) rows[r] = blankRow(W, bg);
 
-  // 页头块：字标（大字或单行）+ 页头信息行，一直移动到第 0 行
-  const markRows = wordmark.headerSegRows('APICODE', {
+  // 亮度：开头 16% 从背景淡入
+  const alpha = easeOutCubic(clamp01(p / 0.16));
+  // 位移：10% 起步、90% 落定，缓入缓出（起步与落位速度都为 0，没有顿挫）
+  const pMove = easeInOutCubic(clamp01((p - 0.10) / 0.80));
+
+  const label = 'APICODE';
+  const big = wordmark.bigFits(W, label);
+  const headerO = {
     W, t, animate: st.animate, bg, accent: PAL.accent, dim: PAL.faint,
-    version: it.version || ''
-  });
+    version: it.version || '', fade: alpha
+  };
+  const markRows = wordmark.headerSegRows(label, headerO);
   const mh = markRows.length;
   const mw = markRows.reduce((m, r) => Math.max(m, wordmark.segsTextWidth(r)), 0);
   let blockLines = 0;
@@ -710,25 +729,45 @@ function applyIntro(W, H, st, rows, hits, t) {
   while (blockLines < tl.length && blockLines < dockTop && stripAnsi(String(tl[blockLines] == null ? '' : tl[blockLines])) !== '') blockLines++;
   blockLines = Math.max(mh, blockLines);
 
-  const pMove = easeInOutCubic(clamp01((p - 0.30) / 0.70));
   const centerTop = Math.max(0, Math.floor((dockTop - blockLines) / 2));
-  const top = Math.round(centerTop * (1 - pMove));
-  const left = Math.round(Math.max(0, Math.floor((W - mw) / 2)) * (1 - pMove));
+  const centerLeft = Math.max(0, Math.floor((W - mw) / 2));
+  const left = Math.round(centerLeft * (1 - pMove));
+  const topFloat = centerTop * (1 - pMove);
+  let infoTop;
 
-  for (let r = 0; r < mh; r++) {
-    const dst = top + r;
-    if (dst < 0 || dst >= dockTop) continue;
-    const segs = left > 0 ? [{ t: ' '.repeat(left) }].concat(markRows[r]) : markRows[r];
-    rows[dst] = paint(segs, W, bg);
+  if (alpha <= 0.02) {
+    // 还在淡入起点：字标与页头信息都不画（画面保持纯背景）
+  } else if (big) {
+    // 半行分辨率：顶边按 0.5 行取整，竖向滑动细一倍
+    const top2 = Math.round(topFloat * 2) / 2;
+    const half = wordmark.bigHalfSegRows(label, Object.assign({}, headerO, { top: top2 }));
+    for (let r = 0; r < half.rows.length; r++) {
+      const dst = half.start + r;
+      if (dst < 0 || dst >= dockTop) continue;
+      const segs = left > 0 ? [{ t: ' '.repeat(left) }].concat(half.rows[r]) : half.rows[r];
+      rows[dst] = paint(segs, W, bg);
+    }
+    infoTop = half.start + Math.ceil(mh + half.frac);
+  } else {
+    const top = Math.round(topFloat);
+    for (let r = 0; r < mh; r++) {
+      const dst = top + r;
+      if (dst < 0 || dst >= dockTop) continue;
+      const segs = left > 0 ? [{ t: ' '.repeat(left) }].concat(markRows[r]) : markRows[r];
+      rows[dst] = paint(segs, W, bg);
+    }
+    infoTop = top + mh;
   }
-  for (let r = mh; r < blockLines; r++) {
-    const dst = top + r;
-    if (dst < 0 || dst >= dockTop) continue;
-    if (base[r] != null) rows[dst] = base[r];
+  if (alpha > 0.02) {
+    for (let r = mh; r < blockLines; r++) {
+      const dst = infoTop + (r - mh);
+      if (dst < 0 || dst >= dockTop) continue;
+      if (base[r] != null) rows[dst] = fadeAnsiRow(base[r], alpha, bg);
+    }
   }
 
   // 底部输入区从屏幕下方滑入（easeOutCubic）
-  const dockP = easeOutCubic(clamp01((p - 0.18) / 0.52));
+  const dockP = easeOutCubic(clamp01((p - 0.04) / 0.62));
   if (dockP > 0) {
     const off = Math.round((1 - dockP) * DOCK_H);
     for (let r = 0; r < DOCK_H; r++) {

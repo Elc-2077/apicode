@@ -40,8 +40,9 @@ const {
 } = require('./tui/dock-renderer');
 
 const FRAME_MS = 33;          // 动画帧间隔（约 30fps）
-const WORDMARK_MS = 80;       // 页头流水灯字标的刷新间隔（约 12fps，避免整块高频重绘）
-const INTRO_MS = 1150;        // 进入对话的衔接动画时长
+const INTRO_FRAME_MS = 16;    // 对话衔接动画期间提高帧率（约 60fps），滑动更跟手
+const WORDMARK_MS = 60;       // 页头流水灯字标的刷新间隔（约 16fps）
+const INTRO_MS = 1400;        // 进入对话的衔接动画时长
 const WHEEL_LINES = 3;
 const HOVER_CHIPS = ['model', 'style', 'think', 'mode', 'help', 'clear'];
 const CONFIRM_IDS = ['y', 'n', 'a'];
@@ -138,6 +139,8 @@ class REPLDockUI {
     this._t0 = this.now();
     this._hasWordmark = false;
     this._wordmarkBucket = -1;
+    this._wordmarkForce = false;
+    this._timerMs = 0;
     this.intro = null;
 
     // 绑定监听器（removeListener 需要同一引用）
@@ -195,8 +198,26 @@ class REPLDockUI {
       this.intro = { startedAt: this.now(), dur: INTRO_MS, p: 0, version };
     }
     this._renderNow();
-    this._timer = setInterval(() => this._tick(), FRAME_MS);
+    this._setFrameRate(this.intro ? INTRO_FRAME_MS : FRAME_MS);
+  }
+
+  /** 设置渲染定时器间隔（衔接动画期间用高帧率，结束后回到 30fps） */
+  _setFrameRate(ms) {
+    if (this._timer && this._timerMs === ms) return;
+    if (this._timer) clearInterval(this._timer);
+    this._timerMs = ms;
+    this._timer = setInterval(() => this._tick(), ms);
     if (this._timer && this._timer.unref) this._timer.unref();
+  }
+
+  /** 结束衔接动画：画面交还给正常帧，帧率降回常态，并强制重算页头字标（颜色相位无缝接上） */
+  _endIntro() {
+    if (!this.intro) return;
+    this.intro = null;
+    this._wordmarkForce = true;
+    this._touchText();
+    this._dirty = true;
+    this._setFrameRate(FRAME_MS);
   }
 
   cleanup() {
@@ -217,6 +238,7 @@ class REPLDockUI {
     } catch (e) { /* ignore */ }
     this._origOnStdin = null;
     this.intro = null;
+    this._timerMs = 0;
     try { this.term.grabInput(false); } catch (e) { /* ignore */ }
     try {
       this.out.write('\x1b[?2004l' + RESET + '\x1b[?25h\x1b[?1049l');
@@ -920,7 +942,7 @@ class REPLDockUI {
       if (src && typeof src === 'object' && src.__wordmark) {
         const t = this.animate ? (this.now() - (this._t0 || this.now())) / 1000 : 0;
         const bucket = this.animate ? Math.floor(this.now() / WORDMARK_MS) : 0;
-        const key = bucket + '|' + W + '|' + (src.version || '');
+        const key = bucket + '|' + W + '|' + (src.version || '') + (this._wordmarkForce ? '|f' : '');
         if (!ent || ent.src !== src || ent.key !== key) {
           ent = { src, key, lines: this._wordmarkLines(src, W, t) };
           this._wrapCache[i] = ent;
@@ -1016,7 +1038,7 @@ class REPLDockUI {
     // 对话衔接动画：p 从 0 走到 1 后撤掉 intro，画面交还给正常帧
     if (this.intro) {
       const ip = (now - this.intro.startedAt) / this.intro.dur;
-      if (ip >= 1) { this.intro = null; this._dirty = true; }
+      if (ip >= 1) this._endIntro();
       else this.intro.p = Math.max(0, ip);
     }
     // 页头流水灯：按分桶节流地触发一次重排（_syncWrapped 只重算字标那几行）
@@ -1026,6 +1048,7 @@ class REPLDockUI {
     }
 
     if (this.animate || this._dirty) this._renderNow();
+    this._wordmarkForce = false;
   }
 
   _renderNow() {
@@ -1106,7 +1129,7 @@ class REPLDockUI {
 
     const s = this.sessionStats;
     const st = {
-      W, H, now, t0: 0, animate: this.animate,
+      W, H, now, t0: this._t0, animate: this.animate,
       tlines: this._wrapped,
       scroll: this.scroll,
       input: { text: this.input.text, caret: this.input.caret, scrollCol: this.inputScroll },
@@ -1202,7 +1225,7 @@ class REPLDockUI {
     const isChar = !!(data && data.isCharacter && !data.isControl);
 
     // 0) 对话衔接动画进行中：任意按键立即结束衔接（不吞按键，照常处理）
-    if (this.intro) { this.intro = null; this._dirty = true; }
+    if (this.intro) this._endIntro();
 
     // 1) 确认卡片优先
     if (this.confirmState) {

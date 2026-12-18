@@ -24,16 +24,17 @@ const BG_DEFAULT = '#0b0c10';
 const ACCENT_DEFAULT = '#ff6a2b';
 const DIM_DEFAULT = '#4a5263';
 
-// 5 行大字字形（每个字母 5 列，I 为 3 列）；只覆盖 APICODE 需要的字母与空格
+// 5 行大字字形：横向加宽到 9 列（I 为 7 列、2 列粗笔画），避免在终端 1:2 字符格
+// 里显得又高又窄；只覆盖 APICODE 需要的字母与空格
 const FONT = {
-  A: [' ███ ', '█   █', '█████', '█   █', '█   █'],
-  P: ['████ ', '█   █', '████ ', '█    ', '█    '],
-  I: ['███', ' █ ', ' █ ', ' █ ', '███'],
-  C: [' ████', '█    ', '█    ', '█    ', ' ████'],
-  O: [' ███ ', '█   █', '█   █', '█   █', ' ███ '],
-  D: ['████ ', '█   █', '█   █', '█   █', '████ '],
-  E: ['█████', '█    ', '████ ', '█    ', '█████'],
-  ' ': ['  ', '  ', '  ', '  ', '  ']
+  A: [' ███████ ', '██     ██', '██     ██', '█████████', '██     ██'],
+  P: ['████████ ', '██     ██', '██     ██', '████████ ', '██       '],
+  I: ['███████', '  ███  ', '  ███  ', '  ███  ', '███████'],
+  C: [' ███████ ', '██     ██', '██       ', '██     ██', ' ███████ '],
+  O: [' ███████ ', '██     ██', '██     ██', '██     ██', ' ███████ '],
+  D: ['████████ ', '██     ██', '██     ██', '██     ██', '████████ '],
+  E: ['█████████', '██       ', '███████  ', '██       ', '█████████'],
+  ' ': ['   ', '   ', '   ', '   ', '   ']
 };
 const BIG_H = 5;
 
@@ -149,6 +150,62 @@ function bigAnsi(text, o = {}) {
   return bigSegRows(text, o).map((r) => segsToAnsi(r));
 }
 
+/**
+ * 半行分辨率的大字字标：把 5 行字形按「半行」细分（每行字形 = 上下两个半行），
+ * 顶边 top 可以是 0.5 的整数倍，用 ▀ / ▄ / █ 组合上下半行各自的颜色，让竖向滑动
+ * 以半行为步长（比整行跳动细一倍，配合缓动明显更顺滑）。
+ * o: { top, t, animate, fade, bg, accent, bold, span, speed, stops, prefix }
+ * 返回 { start, rows, frac }：start 为顶边所在终端行（0-based），rows 为从 start 起
+ * 的分段行数组（每行已带左侧 ▌ 前缀，可直接交给 paint(segs, W, bg)）。
+ */
+function bigHalfSegRows(text, o = {}) {
+  const plain = plainBigRows(text);
+  const width = plain[0].length;
+  const top = Math.max(0, Number(o.top) || 0);
+  const start = Math.floor(top + 1e-9);
+  const frac = Math.round((top - start) * 2) / 2; // 0 或 0.5
+  const off = frac ? 1 : 0;                        // 顶边在半行单位里的偏移
+  const fade = o.fade == null ? 1 : Math.max(0, Math.min(1, Number(o.fade) || 0));
+  const bg = o.bg || BG_DEFAULT;
+  const accent = o.accent || ACCENT_DEFAULT;
+  const bold = o.bold !== false;
+  const totalHalf = plain.length * 2;
+  const rowCount = Math.ceil(plain.length + frac);
+  const prefix = o.prefix === false ? null
+    : [{ t: '▌ ', fg: fade < 1 ? mixHex(bg, accent, fade) : accent, bold: true }];
+  const out = [];
+  for (let r = 0; r < rowCount; r++) {
+    const gTop = 2 * r - off;
+    const gBot = gTop + 1;
+    const segs = prefix ? prefix.slice() : [];
+    let run = null;
+    const push = (ch, fg, cbg) => {
+      if (run && run.t[0] === ch && run.fg === fg && run.bg === cbg) { run.t += ch; return; }
+      if (run) segs.push(run);
+      run = { t: ch, fg, bg: cbg };
+      if (fg && bold) run.bold = true;
+    };
+    for (let c = 0; c < width; c++) {
+      const topOn = gTop >= 0 && gTop < totalHalf && plain[gTop >> 1][c] === '█';
+      const botOn = gBot >= 0 && gBot < totalHalf && plain[gBot >> 1][c] === '█';
+      if ((!topOn && !botOn) || fade <= 0.02) { push(' ', undefined, undefined); continue; }
+      const topRow = gTop >> 1;
+      const botRow = gBot >> 1;
+      const fo = Object.assign({}, o, { fade, bg });
+      const tc = topOn ? flowColor(c + topRow * 1.6, o.t, fo) : null;
+      const bc = botOn ? flowColor(c + botRow * 1.6, o.t, fo) : null;
+      if (topOn && botOn) {
+        if (topRow === botRow) push('█', tc, undefined);
+        else push('▀', tc, bc);       // 上半行 fg + 下半行 bg：一个字符里两种颜色
+      } else if (topOn) push('▀', tc, undefined);
+      else push('▄', bc, undefined);
+    }
+    if (run) segs.push(run);
+    out.push(segs);
+  }
+  return { start, rows: out, frac };
+}
+
 /** 单行流水灯分段 */
 function flowSegs(text, o = {}) {
   const chars = Array.from(String(text == null ? '' : text));
@@ -217,6 +274,7 @@ module.exports = {
   segsTextWidth,
   bigSegRows,
   bigAnsi,
+  bigHalfSegRows,
   flowSegs,
   flowAnsi,
   bigFits,
