@@ -149,6 +149,7 @@ class REPLDockUI {
     // 进备用屏、隐藏硬件光标（光标由我们自己画成色块）；鼠标开启「按键 + 移动」上报
     // 开启 bracketed paste（\x1b[?2004h）：拖拽文件 / 粘贴时终端会用 200~ … 201~ 包裹，由 _handleRawStdin 解析
     this.out.write('\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[H\x1b[?25l');
+    this._setTerminalTitle('idle');
     try {
       this.term.grabInput({ mouse: 'motion' });
     } catch (e) {
@@ -197,6 +198,10 @@ class REPLDockUI {
     try { this.term.grabInput(false); } catch (e) { /* ignore */ }
     try {
       this.out.write('\x1b[?2004l' + RESET + '\x1b[?25h\x1b[?1049l');
+    } catch (e) { /* ignore */ }
+    // 退出后保留标签页标题里的 apicode 标识
+    try {
+      if (this.out && typeof this.out.write === 'function') this.out.write('\x1b]0;✳ apicode\x07');
     } catch (e) { /* ignore */ }
     this._lastRows = null;
     const pendingConfirm = this.confirmState;
@@ -612,10 +617,48 @@ class REPLDockUI {
     if (on) {
       this.busy = { label: label || this._busyLabelDefault, startedAt: this.now(), elapsed: '0.0' };
       this._hidePanel();
+      this._setTerminalTitle('busy', this.busy.label);
     } else {
       this.busy = null;
+      this._setTerminalTitle('idle');
     }
     this._dirty = true;
+  }
+
+  // ─────────────────────────── 终端标题 / 完成通知 ───────────────────────────
+
+  /** 写 OSC 0 设置终端标签页标题（Windows Terminal / iTerm2 / xterm 等均支持） */
+  _setTerminalTitle(mode, label) {
+    if (!this.out || typeof this.out.write !== 'function') return;
+    const model = String(this.config.model || '').trim();
+    let text;
+    if (mode === 'busy') text = `✳ apicode · ${label || '处理中'}…`;
+    else if (mode === 'done') text = '✓ apicode · 任务完成';
+    else if (mode === 'error') text = '⚠ apicode · 已中断';
+    else text = model ? `✳ apicode · ${model}` : '✳ apicode';
+    this._titleText = text;
+    try { this.out.write(`\x1b]0;${text.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 120)}\x07`); } catch (e) { /* 输出流已关闭 */ }
+  }
+
+  /** 任务完成提示：终端响铃 + OSC 9 / OSC 777 系统通知 + 标题切换为「任务完成」 */
+  notifyDone(opts = {}) {
+    const ok = opts.ok !== false;
+    const aborted = !!opts.aborted;
+    if (aborted) { this._setTerminalTitle('error'); return; }
+    if (this.config.notifyOnComplete === false || process.env.APICODE_NO_NOTIFY === '1') {
+      this._setTerminalTitle(ok ? 'idle' : 'error');
+      return;
+    }
+    const secs = Number(opts.elapsedMs) > 0 ? (Number(opts.elapsedMs) / 1000).toFixed(1) : '';
+    const msg = ok ? `apicode 任务已完成${secs ? ` · 用时 ${secs}s` : ''}` : 'apicode 任务出错，请查看终端';
+    this._setTerminalTitle(ok ? 'done' : 'error');
+    const safe = msg.replace(/[\x00-\x1f\x7f;]/g, ' ').slice(0, 160);
+    try {
+      this.out.write(`\x07\x1b]9;${safe}\x07\x1b]777;notify;apicode;${safe}\x07`);
+    } catch (e) { /* ignore */ }
+    if (typeof this.opts.onNotify === 'function') {
+      try { this.opts.onNotify({ ok, elapsedMs: Number(opts.elapsedMs) || 0, message: msg }); } catch (e) { /* ignore */ }
+    }
   }
 
   setBusyLabel(label) {

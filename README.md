@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.8.9**。
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.9.0**。
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -18,6 +18,7 @@
 -  **剪贴板挂文件**: 资源管理器复制文件后在输入框 `Ctrl+V` 或 `/attach` 挂入（管理员终端无法拖拽时的替代方案）
 -  **拖拽文件**: 把文件拖进聊天框即可让 AI 读取代码
 -  **工具调用折叠**: 工具调用默认折叠为一行摘要，和思考链一样点击展开查看参数/结果
+-  **终端标题与完成提醒**: 标签页标题显示 `✳ apicode · 模型名`，忙碌时显示当前阶段；任务完成时终端响铃 + 系统通知（OSC 9 / OSC 777），并输出 `✻ 已完成 · 用时 Xs`
 -  **并行工具调用**: 同一轮返回多个工具调用时并行执行，确认框自动排队
 -  **长任务不中断**: 工具循环和并行工具数量默认不设上限，空响应/只返回思考内容会自动继续，直到模型给出最终回答或按 Esc 中断
 -  **自动更新**: 启动时异步检查更新，发现新版本后台自动下载安装

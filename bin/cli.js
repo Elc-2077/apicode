@@ -1931,6 +1931,8 @@ async function startDockREPL(config, engine) {
     }
 
     ui.setBusy(true, '思考中');
+    const taskStartedAt = Date.now();
+    let taskFailed = false;
     abortController = new AbortController();
     const myAbort = abortController;
     const sess = ensureSession();
@@ -1965,6 +1967,7 @@ async function startDockREPL(config, engine) {
       }
     } catch (error) {
       if (error.name !== 'AbortError' && error.code !== 'ABORT_ERR') {
+        taskFailed = true;
         ui.endStream();
         ui.showError(error.message);
       }
@@ -1974,6 +1977,18 @@ async function startDockREPL(config, engine) {
       if (abortController === myAbort) abortController = null;
       confirmState.allowAll = false;
       ui.setBusy(false);
+      const elapsedMs = Date.now() - taskStartedAt;
+      if (myAbort.signal.aborted) {
+        if (typeof ui.notifyDone === 'function') ui.notifyDone({ aborted: true });
+      } else if (taskFailed) {
+        if (typeof ui.notifyDone === 'function') ui.notifyDone({ ok: false, elapsedMs });
+      } else {
+        // 类似 Claude Code 的完成行：✻ 完成 · 用时 Xs
+        const secs = elapsedMs / 1000;
+        const dur = secs >= 60 ? `${Math.floor(secs / 60)}m ${(secs % 60).toFixed(0)}s` : `${secs.toFixed(1)}s`;
+        ui.print(chalk.gray(`✻ 已完成 · 用时 ${dur}`));
+        if (typeof ui.notifyDone === 'function') ui.notifyDone({ ok: true, elapsedMs });
+      }
       ui.drawInputLine();
     }
   }
