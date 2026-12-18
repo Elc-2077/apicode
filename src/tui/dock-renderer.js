@@ -1,0 +1,564 @@
+/**
+ * 固定底部输入框 REPL 的纯渲染层（不碰终端、不读写 stdio）
+ *
+ * renderFrame(st) 接收一份完整的状态快照，返回：
+ *   { rows: string[], hits: Hit[] }
+ *   - rows：长度为 H 的终端行文本（每行都带背景色并补齐到 W 列，可直接整行覆盖）
+ *   - hits：可点击区域的 1-based 矩形 { x1, y1, x2, y2, kind, payload }，
+ *           控制器拿它做鼠标命中测试（输入框定位光标 / 面板条目 / 状态栏按钮 / 确认按钮）
+ *
+ * 画面分区（从上到下）：
+ *   0 .. dockTop-1     对话正文视口（可滚动；面板/确认卡片浮在它底部）
+ *   dockTop            输入框上边框（apicode 字标 + 缓慢扫光）
+ *   dockTop+1          输入行（> 提示符 + 文本 + 光标块）
+ *   dockTop+2          输入框下边框
+ *   dockTop+3 (=H-1)   状态栏（可点击：model / style / help / clear，右侧是忙碌动画或滚动提示）
+ *
+ * 动效全部是「时间 → 画面」的纯函数，st.animate=false 时输出静态终态
+ * （APICODE_NO_ANIM / --no-anim / 非 TTY 走降级路径，不空转定时器）。
+ */
+
+const {
+  RESET, stripAnsi, visWidth, clipPlain, clipAnsi, bgSeq, fgSeq, mixHex, styleText, colorLevel
+} = require('./ansi');
+const { inputView } = require('./input-model');
+
+// ─────────────────────────── 调色板（lusion 风格：深黑底 + 橙 / 青高对比） ───────────────────────────
+
+const PAL = {
+  bg: '#0b0c10',
+  panel: '#11131a',
+  panelAlt: '#0e1016',
+  inputBg: '#0f1118',
+  bar: '#0a0b0f',
+  chip: '#161923',
+  border: '#2a3040',
+  borderDim: '#1c212c',
+  text: '#e9e7e2',
+  dim: '#7a8394',
+  faint: '#4a5263',
+  accent: '#ff6a2b',
+  accent2: '#ffb347',
+  cyan: '#5ce1e6',
+  magenta: '#c05cff',
+  green: '#3ddc97',
+  red: '#ff4d5e',
+  yellow: '#ffd166',
+  dark: '#0b0c10'
+};
+
+const DOCK_H = 4;           // 上边框 / 输入行 / 下边框 / 状态栏
+const FIELD_LEFT = 5;       // 输入框文本区起始列（1-based）：│ 空格 > 空格 ……
+const FIELD_RIGHT_PAD = 2;  // 文本区右侧固定占位：空格 + │
+const MAX_PANEL_BODY = 8;
+const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+// ─────────────────────────── 缓动 ───────────────────────────
+
+const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp01(x), 3);
+const easeInOutCubic = (x) => {
+  x = clamp01(x);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
+const easeOutExpo = (x) => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp01(x)));
+
+/** 面板最多可见的正文行数（不含提示行），随终端高度收敛 */
+function panelBodyRows(termHeight) {
+  const h = termHeight || 24;
+  return Math.max(2, Math.min(MAX_PANEL_BODY, h - DOCK_H - 4));
+}
+
+// ─────────────────────────── 行绘制基础 ───────────────────────────
+
+/**
+ * 把一组带样式的片段拼成恰好 cols 列宽的一行（多余补背景色空格，超出按列裁剪）。
+ * seg: { t, fg?, bg?, bold?, dim? }
+ */
+function plainFill(text, cols, bg) {
+  void bg;
+  let s = stripAnsi(String(text || ''));
+  if (visWidth(s) > cols) s = clipPlain(s, cols);
+  return s + ' '.repeat(Math.max(0, cols - visWidth(s)));
+}
+
+function paint(segs, cols, baseBg) {
+  cols = Math.max(0, cols | 0);
+  if (colorLevel() <= 0) {
+    let all = '';
+    for (const seg of segs) if (seg && seg.t) all += String(seg.t);
+    return plainFill(all, cols, baseBg);
+  }
+  let out = bgSeq(baseBg);
+  let used = 0;
+  for (const seg of segs) {
+    if (!seg || !seg.t) continue;
+    const remain = cols - used;
+    if (remain <= 0) break;
+    // 片段里可能已经嵌了 ANSI（如边框扫光的逐字着色），必须按可见列裁剪
+    const raw = String(seg.t);
+    const clipped = visWidth(raw) > remain ? clipAnsi(raw, remain) : raw;
+    const cw = visWidth(clipped);
+    if (!cw) continue;
+    let pre = RESET + bgSeq(seg.bg || baseBg);
+    if (seg.fg) pre += fgSeq(seg.fg);
+    if (seg.bold) pre += '\x1b[1m';
+    if (seg.dim) pre += '\x1b[2m';
+    out += pre + clipped;
+    used += cw;
+  }
+  if (used < cols) out += RESET + bgSeq(baseBg) + ' '.repeat(cols - used);
+  out += RESET;
+  return out;
+}
+
+function blankRow(cols, bg) {
+  if (colorLevel() <= 0) return ' '.repeat(Math.max(0, cols));
+  return bgSeq(bg) + ' '.repeat(Math.max(0, cols)) + RESET;
+}
+
+/** 正文行：保留它自己的 chalk 颜色，补上全局深色背景和右侧填充 */
+function paintTranscript(line, cols, bg) {
+  if (colorLevel() <= 0) return plainFill(line, cols, bg);
+  const clipped = clipAnsi(line, cols);
+  const w = visWidth(clipped);
+  let out = bgSeq(bg) + clipped;
+  if (w < cols) out += RESET + bgSeq(bg) + ' '.repeat(cols - w);
+  return out + RESET;
+}
+
+/** 从片段列表里求总显示宽 */
+function segsWidth(segs) {
+  let w = 0;
+  for (const s of segs) if (s && s.t) w += visWidth(s.t);
+  return w;
+}
+
+// ─────────────────────────── 输入框 ───────────────────────────
+
+function drawTopBorder(W, st, t) {
+  const busy = !!st.busy;
+  const act = clamp01(st.activity || 0);
+  const edge = mixHex(PAL.border, PAL.accent, act * 0.55);
+  const title = 'apicode';
+  const segs = [{ t: '╭─ ', fg: edge }];
+  const sweepColor = busy ? PAL.cyan : PAL.accent2;
+
+  // 字标：逐字符做相位流动的渐变（lusion 式的缓慢色彩流动）
+  for (let i = 0; i < title.length; i++) {
+    let c;
+    if (st.animate) {
+      const ph = 0.5 + 0.5 * Math.sin(t * 1.9 - i * 0.55);
+      c = mixHex(PAL.accent, sweepColor, ph * 0.85 + 0.1 * act);
+    } else {
+      c = mixHex(PAL.accent, sweepColor, i / Math.max(1, title.length - 1));
+    }
+    segs.push({ t: title[i], fg: c, bold: true });
+  }
+  segs.push({ t: ' ', fg: edge });
+
+  // 边框填充线：一道柔光沿上边框来回扫（三角波折返，端点是缓入缓出而非瞬移）
+  const fillW = Math.max(0, W - 3 - title.length - 1 - 1);
+  let fill = '';
+  if (fillW > 0) {
+    let p = -999;
+    if (st.animate) {
+      const speed = busy ? 30 : 11;
+      const span = W + 30;
+      const raw = ((t * speed) % (2 * span));
+      p = raw <= span ? raw - 15 : (2 * span - raw) - 15;
+    }
+    for (let c = 0; c < fillW; c++) {
+      const col = 4 + title.length + 1 + c;
+      let colHex = PAL.borderDim;
+      if (p > -900) {
+        const d = Math.abs(col - p);
+        const k = Math.max(0, 1 - d / 10);
+        if (k > 0.01) colHex = mixHex(PAL.borderDim, sweepColor, k * k * 0.9);
+      }
+      fill += fgSeq(colHex) + '─';
+    }
+    fill += RESET;
+  }
+  segs.push({ t: fill });
+  segs.push({ t: '╮', fg: edge });
+  return paint(segs, W, PAL.bg);
+}
+
+function drawBottomBorder(W, st) {
+  const act = clamp01(st.activity || 0);
+  const edge = mixHex(PAL.border, PAL.accent, act * 0.55);
+  const mid = mixHex(PAL.borderDim, PAL.accent, act * 0.28);
+  const fillW = Math.max(0, W - 2);
+  if (colorLevel() <= 0) return '╰' + '─'.repeat(fillW) + '╯';
+  return bgSeq(PAL.bg) + fgSeq(edge) + '╰' + fgSeq(mid) + '─'.repeat(fillW) + fgSeq(edge) + '╯' + RESET;
+}
+
+function drawInputRow(W, st, t) {
+  const fieldW = Math.max(4, W - FIELD_LEFT - FIELD_RIGHT_PAD);
+  const act = clamp01(st.activity || 0);
+  const edge = mixHex(PAL.border, PAL.accent, act * 0.55);
+  const segs = [
+    { t: '│', fg: edge, bg: PAL.inputBg },
+    { t: ' ', bg: PAL.inputBg }
+  ];
+
+  if (st.busy) {
+    const fi = Math.floor(t * 14) % SPINNER.length;
+    const sp = st.animate ? SPINNER[fi] : SPINNER[0];
+    segs.push({ t: sp, fg: PAL.cyan, bg: PAL.inputBg, bold: true });
+    const label = (st.busy.label || '处理中') + ' ' + (st.busy.elapsed || '0.0') + 's  ·  Esc 中断';
+    segs.push({ t: ' ', bg: PAL.inputBg });
+    segs.push({ t: label, fg: PAL.dim, bg: PAL.inputBg, dim: true });
+    segs.push({ t: ' '.repeat(fieldW), bg: PAL.inputBg });
+  } else {
+    segs.push({ t: '>', fg: act > 0.25 ? PAL.accent : PAL.accent2, bg: PAL.inputBg, bold: true });
+    segs.push({ t: ' ', bg: PAL.inputBg });
+
+    const inp = st.input || { text: '', caret: 0, scrollCol: 0 };
+    const text = inp.text || '';
+    const view = inputView(text, inp.caret || 0, fieldW, inp.scrollCol || 0);
+    const showCaret = st.caretVisible !== false;
+
+    if (text === '' && st.placeholder) {
+      if (showCaret) segs.push({ t: ' ', bg: PAL.accent, fg: PAL.dark });
+      segs.push({ t: ' ', bg: PAL.inputBg });
+      segs.push({ t: st.placeholder, fg: PAL.faint, bg: PAL.inputBg });
+    } else {
+      if (view.before) segs.push({ t: view.before, fg: PAL.text, bg: PAL.inputBg });
+      if (view.at) {
+        if (showCaret) segs.push({ t: view.at, fg: PAL.dark, bg: PAL.accent, bold: true });
+        else segs.push({ t: view.at, fg: PAL.text, bg: PAL.inputBg });
+      } else if (showCaret) {
+        segs.push({ t: ' ', bg: PAL.accent });
+      }
+      if (view.after) segs.push({ t: view.after, fg: PAL.text, bg: PAL.inputBg });
+    }
+  }
+  segs.push({ t: ' ', bg: PAL.inputBg });
+  segs.push({ t: '│', fg: edge, bg: PAL.inputBg });
+  return paint(segs, W, PAL.bg);
+}
+
+// ─────────────────────────── 状态栏（可点击 chips） ───────────────────────────
+
+function statusChips(st) {
+  const s = st.status || {};
+  const model = String(s.model || '').length > 26 ? String(s.model).slice(0, 25) + '…' : String(s.model || '');
+  return [
+    { id: 'model', action: '/model', label: ` model: ${model} ` },
+    { id: 'style', action: '/style', label: ` style: ${s.styleName || 'Code'} ` },
+    { id: 'help', action: '/help', label: ' help ' },
+    { id: 'clear', action: '/clear', label: ' clear ' }
+  ];
+}
+
+function drawStatusRow(W, st, hits, t) {
+  const y = st.H; // 1-based 最后一行
+  const s = st.status || {};
+  const hov = st.chipsHover || {};
+  const segs = [];
+  let col = 1; // 1-based
+  for (const chip of statusChips(st)) {
+    const cw = visWidth(chip.label);
+    if (col + cw - 1 > W) break;   // 窄终端：放不下的 chip 不画，也不记命中区
+    const h = clamp01(hov[chip.id] || 0);
+    const bg = mixHex(PAL.chip, PAL.accent, h * 0.85);
+    const fg = h > 0.45 ? PAL.dark : mixHex('#9aa3b2', PAL.dark, h);
+    segs.push({ t: chip.label, fg, bg, bold: h > 0.45 });
+    hits.push({ x1: col, y1: y, x2: col + cw - 1, y2: y, kind: 'chip', payload: chip.id });
+    col += cw;
+    segs.push({ t: ' ', fg: PAL.dim, bg: PAL.bar });
+    col += 1;
+  }
+  const statsText = ` tok ${s.sessionTokens || '0'} ($${s.sessionCost || '0.0000'})`;
+
+  // 右侧信息：忙碌动画 / 滚动提示 / 默认按键提示。宽度不够逐级降级（先丢修饰，再丢文案）
+  const sp = st.animate ? SPINNER[Math.floor(t * 14) % SPINNER.length] : SPINNER[0];
+  let candidates;
+  let rightFg = PAL.faint;
+  if (st.busy) {
+    const label = st.busy.label || '处理中';
+    const el = st.busy.elapsed || '0.0';
+    candidates = [
+      `${sp} ${label} ${el}s · Esc 中断`,
+      `${sp} ${label} ${el}s`,
+      `${sp} Esc 中断`,
+      sp
+    ];
+    rightFg = PAL.cyan;
+  } else if ((st.scroll || 0) > 0) {
+    candidates = [`↑ ${st.scroll} 行 · PgDn 回到底部`, `↑ ${st.scroll} 行`, `↑${st.scroll}`];
+    rightFg = PAL.accent2;
+  } else {
+    candidates = ['Enter 发送 · 输入 / 命令 · PgUp 滚动 · 鼠标可点', 'Enter 发送 · / 命令'];
+  }
+  // col 是下一个可用列（1-based），可用宽度 = W - col + 1
+  const avail = W - col + 1;
+  const statsW = visWidth(statsText);
+  // 文案优先于统计：先找放得下的最高优先候选，再看能不能把 token 统计也带上
+  let rightTxt = candidates.find((c) => visWidth(c) <= avail) || null;
+  const useStats = !!rightTxt && visWidth(rightTxt) + statsW <= avail;
+  if (useStats) {
+    segs.push({ t: statsText, fg: PAL.faint, bg: PAL.bar });
+    col += statsW;
+  }
+  if (rightTxt) {
+    const rw = visWidth(rightTxt);
+    const gap = W - col + 1 - rw;
+    if (gap >= 0) {
+      if (gap > 0) segs.push({ t: ' '.repeat(gap), bg: PAL.bar });
+      segs.push({ t: rightTxt, fg: rightFg, bg: PAL.bar });
+    }
+  }
+  return paint(segs, W, PAL.bar);
+}
+
+// ─────────────────────────── 候选面板（浮在输入框上方） ───────────────────────────
+
+function panelHintText(p, drawnBody) {
+  const items = p.items || [];
+  const n = items.length;
+  const sel = Math.max(0, p.sel || 0);
+  const win = p.win || 0;
+  const stop = Math.min(n, win + drawnBody);
+  const q = p.query || '';
+  const pos = n ? `第 ${Math.min(sel + 1, n)}/${n} 项` : '无匹配';
+  const winPos = n > drawnBody ? ` · 窗口 ${win + 1}-${stop}` : '';
+  const isPick = typeof p.hint === 'string' && p.hint !== '';
+  const counts = isPick ? '' : ` · 匹配技能 ${p.total || 0} 个`;
+  const legend = isPick ? p.hint
+    : `↑↓ 选择 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter ${q ? '加载技能' : '接受'} · Esc 关闭 · 可点击`;
+  return ` ${pos}${winPos}${counts} · ${legend}`;
+}
+
+function panelRowSegs(item, isSel, i, p) {
+  const segs = [{ t: ' ', bg: null }, { t: isSel ? '▶ ' : '  ' }];
+  if (!item) return segs;
+  if (item.type === 'cmd') {
+    segs.push({ t: item.cmd, bold: true, tag: 'cmd' });
+    if (item.desc) segs.push({ t: '  ' + item.desc, tag: 'desc' });
+    return segs;
+  }
+  if (item.type === 'choice') {
+    segs.push({ t: item.label, bold: isSel, tag: 'label' });
+    if (item.desc) segs.push({ t: '  ' + item.desc, tag: 'desc' });
+    return segs;
+  }
+  const s = item.skill || {};
+  segs.push({ t: s.name || '', tag: 'label' });
+  const pending = (p.pendingNames || []).includes(s.name);
+  const loaded = (p.loadedNames || []).includes(s.name);
+  if (pending) segs.push({ t: ' ✓待发送', tag: 'pending' });
+  else if (loaded) segs.push({ t: ' ●已在上下文', tag: 'loaded' });
+  if (s.description) segs.push({ t: ' — ' + s.description, tag: 'desc' });
+  return segs;
+}
+
+function drawPanel(W, st, hits, t) {
+  const p = st.panel;
+  const dockTop = st.H - DOCK_H;             // 0-based 输入框上边框所在行
+  const bodyBudget = Math.max(1, p.bodyRows | 0);
+  const totalRows = bodyBudget + 1;          // 正文行 + 提示行
+  const reveal = clamp01(p.reveal == null ? 1 : p.reveal);
+  const drawnRows = st.animate
+    ? Math.max(1, Math.min(totalRows, Math.ceil(totalRows * easeOutCubic(reveal))))
+    : totalRows;
+  const stackStart = totalRows - drawnRows;  // 从底部往上长出来
+  const topRow = dockTop - totalRows;        // 0-based
+  if (topRow < 0) return;
+
+  const items = p.items || [];
+  const win = p.win || 0;
+  const hover = p.hoverIndex == null ? -1 : p.hoverIndex;
+  const selPosAbs = p.selPosAbs == null ? (p.sel || 0) : p.selPosAbs;
+
+  for (let r = stackStart; r < totalRows; r++) {
+    const row = topRow + r;
+    if (row < 0 || row >= dockTop) continue;
+    const y = row + 1; // 1-based
+    if (r === totalRows - 1) {
+      const hint = panelHintText(p, bodyBudget);
+      st.rows[row] = paint([{ t: hint, fg: PAL.dim, bg: PAL.panel, dim: true }], W, PAL.panel);
+      continue;
+    }
+    const idx = win + r;
+    const item = items[idx];
+    if (!item) { st.rows[row] = blankRow(W, PAL.panel); continue; }
+
+    // 选中高亮：selPosAbs 是缓动中的浮点下标，临近行吃到渐弱的光晕（像一条滑过去的色带）
+    const rel = idx - selPosAbs;
+    const dist = Math.abs(rel);
+    const glow = Math.max(0, 1 - dist / 1.25);
+    const k = st.animate ? easeOutCubic(glow) : (dist < 0.5 && idx === (p.sel || 0) ? 1 : 0);
+    const isHover = idx === hover && idx !== (p.sel || 0);
+    let bg = PAL.panel;
+    if (k > 0.02) bg = mixHex(PAL.panel, PAL.accent, Math.min(1, k));
+    else if (isHover) bg = mixHex(PAL.panel, PAL.cyan, 0.16);
+    const hot = k > 0.5;
+    const isSel = idx === (p.sel || 0);
+
+    const raw = panelRowSegs(item, isSel, idx, p);
+    const segs = raw.map(sg => {
+      if (sg.t === '▶ ' || sg.t === '  ' || sg.t === ' ') {
+        return { t: sg.t, fg: hot ? PAL.dark : PAL.accent, bg, bold: true };
+      }
+      let fg;
+      if (sg.tag === 'cmd') fg = hot ? PAL.dark : PAL.accent2;
+      else if (sg.tag === 'label') fg = hot ? PAL.dark : PAL.text;
+      else if (sg.tag === 'pending') fg = hot ? PAL.dark : PAL.yellow;
+      else if (sg.tag === 'loaded') fg = hot ? PAL.dark : PAL.cyan;
+      else fg = hot ? mixHex(PAL.dark, PAL.accent, 0.25) : PAL.dim;
+      return { t: sg.t, fg, bg, bold: sg.bold || hot };
+    });
+    st.rows[row] = paint(segs, W, PAL.panel);
+    hits.push({ x1: 1, y1: y, x2: W, y2: y, kind: 'panel-item', payload: idx });
+  }
+}
+
+// ─────────────────────────── 确认卡片（工具调用 y/n/a 按钮） ───────────────────────────
+
+function confirmLayout(st) {
+  const c = st.confirm;
+  const dockTop = st.H - DOCK_H;
+  // 正文区放不下 3 行预览时逐行压缩（边框+标题+按钮+下边框固定 4 行）
+  const maxPreview = Math.max(0, Math.min(3, dockTop - 4));
+  const preview = (c.previewLines || []).slice(0, maxPreview);
+  const height = 4 + preview.length; // top border + title + preview + buttons + bottom border
+  return { preview, height, topRow: dockTop - height };
+}
+
+function drawConfirm(W, st, hits, t) {
+  const c = st.confirm;
+  const { preview, height, topRow } = confirmLayout(st);
+  if (topRow < 0) return;
+  const base = PAL.panelAlt;
+  const y0 = topRow + 1;
+  // 上边框
+  st.rows[topRow] = paint([{ t: '╭─ 需要确认 ', fg: PAL.yellow, bg: base, bold: true },
+    { t: '─'.repeat(Math.max(0, W - 14)), fg: PAL.borderDim, bg: base },
+    { t: '╮', fg: PAL.yellow, bg: base }], W, base);
+  // 标题
+  st.rows[topRow + 1] = paint([
+    { t: '│ ', fg: PAL.border, bg: base },
+    { t: '🔧 工具调用: ', fg: PAL.yellow, bg: base },
+    { t: c.name || '', fg: PAL.text, bg: base, bold: true }
+  ], W, base);
+  preview.forEach((line, i) => {
+    st.rows[topRow + 2 + i] = paint([
+      { t: '│ ', fg: PAL.border, bg: base },
+      { t: '  ' + String(line), fg: PAL.dim, bg: base, dim: true }
+    ], W, base);
+  });
+  const btnRow = topRow + 2 + preview.length;
+  const full = [
+    { id: 'y', label: '[ 允许 y ]' },
+    { id: 'n', label: '[ 拒绝 n ]' },
+    { id: 'a', label: '[ 本次全部同意 a ]', short: '[ 全部 a ]', mini: '[ a ]' }
+  ].map((b) => {
+    b.short = b.short || b.label;
+    b.mini = b.mini || b.label;
+    return b;
+  });
+  const fit = (key) => 4 + full.reduce((n, b) => n + visWidth(b[key]) + 2, 0) - 2 <= W;
+  const key = fit('label') ? 'label' : fit('short') ? 'short' : 'mini';
+  const buttons = full.map((b, i) => ({ id: b.id, label: b[key], idx: i }));
+  const segs = [{ t: '│ ', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
+  let col = 4; // 1-based：'│'(1) ' '(2) ' '(3) → 按钮从第 4 列开始
+  for (const b of buttons) {
+    const focused = c.focus === b.idx;
+    const hovered = c.hover === b.idx;
+    let bg = PAL.chip;
+    let fg = PAL.text;
+    if (focused) { bg = PAL.accent; fg = PAL.dark; }
+    else if (hovered) { bg = mixHex(PAL.chip, PAL.accent, 0.4); fg = PAL.text; }
+    segs.push({ t: b.label, fg, bg, bold: focused });
+    const bw = visWidth(b.label);
+    if (col + bw - 1 <= W) {
+      hits.push({ x1: col, y1: btnRow + 1, x2: col + bw - 1, y2: btnRow + 1, kind: 'confirm-btn', payload: b.id });
+    }
+    col += bw + 2;
+    segs.push({ t: '  ', bg: base });
+  }
+  segs.push({ t: '←/→ 切换 · Enter 确认 · Esc 拒绝', fg: PAL.faint, bg: base });
+  st.rows[btnRow] = paint(segs, W, base);
+  // 下边框
+  st.rows[btnRow + 1] = paint([
+    { t: '╰', fg: PAL.yellow, bg: base },
+    { t: '─'.repeat(Math.max(0, W - 2)), fg: PAL.borderDim, bg: base },
+    { t: '╯', fg: PAL.yellow, bg: base }
+  ], W, base);
+}
+
+// ─────────────────────────── 主入口 ───────────────────────────
+
+/**
+ * @param {object} st 状态快照（见文件头注释；字段缺失时有安全默认值）
+ * @returns {{rows:string[], hits:Array}}
+ */
+function renderFrame(st) {
+  const W = Math.max(24, st.W | 0 || 80);
+  const H = Math.max(DOCK_H + 2, st.H | 0 || 24);
+  const anim = !!st.animate;
+  const t = anim ? ((st.now - (st.t0 || 0)) / 1000) : 0;
+  const rows = new Array(H).fill('');
+  const hits = [];
+  st.rows = rows;   // 浮层（面板 / 确认卡片）与底部区共用同一块行缓冲
+  const dockTop = H - DOCK_H; // 0-based
+  const wrapHits = { H };
+
+  // 1) 正文视口
+  const tlines = st.tlines || [];
+  const viewH = dockTop;
+  const total = tlines.length;
+  const maxScroll = Math.max(0, total - viewH);
+  const scroll = Math.max(0, Math.min(maxScroll, st.scroll | 0));
+  const end = total - scroll;
+  const start = Math.max(0, end - viewH);
+  for (let r = 0; r < viewH; r++) {
+    const li = start + r;
+    if (li >= 0 && li < total && li < end) rows[r] = paintTranscript(tlines[li], W, PAL.bg);
+    else rows[r] = blankRow(W, PAL.bg);
+  }
+
+  // 2) 浮层：确认卡片 / 候选面板（都画在正文区底部、紧贴输入框上方）
+  if (st.confirm) drawConfirm(W, st, hits, t);
+  else if (st.panel && st.panel.items && st.panel.items.length && st.panel.bodyRows > 0) {
+    drawPanel(W, st, hits, t);
+  }
+
+  // 3) 底部输入区（4 行）
+  rows[dockTop] = drawTopBorder(W, st, t);
+  rows[dockTop + 1] = drawInputRow(W, st, t);
+  rows[dockTop + 2] = drawBottomBorder(W, st);
+  rows[dockTop + 3] = drawStatusRow(W, st, hits, t);
+
+  // 4) 输入区命中区域
+  if (!st.busy && !st.confirm) {
+    const y = dockTop + 1 + 1; // 1-based 输入行
+    hits.push({ x1: FIELD_LEFT, y1: y, x2: W - FIELD_RIGHT_PAD, y2: y, kind: 'input', payload: null });
+    hits.push({ x1: 1, y1: y - 1, x2: W, y2: y - 1, kind: 'dock-focus', payload: null });
+    hits.push({ x1: 1, y1: y + 1, x2: W, y2: y + 1, kind: 'dock-focus', payload: null });
+  }
+
+  void wrapHits;
+  return { rows, hits };
+}
+
+module.exports = {
+  PAL,
+  DOCK_H,
+  FIELD_LEFT,
+  FIELD_RIGHT_PAD,
+  MAX_PANEL_BODY,
+  SPINNER,
+  clamp01,
+  easeOutCubic,
+  easeInOutCubic,
+  easeOutExpo,
+  panelBodyRows,
+  paint,
+  blankRow,
+  renderFrame,
+  confirmLayout
+};

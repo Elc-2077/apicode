@@ -1,0 +1,1131 @@
+/**
+ * REPL 底部固定输入框界面（全屏备用屏 TUI） —— 控制器
+ *
+ * 职责：接管终端输入（键盘 + 鼠标），维护对话正文 / 输入行 / 候选面板 / 确认卡片状态，
+ * 按帧调用 src/tui/dock-renderer.js 的 renderFrame()，只重写发生变化的行（差分刷新）。
+ * 业务逻辑（发消息、工具调用、命令处理）全部留在 bin/cli.js，通过 opts 回调注入：
+ *
+ *   opts.commands       斜杠命令列表 [{cmd, desc}]（与旧界面一致，用于 / 面板）
+ *   opts.skills()       返回当前技能列表（config.skills）
+ *   opts.pendingNames() / opts.loadedNames()   面板状态标记
+ *   opts.onSubmit(text) 用户回车提交（普通消息或 / 命令）；返回 Promise 时界面不阻塞输入处理
+ *   opts.onAbort()      处理中按 Esc（cli 负责 abortController.abort()）
+ *   opts.onAcceptItem(item)  斜杠面板选中了某条（cli 负责填命令或 queueSkill）
+ *
+ * 与旧 REPLFixedUI 的兼容面：config / styleId / uiPrefix / sessionStats / inputBuffer 属性，
+ * setUiStyle / init / printHeader / printStats / drawInputLine / print / updateStats /
+ * showError / showInfo / cleanup 方法；另外新增 stream/endStream/setBusy/setBusyLabel/
+ * confirm/pick 供新链路使用。非 TTY 时 bin/cli.js 仍走旧的 REPLFixedUI。
+ *
+ * 备用屏退出与光标恢复只在 cleanup() 里做一次（幂等）；Ctrl+C / /quit / 异常路径都要调它。
+ */
+
+const chalk = require('chalk');
+const { getStats } = require('./tracker');
+const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
+const skillPanel = require('./skill-panel');
+const { shouldAnimate } = require('./boot-anim');
+const {
+  RESET, wrapAnsi, clipPlain, styleText, gradientText, mixHex
+} = require('./tui/ansi');
+const { InputModel, caretFromVisual, inputView } = require('./tui/input-model');
+const {
+  PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, renderFrame, confirmLayout
+} = require('./tui/dock-renderer');
+
+const FRAME_MS = 33;          // 动画帧间隔（约 30fps）
+const WHEEL_LINES = 3;
+const HOVER_CHIPS = ['model', 'style', 'help', 'clear'];
+const CONFIRM_IDS = ['y', 'n', 'a'];
+
+// 输入框占位提示（纯 ASCII / 中文，宽度由 visWidth 统一计算）
+const PLACEHOLDER = '输入消息，Enter 发送 · 以 / 开头唤起命令面板';
+
+class REPLDockUI {
+  constructor(config, opts = {}) {
+    this.config = config || {};
+    this.opts = Object.assign({
+      commands: [],
+      skills: () => [],
+      pendingNames: () => [],
+      loadedNames: () => [],
+      onSubmit: async () => {},
+      onAbort: () => {},
+      onAcceptItem: () => {}
+    }, opts);
+
+    this.styleId = (config && config.style) || DEFAULT_STYLE;
+    this.uiPrefix = uiPrefixFor(this.styleId);
+    this.sessionStats = {
+      inputTokens: 0, outputTokens: 0, totalTokens: 0,
+      cacheCreationTokens: 0, cacheReadTokens: 0, cost: 0, messageCount: 0
+    };
+
+    // 终端依赖（测试可注入假的 term / out / now / exit）
+    this.term = opts.term || require('terminal-kit').terminal;
+    this.out = opts.out || process.stdout;
+    this.now = opts.now || Date.now;
+    this.exit = opts.exit || ((code) => process.exit(code));
+    this.animate = opts.animate !== undefined ? !!opts.animate : shouldAnimate();
+
+    // ── 状态 ──
+    this.input = new InputModel();
+    this.transcript = [];     // 逻辑行（可能含 ANSI；不含换行）
+    this._wrapCache = [];     // 每条逻辑行对应的折行结果 { src, lines }
+    this._wrapped = [];       // 折行后的所有可见行
+    this._wrapDirty = true;
+    this._textVersion = 0;
+    this._builtVersion = -1;
+    this._lastWrapCount = 0;
+    this._streamOpen = false;
+    // 思考链折叠块：transcript 里放 { __reasoning: id } 占位，展开时才把内容折成可见行
+    this._blocks = new Map();
+    this._wrappedMeta = [];
+    this._reasoning = null;
+    this._reasoningSeq = 0;
+
+    this.scroll = 0;          // 距底部滚动的行数（0 = 跟随最新）
+    this.busy = null;         // { label, startedAt, elapsed }
+    this.activity = 0;        // 刚敲过键的余温（0..1，用于输入框描边高亮）
+    this.lastKeyAt = 0;
+    this.inputScroll = 0;     // 输入框水平滚动起点（显示列）
+    this.chipsHover = { model: 0, style: 0, help: 0, clear: 0 };
+    this.chipTarget = { model: 0, style: 0, help: 0, clear: 0 };
+
+    this.panel = {
+      items: [], sel: -1, win: 0, dismissed: false, total: 0, query: '',
+      mode: 'slash', hint: '', reveal: 0, selPosAbs: 0, hoverIndex: -1
+    };
+    this._pickResolve = null;
+
+    this.confirmState = null; // { name, previewLines, focus, hover, resolve }
+
+    this._lastRows = null;
+    this._lastHits = [];
+    this._lastW = 0;
+    this._lastH = 0;
+    this._lastNow = 0;
+    this._timer = null;
+    this._inited = false;
+    this._cleaned = false;
+    this._dirty = true;
+    this._busyLabelDefault = '处理中';
+
+    // 绑定监听器（removeListener 需要同一引用）
+    this._onKey = (name, matches, data) => this._handleKey(name, matches, data);
+    this._onMouse = (name, data) => this._handleMouse(name, data);
+    this._onResizeEv = () => this._handleResize();
+  }
+
+  // ─────────────────────────── 兼容属性 ───────────────────────────
+
+  get inputBuffer() { return this.input.text; }
+  set inputBuffer(v) {
+    this.input.setText(String(v == null ? '' : v));
+    this.inputScroll = 0;
+    this._dirty = true;
+  }
+
+  // ─────────────────────────── 生命周期 ───────────────────────────
+
+  init() {
+    if (this._inited) return;
+    this._inited = true;
+    this._cleaned = false;
+    // 进备用屏、隐藏硬件光标（光标由我们自己画成色块）；鼠标开启「按键 + 移动」上报
+    this.out.write('\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l');
+    try {
+      this.term.grabInput({ mouse: 'motion' });
+    } catch (e) {
+      try { this.term.grabInput(true); } catch (e2) { /* 忽略：非交互终端 */ }
+    }
+    this.term.on('key', this._onKey);
+    this.term.on('mouse', this._onMouse);
+    this.term.on('resize', this._onResizeEv);
+    this.lastKeyAt = this.now();
+    this.printHeader();
+    this._renderNow();
+    this._timer = setInterval(() => this._tick(), FRAME_MS);
+    if (this._timer && this._timer.unref) this._timer.unref();
+  }
+
+  cleanup() {
+    if (this._cleaned) return;
+    this._cleaned = true;
+    if (this._timer) { clearInterval(this._timer); this._timer = null; }
+    try { this.term.removeListener('key', this._onKey); } catch (e) { /* ignore */ }
+    try { this.term.removeListener('mouse', this._onMouse); } catch (e) { /* ignore */ }
+    try { this.term.removeListener('resize', this._onResizeEv); } catch (e) { /* ignore */ }
+    try { this.term.grabInput(false); } catch (e) { /* ignore */ }
+    try {
+      this.out.write(RESET + '\x1b[?25h\x1b[?1049l');
+    } catch (e) { /* ignore */ }
+    this._lastRows = null;
+    this.confirmState = null;
+    this._pickResolve = null;
+  }
+
+  // ─────────────────────────── 正文输出（供 cli 调用） ───────────────────────────
+
+  printHeader() {
+    const logo = [
+      ' █████╗ ██████╗ ██╗ ██████╗ ██████╗ ██████╗ ███████╗',
+      '██╔══██╗██╔══██╗██║██╔════╝██╔═══██╗██╔══██╗██╔════╝',
+      '███████║██████╔╝██║██║     ██║   ██║██║  ██║█████╗  ',
+      '██╔══██║██╔═══╝ ██║██║     ██║   ██║██║  ██║██╔══╝  ',
+      '██║  ██║██║     ██║╚██████╗╚██████╔╝██████╔╝███████╗',
+      '╚═╝  ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝'
+    ];
+    const lines = [];
+    logo.forEach((line, i) => {
+      lines.push(gradientText(line, mixHex(PAL.accent, PAL.cyan, 0.15), mixHex(PAL.cyan, PAL.magenta, 0.25 + i * 0.03), { bold: true }));
+    });
+    lines.push('');
+    lines.push(styleText('模型: ', { fg: PAL.dim }) + styleText(String(this.config.model || ''), { fg: PAL.cyan, bold: true }) +
+      styleText(' | 输入 ', { fg: PAL.dim }) + styleText('/help', { fg: PAL.yellow }) + styleText(' 查看命令', { fg: PAL.dim }));
+    lines.push('');
+    this._splitPush(lines.join('\n'));
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  print(text) {
+    this.endReasoning();
+    this._closeStream();
+    this._splitPush(text);
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  /** 流式输出（AI 正文 / 推理 / 提示）：追加到当前未结束的行，遇 \n 换行 */
+  stream(text) {
+    this.endReasoning();
+    text = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    if (!text) return;
+    if (!this._streamOpen) {
+      this.transcript.push('');
+      this._streamOpen = true;
+    }
+    const parts = text.split('\n');
+    const last = this.transcript.length - 1;
+    this.transcript[last] += parts[0];
+    for (let i = 1; i < parts.length; i++) this.transcript.push(parts[i]);
+    this._wrapCache.length = Math.min(this._wrapCache.length, this.transcript.length);
+    for (let i = last; i < this.transcript.length; i++) this._wrapCache[i] = null;
+    this._touchText();
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  /** 结束流式输出：把未闭合的行收尾，保证后续 print 从新行开始 */
+  endStream() {
+    this.endReasoning();
+    this._closeStream();
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  /**
+   * 思考链（模型推理过程）：默认折叠成一行摘要，点击摘要行展开 / 收起。
+   * 连续的推理片段合并进同一个块；正文 / 工具调用 / 提示开始输出时自动收尾（endReasoning）。
+   */
+  streamReasoning(text) {
+    text = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    if (!text) return;
+    this._closeStream();
+    let blk = this._reasoning;
+    if (!blk || blk.done) {
+      const id = 'r' + (++this._reasoningSeq);
+      blk = { id, text: '', lines: [], expanded: false, done: false, idx: this.transcript.length };
+      this._blocks.set(id, blk);
+      this.transcript.push({ __reasoning: id });
+      this._wrapCache.push(null);
+      this._reasoning = blk;
+    }
+    blk.text += text;
+    const trimmed = blk.text.replace(/\n+$/, '');
+    blk.lines = trimmed ? trimmed.split('\n') : [];
+    this._invalidateBlock(blk);
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  endReasoning() {
+    const blk = this._reasoning;
+    if (!blk || blk.done) return;
+    blk.done = true;
+    if (!blk.text.trim()) {
+      // 空推理块：从 transcript 里摘掉占位，不留空摘要
+      const idx = blk.idx;
+      if (idx >= 0 && idx < this.transcript.length && this.transcript[idx] && this.transcript[idx].__reasoning === blk.id) {
+        this.transcript.splice(idx, 1);
+        this._wrapCache.splice(idx, 1);
+        for (const b of this._blocks.values()) if (b.idx > idx) b.idx--;
+      }
+      this._blocks.delete(blk.id);
+      this._reasoning = null;
+      this._touchText();
+      return;
+    }
+    this._invalidateBlock(blk);
+    this._afterAppend();
+    this._dirty = true;
+  }
+
+  _invalidateBlock(blk) {
+    if (blk && blk.idx >= 0) this._wrapCache[blk.idx] = null;
+    this._touchText();
+  }
+
+  _reasoningLines(blk, W) {
+    const arrow = blk.expanded ? '▾' : '▸';
+    const label = blk.done ? '思考过程' : '思考中';
+    const act = blk.expanded ? '点击收起' : '点击展开';
+    const sum = styleText(arrow + ' ', { fg: PAL.accent, bold: true }) +
+      styleText(`${label} · ${blk.lines.length} 行`, { fg: PAL.dim }) +
+      styleText(' · ' + act, { fg: PAL.faint });
+    const out = [sum];
+    if (blk.expanded) {
+      const bodyW = Math.max(4, W - 2);
+      const prefix = styleText('│ ', { fg: PAL.faint });
+      for (const raw of blk.lines) {
+        if (!raw) { out.push(prefix); continue; }
+        const wrapped = wrapAnsi(styleText(raw, { fg: PAL.dim }), bodyW);
+        for (const l of wrapped) out.push(prefix + l);
+      }
+    }
+    return out;
+  }
+
+  toggleReasoning(id) {
+    const blk = this._blocks.get(id);
+    if (!blk) return false;
+    const W = this._termWidth();
+    const H = this._termHeight();
+    const before = this._wrapped.length;
+    blk.expanded = !blk.expanded;
+    this._invalidateBlock(blk);
+    this._syncWrapped(W);
+    const delta = this._wrapped.length - before;
+    // 回看历史时展开/收起：保持视口顶部内容不动，滚动量随行数一起调
+    if (this.scroll > 0 && delta) {
+      this.scroll = Math.max(0, Math.min(this._maxScroll(W, H), this.scroll + delta));
+    }
+    this._dirty = true;
+    return true;
+  }
+
+  printStats() {
+    const totalStats = (() => { try { return getStats({ days: 365 }); } catch (e) { return {}; } })();
+    const s = this.sessionStats;
+    const t = totalStats || {};
+    const sessionTokens = (s.totalTokens || 0).toLocaleString();
+    const sessionCost = (s.cost || 0).toFixed(4);
+    const totalTokens = ((t.totalInputTokens || 0) + (t.totalOutputTokens || 0)).toLocaleString();
+    const totalCost = (t.totalCost || 0).toFixed(4);
+    const styleSuffix = this.styleId !== DEFAULT_STYLE ? ` │ ${styleTag(this.styleId)} ` : '';
+
+    const W = this._termWidth();
+    const sep = styleText('─'.repeat(Math.max(8, Math.min(60, W - 1))), { fg: PAL.faint });
+    const statsText = ` 会话: ${sessionTokens} tokens ($${sessionCost}) │ 总计: ${totalTokens} tokens ($${totalCost}) ${styleSuffix}`;
+    const statsLine = styleText(clipPlain(statsText, Math.max(8, W - 3)).text, { bg: '#9ca3af', fg: PAL.dark, bold: true });
+    this.print(sep);
+    this.print(statsLine);
+    this.print(sep);
+  }
+
+  updateStats(sessionStats) {
+    this.sessionStats = Object.assign({}, sessionStats);
+    this.printStats();
+  }
+
+  showError(message) {
+    this.print(styleText('错误: ', { fg: PAL.red, bold: true }) + styleText(String(message), { fg: PAL.red }));
+  }
+
+  showInfo(message) {
+    this.print(styleText(this.uiPrefix + '信息: ', { fg: PAL.cyan, bold: true }) + styleText(String(message), { fg: PAL.cyan }));
+  }
+
+  drawInputLine() {
+    // 输入行常驻底部，由帧循环重绘；这里只标脏
+    this._dirty = true;
+  }
+
+  updateInput(text) {
+    this.input.setText(text);
+    this._dirty = true;
+  }
+
+  setUiStyle(id) {
+    this.styleId = id || DEFAULT_STYLE;
+    this.config.style = this.styleId;
+    this.uiPrefix = uiPrefixFor(this.styleId);
+    this._dirty = true;
+  }
+
+  // ─────────────────────────── 忙碌 / 确认 / 二级选择 ───────────────────────────
+
+  setBusy(on, label) {
+    if (on) {
+      this.busy = { label: label || this._busyLabelDefault, startedAt: this.now(), elapsed: '0.0' };
+      this._hidePanel();
+    } else {
+      this.busy = null;
+    }
+    this._dirty = true;
+  }
+
+  setBusyLabel(label) {
+    if (this.busy) { this.busy.label = label || this._busyLabelDefault; this._dirty = true; }
+  }
+
+  /**
+   * 危险工具确认（Promise：'y' | 'n' | 'a'）。
+   * 画成浮在输入框上方的卡片，按钮可点击；键盘 y/n/a、←→ 切换 + Enter、Esc = 拒绝。
+   */
+  confirm(req) {
+    return new Promise((resolve) => {
+      const previewLines = String((req && req.preview) || '').split('\n').slice(0, 3);
+      this._hidePanel();
+      this.confirmState = {
+        name: (req && req.name) || '',
+        previewLines,
+        focus: 0,
+        hover: -1,
+        resolve
+      };
+      this._dirty = true;
+      this._renderNow();
+    });
+  }
+
+  /** 二级选择面板（/style、/model）：返回 Promise<item|null> */
+  pick(items, hint) {
+    this._hidePanel();
+    if (!items || !items.length) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this._pickResolve = resolve;
+      this.panel.mode = 'pick';
+      this.panel.items = items.slice();
+      this.panel.query = '';
+      this.panel.total = items.length;
+      this.panel.sel = 0;
+      this.panel.win = 0;
+      this.panel.hint = hint || '';
+      this.panel.dismissed = false;
+      this.panel.reveal = 0;
+      this.panel.selPosAbs = 0;
+      this.panel.hoverIndex = -1;
+      this._dirty = true;
+      this._renderNow();
+    });
+  }
+
+  // ─────────────────────────── 内部：文本与折行 ───────────────────────────
+
+  _termWidth() {
+    const w = this.term && this.term.width;
+    return Math.max(24, Number.isFinite(w) && w > 0 ? Math.floor(w) : 80);
+  }
+
+  _termHeight() {
+    const h = this.term && this.term.height;
+    return Math.max(DOCK_H + 2, Number.isFinite(h) && h > 0 ? Math.floor(h) : 24);
+  }
+
+  _splitPush(text) {
+    const src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const parts = src.split('\n');
+    for (const p of parts) this.transcript.push(p);
+    while (this._wrapCache.length < this.transcript.length) this._wrapCache.push(null);
+    this._touchText();
+  }
+
+  _closeStream() {
+    if (!this._streamOpen) return;
+    this._streamOpen = false;
+    if (this.transcript.length && this.transcript[this.transcript.length - 1] !== '') {
+      this.transcript.push('');
+      this._wrapCache.push(null);
+    }
+    if (this._wrapCache.length > this.transcript.length) this._wrapCache.length = this.transcript.length;
+    this._touchText();
+  }
+
+  _touchText() {
+    this._textVersion = (this._textVersion || 0) + 1;
+  }
+
+  /** 折行缓存同步（只对改过的逻辑行重新折行）+ 滚动锚定（往上翻着看时新内容不跳走） */
+  _afterAppend() {
+    const W = this._termWidth();
+    this._syncWrapped(W);
+    const count = this._wrapped.length;
+    const prev = this._lastWrapCount || 0;
+    if (this.scroll > 0 && count > prev) this.scroll += (count - prev);
+    this._lastWrapCount = count;
+    this._wrapDirty = false;
+  }
+
+  _syncWrapped(W) {
+    if (this._wrapWidth !== W) {
+      this._wrapWidth = W;
+      this._wrapCache = [];
+      this._wrapped = [];
+      this._builtVersion = -1;
+    }
+    if (this._builtVersion === this._textVersion && this._wrapped) return;
+    // 逻辑行变短（pop / 清空）时裁掉多余缓存
+    if (this._wrapCache.length > this.transcript.length) this._wrapCache.length = this.transcript.length;
+    const flat = [];
+    const meta = [];
+    for (let i = 0; i < this.transcript.length; i++) {
+      const src = this.transcript[i];
+      let ent = this._wrapCache[i];
+      if (src && typeof src === 'object' && src.__reasoning) {
+        const blk = this._blocks.get(src.__reasoning);
+        const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.text}` : '';
+        if (!ent || ent.src !== src || ent.key !== key) {
+          ent = { src, key, lines: blk ? this._reasoningLines(blk, W) : [] };
+          this._wrapCache[i] = ent;
+        }
+        for (let k = 0; k < ent.lines.length; k++) {
+          flat.push(ent.lines[k]);
+          meta.push(k === 0 && blk ? { kind: 'reasoning-toggle', id: blk.id } : null);
+        }
+        continue;
+      }
+      if (!ent || ent.src !== src) {
+        ent = { src, lines: wrapAnsi(src, W) };
+        this._wrapCache[i] = ent;
+      }
+      for (const l of ent.lines) { flat.push(l); meta.push(null); }
+    }
+    this._wrapped = flat;
+    this._wrappedMeta = meta;
+    this._builtVersion = this._textVersion;
+  }
+
+  _maxScroll(W, H) {
+    const viewH = H - DOCK_H;
+    return Math.max(0, this._wrapped.length - viewH);
+  }
+
+  // ─────────────────────────── 内部：渲染 ───────────────────────────
+
+  _dirtyNow() { this._dirty = true; }
+
+  _tick() {
+    if (this._cleaned) return;
+    const now = this.now();
+    const dt = Math.max(0, Math.min(0.2, (now - (this._lastNow || now)) / 1000));
+    this._lastNow = now;
+
+    // 动画量一律指数缓动（帧率无关），目标值变化后平滑收敛
+    const k = (tau) => (dt <= 0 ? 1 : 1 - Math.exp(-dt / tau));
+    this.activity = Math.max(0, this.activity - this.activity * k(0.35) - dt * 0.15);
+    if (this.activity < 0.01) this.activity = 0;
+
+    for (const id of HOVER_CHIPS) {
+      const target = this.chipTarget[id] || 0;
+      const cur = this.chipsHover[id] || 0;
+      this.chipsHover[id] = Math.abs(target - cur) < 0.01 ? target : cur + (target - cur) * k(0.07);
+    }
+    const p = this.panel;
+    if (p.items.length) {
+      p.reveal = Math.min(1, p.reveal + (1 - p.reveal) * k(0.06));
+      if (p.reveal > 0.995) p.reveal = 1;
+      if (p.sel >= 0) {
+        const d = p.sel - p.selPosAbs;
+        p.selPosAbs = Math.abs(d) < 0.01 ? p.sel : p.selPosAbs + d * k(0.05);
+      }
+    }
+    if (this.busy) {
+      this.busy.elapsed = ((now - this.busy.startedAt) / 1000).toFixed(1);
+    }
+
+    if (this.animate || this._dirty) this._renderNow();
+  }
+
+  _renderNow() {
+    if (this._cleaned) return;
+    const W = this._termWidth();
+    const H = this._termHeight();
+    const now = this.now();
+
+    this._syncWrapped(W);
+    this.scroll = Math.max(0, Math.min(this._maxScroll(W, H), this.scroll));
+
+    // 输入视图（水平滚动、光标位置）
+    const fieldW = Math.max(4, W - FIELD_LEFT - FIELD_RIGHT_PAD);
+    const iv = inputView(this.input.text, this.input.caret, fieldW, this.inputScroll);
+    this.inputScroll = iv.scrollCol;
+
+    // 光标闪烁：敲键后 480ms 常亮，之后 530ms 亮 / 530ms 灭
+    let caretVisible = true;
+    if (this.busy || this.confirmState || this._pickResolve) caretVisible = false;
+    else if (this.animate) {
+      const dt = now - this.lastKeyAt;
+      caretVisible = dt < 480 || Math.floor((dt - 480) / 530) % 2 === 0;
+    }
+
+    // 面板窗口：保证选中项在可见窗口内
+    const p = this.panel;
+    let panelState = null;
+    if (p.items.length && !this.confirmState) {
+      const bodyRows = panelBodyRows(H);
+      if (p.sel < 0) p.sel = 0;
+      if (p.sel < p.win) p.win = p.sel;
+      else if (p.sel >= p.win + bodyRows) p.win = p.sel - bodyRows + 1;
+      const maxWin = Math.max(0, p.items.length - 1);
+      p.win = Math.max(0, Math.min(maxWin, p.win));
+      panelState = {
+        items: p.items,
+        sel: p.sel,
+        win: p.win,
+        bodyRows,
+        hint: p.hint,
+        query: p.query,
+        total: p.total,
+        pendingNames: this.opts.pendingNames() || [],
+        loadedNames: this.opts.loadedNames() || [],
+        reveal: this.animate ? p.reveal : 1,
+        selPosAbs: this.animate ? p.selPosAbs : p.sel,
+        hoverIndex: p.hoverIndex,
+        mode: p.mode
+      };
+    }
+
+    let confirmView = null;
+    if (this.confirmState) {
+      confirmView = {
+        name: this.confirmState.name,
+        previewLines: this.confirmState.previewLines,
+        focus: this.confirmState.focus,
+        hover: this.confirmState.hover
+      };
+    }
+
+    const s = this.sessionStats;
+    const st = {
+      W, H, now, t0: 0, animate: this.animate,
+      tlines: this._wrapped,
+      scroll: this.scroll,
+      input: { text: this.input.text, caret: this.input.caret, scrollCol: this.inputScroll },
+      placeholder: PLACEHOLDER,
+      busy: this.busy,
+      activity: this.activity,
+      caretVisible,
+      panel: panelState,
+      confirm: confirmView,
+      chipsHover: this.chipsHover,
+      status: {
+        model: this.config.model || '',
+        styleName: styleTag(this.styleId),
+        sessionTokens: (s.totalTokens || 0).toLocaleString(),
+        sessionCost: (s.cost || 0).toFixed(4),
+        scroll: this.scroll
+      }
+    };
+
+    // 确认卡片太矮放不下时（极小终端）最少也要保证按钮行可见：压缩预览行
+    if (confirmView) {
+      const lay = confirmLayout(st);
+      if (lay.topRow < 0) {
+        st.confirm = Object.assign({}, confirmView, { previewLines: [] });
+      }
+    }
+
+    const frame = renderFrame(st);
+    const rows = frame.rows;
+
+    // 正文里的可点击行（折叠的思考链摘要）：按当前视口把折行下标映射回屏幕行号
+    const tHits = [];
+    const viewH = H - DOCK_H;
+    const totalL = this._wrapped.length;
+    const tScroll = Math.max(0, Math.min(Math.max(0, totalL - viewH), this.scroll));
+    const tEnd = totalL - tScroll;
+    const tStart = Math.max(0, tEnd - viewH);
+    for (let r = 0; r < viewH; r++) {
+      const li = tStart + r;
+      if (li < 0 || li >= totalL || li >= tEnd) continue;
+      const m = this._wrappedMeta[li];
+      if (m && m.kind === 'reasoning-toggle') {
+        tHits.push({ x1: 1, y1: r + 1, x2: W, y2: r + 1, kind: 'reasoning-toggle', payload: m.id });
+      }
+    }
+
+    const last = this._lastRows;
+    let outBuf = '';
+    if (!last || last.length !== rows.length || this._lastW !== W || this._lastH !== H) {
+      outBuf += '\x1b[0m\x1b[2J';
+    }
+    for (let r = 0; r < rows.length; r++) {
+      if (last && last[r] === rows[r]) continue;
+      outBuf += `\x1b[${r + 1};1H\x1b[2K${RESET}${rows[r]}`;
+    }
+    if (outBuf) {
+      try { this.out.write(outBuf); } catch (e) { /* 输出流已关闭 */ }
+    }
+    this._lastRows = rows;
+    this._lastHits = tHits.length ? tHits.concat(frame.hits || []) : (frame.hits || []);
+    this._lastW = W;
+    this._lastH = H;
+    this._dirty = false;
+    this._wrapDirty = false;
+  }
+
+  _hitTest(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const hits = this._lastHits || [];
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const h = hits[i];
+      if (x >= h.x1 && x <= h.x2 && y >= h.y1 && y <= h.y2) return h;
+    }
+    return null;
+  }
+
+  // ─────────────────────────── 键盘 ───────────────────────────
+
+  _handleKey(name, matches, data) {
+    if (this._cleaned) return;
+    const now = this.now();
+    this.lastKeyAt = now;
+    this.activity = 1;
+    this._dirty = true;
+
+    const cp = data && typeof data.codepoint === 'number' ? data.codepoint
+      : (data && data.isCharacter && typeof data.code === 'number' ? data.code : null);
+    const ch = cp !== null && cp !== undefined ? String.fromCodePoint(cp) : '';
+    const isChar = !!(data && data.isCharacter && !data.isControl);
+
+    // 1) 确认卡片优先
+    if (this.confirmState) {
+      this._handleConfirmKey(name, ch, isChar);
+      return;
+    }
+
+    // 2) 忙碌中：只允许 Esc 中断 / Ctrl+C 退出 / 滚轮类键不拦
+    if (this.busy) {
+      if (name === 'ESCAPE') {
+        try { this.opts.onAbort(); } catch (e) { /* ignore */ }
+      } else if (name === 'CTRL_C') {
+        this._quit();
+      }
+      return;
+    }
+
+    // 3) 候选面板（斜杠搜索 / 二级选择）
+    if (this.panel.items.length > 0) {
+      if (this._handlePanelKey(name, ch, isChar)) return;
+    }
+
+    // 4) 编辑键
+    switch (name) {
+      case 'CTRL_C': this._quit(); return;
+      case 'CTRL_L': this._lastRows = null; this._renderNow(); return;
+      case 'ENTER': this._submitInput(); return;
+      case 'BACKSPACE': this.input.backspace(); this._afterInputChange(); return;
+      case 'DELETE':
+      case 'CTRL_D': this.input.deleteForward(); this._afterInputChange(); return;
+      case 'LEFT':
+      case 'SHIFT_LEFT': this.input.moveLeft(); this._afterCaretMove(); return;
+      case 'RIGHT':
+      case 'SHIFT_RIGHT': this.input.moveRight(); this._afterCaretMove(); return;
+      case 'CTRL_LEFT':
+      case 'ALT_LEFT': this.input.moveWordLeft(); this._afterCaretMove(); return;
+      case 'CTRL_RIGHT':
+      case 'ALT_RIGHT': this.input.moveWordRight(); this._afterCaretMove(); return;
+      case 'HOME':
+      case 'CTRL_A':
+      case 'SHIFT_HOME': this.input.home(); this._afterCaretMove(); return;
+      case 'END':
+      case 'CTRL_E':
+      case 'SHIFT_END': this.input.end(); this._afterCaretMove(); return;
+      case 'CTRL_K': this.input.killToEnd(); this._afterInputChange(); return;
+      case 'CTRL_U': this.input.killToStart(); this._afterInputChange(); return;
+      case 'CTRL_W': this.input.deleteWordBefore(); this._afterInputChange(); return;
+      case 'UP': this.input.historyPrev(); this._afterCaretMove(); return;
+      case 'DOWN': this.input.historyNext(); this._afterCaretMove(); return;
+      case 'PAGE_UP': this._scrollBy(this._termHeight() - DOCK_H - 1); return;
+      case 'PAGE_DOWN': this._scrollBy(-(this._termHeight() - DOCK_H - 1)); return;
+      default: break;
+    }
+
+    // 5) 普通字符
+    if (isChar && ch) {
+      if (this.panel.mode === 'pick' && this._pickResolve && /^[1-9]$/.test(ch)) {
+        const it = this.panel.items[Number(ch) - 1];
+        if (it) { this._acceptPanelItem(it); return; }
+      }
+      this.input.insert(ch);
+      this._refreshPanel();
+      this._dirty = true;
+    }
+  }
+
+  _afterInputChange() {
+    this.inputScroll = this.inputScroll; // 视图自行校正
+    this._refreshPanel();
+    this._dirty = true;
+  }
+
+  _afterCaretMove() {
+    // 光标移动不改变面板查询词，但输入框需重绘
+    this._dirty = true;
+  }
+
+  _submitInput() {
+    const raw = this.input.text;
+    if (!raw.trim()) return;
+    // 面板打开且不是完整的可执行命令 → 交给面板接受（光标在命令中间也按整串判断）
+    if (this.panel.items.length > 0 && !this._isCommandForm(raw)) {
+      const it = this.panel.items[Math.max(0, this.panel.sel)];
+      if (it) { this._acceptPanelItem(it); return; }
+    }
+    const text = raw.trim();
+    this.input.pushHistory(text);
+    this.input.clear();
+    this.inputScroll = 0;
+    this.panel.dismissed = false;
+    this._hidePanel();
+    this.scroll = 0;
+    this._dirty = true;
+    this._dispatch(text);
+  }
+
+  _dispatch(text) {
+    // onSubmit 可能同步也可能异步；异常统一打到正文区，绝不让一次提交崩掉界面
+    let p;
+    try { p = this.opts.onSubmit(text); } catch (e) { this.showError(e && e.message ? e.message : String(e)); return; }
+    if (p && typeof p.catch === 'function') {
+      p.catch((e) => this.showError(e && e.message ? e.message : String(e)));
+    }
+  }
+
+  _quit() {
+    this.cleanup();
+    try {
+      this.term.clear();
+      this.term.cyan('\n再见！\n\n');
+    } catch (e) { /* ignore */ }
+    this.exit(0);
+  }
+
+  // ─────────────────────────── 确认卡片按键 ───────────────────────────
+
+  _handleConfirmKey(name, ch, isChar) {
+    const c = this.confirmState;
+    if (!c) return;
+    if (isChar) {
+      const low = ch.toLowerCase();
+      if (low === 'y' || low === 'n' || low === 'a') { this._resolveConfirm(low); return; }
+    }
+    switch (name) {
+      case 'LEFT': case 'UP': case 'SHIFT_TAB':
+        c.focus = (c.focus + CONFIRM_IDS.length - 1) % CONFIRM_IDS.length; this._dirty = true; return;
+      case 'RIGHT': case 'DOWN': case 'TAB':
+        c.focus = (c.focus + 1) % CONFIRM_IDS.length; this._dirty = true; return;
+      case 'ENTER':
+        this._resolveConfirm(CONFIRM_IDS[c.focus]); return;
+      case 'ESCAPE':
+        this._resolveConfirm('n'); return;
+      case 'CTRL_C':
+        this._quit(); return;
+      default: return;
+    }
+  }
+
+  _resolveConfirm(id) {
+    const c = this.confirmState;
+    if (!c) return;
+    this.confirmState = null;
+    this._dirty = true;
+    if (typeof c.resolve === 'function') c.resolve(id);
+  }
+
+  // ─────────────────────────── 候选面板 ───────────────────────────
+
+  _isCommandForm(buf) {
+    const low = String(buf || '').toLowerCase().trim();
+    if (low === '/skills all') return true;
+    return (this.opts.commands || []).some((c) => String(c.cmd).toLowerCase() === low);
+  }
+
+  _refreshPanel() {
+    const text = this.input.text;
+    const p = this.panel;
+    if (this._pickResolve) return;             // 二级选择进行中，输入不会流到这里
+    if (!text.startsWith('/')) {
+      p.dismissed = false;
+      this._hidePanel();
+      return;
+    }
+    // Esc 收起后：输入内容没变就保持收起，继续编辑（内容变化）则重新打开
+    if (p.dismissed && text === p.dismissedText) {
+      this._hidePanel();
+      return;
+    }
+    if (p.dismissed) p.dismissed = false;
+    if (this._isCommandForm(text)) {
+      this._hidePanel();
+      return;
+    }
+    const query = text.slice(1).trim();
+    const wasOpen = p.items.length > 0 && p.mode === 'slash';
+    const r = skillPanel.buildItems({
+      skills: this.opts.skills() || [],
+      commands: this.opts.commands || [],
+      query
+    });
+    p.mode = 'slash';
+    p.hint = '';
+    p.query = query;
+    p.items = r.items;
+    p.total = r.total;
+    p.sel = r.items.length ? 0 : -1;
+    p.win = 0;
+    p.hoverIndex = -1;
+    if (!wasOpen) { p.reveal = 0; p.selPosAbs = Math.max(0, p.sel); }
+    else if (p.sel >= 0 && p.selPosAbs < 0) p.selPosAbs = 0;
+    this._dirty = true;
+  }
+
+  _hidePanel() {
+    const p = this.panel;
+    if (!p.items.length && p.mode === 'slash' && !p.hint) { p.sel = -1; p.win = 0; return; }
+    p.items = [];
+    p.sel = -1;
+    p.win = 0;
+    p.total = 0;
+    p.query = '';
+    p.mode = 'slash';
+    p.hint = '';
+    p.reveal = 0;
+    p.selPosAbs = 0;
+    p.hoverIndex = -1;
+    this._dirty = true;
+  }
+
+  _moveSel(delta) {
+    const p = this.panel;
+    const n = p.items.length;
+    if (!n) return;
+    const bodyRows = panelBodyRows(this._termHeight());
+    p.sel = Math.max(0, Math.min(n - 1, (p.sel < 0 ? 0 : p.sel) + delta));
+    if (p.sel < p.win) p.win = p.sel;
+    else if (p.sel >= p.win + bodyRows) p.win = p.sel - bodyRows + 1;
+    this._dirty = true;
+  }
+
+  _jumpSel(to) {
+    const p = this.panel;
+    const n = p.items.length;
+    if (!n) return;
+    const bodyRows = panelBodyRows(this._termHeight());
+    p.sel = Math.max(0, Math.min(n - 1, to));
+    if (p.sel < p.win) p.win = p.sel;
+    else if (p.sel >= p.win + bodyRows) p.win = Math.max(0, p.sel - bodyRows + 1);
+    this._dirty = true;
+  }
+
+  /** @returns {boolean} true = 按键已被面板消费 */
+  _handlePanelKey(name, ch, isChar) {
+    const p = this.panel;
+    const bodyRows = panelBodyRows(this._termHeight());
+    switch (name) {
+      case 'UP': this._moveSel(-1); return true;
+      case 'DOWN': this._moveSel(1); return true;
+      case 'PAGE_UP': this._moveSel(-bodyRows); return true;
+      case 'PAGE_DOWN': this._moveSel(bodyRows); return true;
+      case 'HOME': this._jumpSel(0); return true;
+      case 'END': this._jumpSel(p.items.length - 1); return true;
+      case 'TAB': case 'SHIFT_TAB':
+        this._acceptPanelItem(p.items[Math.max(0, p.sel)]);
+        return true;
+      case 'ESCAPE': {
+        const wasPick = p.mode === 'pick';
+        if (wasPick) {
+          this._hidePanel();
+          this._resolvePick(null);
+          return true;
+        }
+        p.dismissed = true;
+        p.dismissedText = this.input.text;
+        this._hidePanel();
+        return true;
+      }
+      case 'ENTER': {
+        if (p.mode === 'pick') {
+          this._acceptPanelItem(p.items[Math.max(0, p.sel)]);
+          return true;
+        }
+        if (!this._isCommandForm(this.input.text)) {
+          this._acceptPanelItem(p.items[Math.max(0, p.sel)]);
+          return true;
+        }
+        return false; // 完整命令：留给提交逻辑
+      }
+      default: break;
+    }
+    if (isChar && p.mode === 'pick') {
+      if (/^[1-9]$/.test(ch)) {
+        const it = p.items[Number(ch) - 1];
+        if (it) { this._acceptPanelItem(it); return true; }
+        return true;
+      }
+      // 其他字符：收起二级面板（视为取消），字符继续走正常输入
+      this._hidePanel();
+      this._resolvePick(null);
+      return false;
+    }
+    return false;
+  }
+
+  _acceptPanelItem(item) {
+    if (!item) return;
+    const wasPick = this.panel.mode === 'pick';
+    this._hidePanel();
+    if (wasPick) { this._resolvePick(item); return; }
+    this.panel.dismissed = false;
+    try { this.opts.onAcceptItem(item); } catch (e) { this.showError(e && e.message ? e.message : String(e)); }
+    this._refreshPanel();
+    this._dirty = true;
+  }
+
+  _resolvePick(item) {
+    const r = this._pickResolve;
+    this._pickResolve = null;
+    this._dirty = true;
+    if (typeof r === 'function') r(item);
+  }
+
+  // ─────────────────────────── 鼠标 ───────────────────────────
+
+  _setHoverChip(id) {
+    for (const cid of HOVER_CHIPS) this.chipTarget[cid] = cid === id ? 1 : 0;
+  }
+
+  _handleMouse(name, data) {
+    if (this._cleaned || !data) return;
+    const x = data.x, y = data.y;
+    if (name === 'MOUSE_WHEEL_UP' || name === 'MOUSE_WHEEL_DOWN') {
+      const up = name === 'MOUSE_WHEEL_UP';
+      const hit = this._hitTest(x, y);
+      if (hit && hit.kind === 'panel-item' && this.panel.items.length && !this.busy && !this.confirmState) {
+        this._moveSel(up ? -1 : 1);   // 面板上滚轮 = 上下移动选中项
+      } else {
+        this._scrollBy(up ? WHEEL_LINES : -WHEEL_LINES);  // 正文上滚 = 回看更早内容
+      }
+      return;
+    }
+    if (name === 'MOUSE_MOTION' || name === 'MOUSE_LEFT_DRAG') {
+      this._hoverAt(x, y);
+      return;
+    }
+    if (name === 'MOUSE_LEFT_BUTTON_PRESSED' || name === 'MOUSE_LEFT_BUTTON') {
+      this._clickAt(x, y);
+    }
+  }
+
+  _hoverAt(x, y) {
+    const hit = this._hitTest(x, y);
+    this._setHoverChip(hit && hit.kind === 'chip' ? hit.payload : null);
+
+    // 面板悬停行
+    const p = this.panel;
+    const hoverIdx = hit && hit.kind === 'panel-item' ? hit.payload : -1;
+    if (hoverIdx !== p.hoverIndex) { p.hoverIndex = hoverIdx; this._dirty = true; }
+
+    // 确认按钮悬停
+    if (this.confirmState) {
+      const hb = hit && hit.kind === 'confirm-btn' ? CONFIRM_IDS.indexOf(hit.payload) : -1;
+      if (hb !== this.confirmState.hover) { this.confirmState.hover = hb; this._dirty = true; }
+    }
+    this._dirty = true;
+  }
+
+  _clickAt(x, y) {
+    const hit = this._hitTest(x, y);
+    this.activity = 1;
+    this.lastKeyAt = this.now();
+
+    // 确认按钮
+    if (this.confirmState) {
+      if (hit && hit.kind === 'confirm-btn') this._resolveConfirm(hit.payload);
+      return;
+    }
+    // 折叠的思考链摘要：点击展开 / 收起（流式思考中也允许点开）
+    if (hit && hit.kind === 'reasoning-toggle') {
+      this.toggleReasoning(hit.payload);
+      return;
+    }
+    if (this.busy) return;
+
+    if (hit && hit.kind === 'panel-item') {
+      const p = this.panel;
+      if (p.items.length) {
+        p.sel = Math.max(0, Math.min(p.items.length - 1, hit.payload));
+        this._acceptPanelItem(p.items[p.sel]);
+      }
+      return;
+    }
+    if (hit && hit.kind === 'chip') {
+      const action = { model: '/model', style: '/style', help: '/help', clear: '/clear' }[hit.payload];
+      if (action) {
+        this.input.clear();
+        this.inputScroll = 0;
+        this.panel.dismissed = false;
+        this._hidePanel();
+        this.scroll = 0;
+        this._dirty = true;
+        this._dispatch(action);
+      }
+      return;
+    }
+    if (hit && hit.kind === 'input') {
+      // 点击输入框：按显示列定位光标（考虑水平滚动）
+      const clickCol = x - FIELD_LEFT + this.inputScroll;
+      const caret = caretFromVisual(this.input.text, Math.max(0, clickCol));
+      this.input.caret = caret;
+      this.input.histPos = -1;
+      this._dirty = true;
+      return;
+    }
+    if (hit && hit.kind === 'dock-focus') {
+      // 点边框：焦点回到行尾
+      this.input.caret = this.input.text.length;
+      this._dirty = true;
+      return;
+    }
+    // 点在正文空白处：清掉悬停态
+    this._setHoverChip(null);
+    this.panel.hoverIndex = -1;
+    this._dirty = true;
+  }
+
+  // ─────────────────────────── 滚动 / 尺寸 ───────────────────────────
+
+  _scrollBy(delta) {
+    const W = this._termWidth();
+    const H = this._termHeight();
+    const max = this._maxScroll(W, H);
+    this.scroll = Math.max(0, Math.min(max, this.scroll + delta));
+    this._dirty = true;
+  }
+
+  _handleResize() {
+    // 尺寸变化：折行缓存全部失效（宽度变了），滚动位置在下一次 render 里重新夹紧
+    this._wrapCache = [];
+    this._wrapped = [];
+    this._wrapWidth = 0;
+    this._wrapDirty = true;
+    this._builtVersion = -1;
+    this._lastRows = null;
+    this._dirty = true;
+    this._renderNow();
+  }
+}
+
+module.exports = REPLDockUI;

@@ -15,6 +15,7 @@ const { API_PRESETS } = require('../src/presets');
 const { getStats } = require('../src/tracker');
 const REPLAgentEngine = require('../src/repl-agent-engine');
 const REPLFixedUI = require('../src/repl-fixed-ui');
+const REPLDockUI = require('../src/repl-dock-ui');
 const { discoverSkills, findSkill } = require('../src/skills');
 const skillPanel = require('../src/skill-panel');
 const { listStyles, isValidStyle, styleTag, DEFAULT_STYLE } = require('../src/styles');
@@ -142,6 +143,13 @@ async function startREPL() {
   config.style = isValidStyle(savedStyle) ? savedStyle : DEFAULT_STYLE;
 
   const engine = new REPLAgentEngine(config);
+
+  // 交互式终端走新的「底部固定输入框」全屏界面（鼠标 + 光标 + 动效）；
+  // 非 TTY（管道 / CI）保留旧的逐行输出界面，保证日志可读。
+  if (process.stdout.isTTY && process.stdin.isTTY) {
+    return startDockREPL(config, engine);
+  }
+
   const ui = new REPLFixedUI(config);
   ui.setUiStyle(config.style);
 
@@ -1296,8 +1304,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
     case '/model': {
       const arg = parts[1];
       if (!arg) {
-        // 不带参数：弹出交互式菜单，↑↓ 选择、回车确认、1-9 直接选、ESC 取消
-        await pickModelInteractive(config, engine, ui, keyHandler);
+        // 新版界面注入 pickModel（底部候选面板，可鼠标点击）；旧界面走 singleColumnMenu
+        if (typeof skillUi.pickModel === 'function') {
+          await skillUi.pickModel();
+        } else {
+          await pickModelInteractive(config, engine, ui, keyHandler);
+        }
       } else {
         // 带参数：支持按编号（引用上一次列表）或直接按名称切换
         let target = arg;
@@ -1319,7 +1331,11 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       if (!arg) {
         // 不带参数：打开二级选择面板 —— ↑↓ 选风格、回车（或数字）确认、Esc 取消。
         // 面板画不出来（非 TTY、或窄到放不下两行）才退回静态列表。
-        if (typeof skillUi.pickStyle === 'function' && skillUi.pickStyle()) break;
+        // 新版底部输入框界面的 pickStyle 返回 Promise（true = 已处理），旧界面返回同步布尔。
+        if (typeof skillUi.pickStyle === 'function') {
+          const handled = await skillUi.pickStyle();
+          if (handled) break;
+        }
 
         const cur = engine.getStyle();
         ui.print(chalk.cyan('\nAgent 风格（只改表达方式，不改代码能力与危险操作确认）:'));
@@ -1516,4 +1532,225 @@ function cleanup(ui) {
   ui.cleanup();
   term.clear();
   term.cyan('\n再见！👋\n\n');
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * 底部固定输入框 REPL（TTY 下的默认界面，REPLDockUI）
+ *   - 输入框常驻终端最底部，正文在上面滚动（PgUp/PgDn、滚轮可回看）
+ *   - 输入光标可用 ←/→、Home/End、Ctrl+←/→ 移动，也可用鼠标点击定位
+ *   - 状态栏元素（model / style / help / clear）、候选面板条目、确认按钮都支持鼠标点击
+ *   - 动效：字标流动渐变、边框扫光、候选高亮缓动滑动、面板展开、忙碌动画、光标呼吸
+ * 说明：确认 / 模型 / 风格面板都在底部浮层里完成，不再用 term.inputField / singleColumnMenu
+ *       （那些会直接往备用屏上乱写，破坏全屏排版）。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+const DOCK_SLASH_COMMANDS = [
+  { cmd: '/help', desc: '显示帮助' },
+  { cmd: '/clear', desc: '清空会话' },
+  { cmd: '/model', desc: '查看/切换模型' },
+  { cmd: '/style', desc: '切换 Agent 风格' },
+  { cmd: '/skills', desc: '技能状态与搜索' },
+  { cmd: '/exit', desc: '返回对话界面（会话保留）' },
+  { cmd: '/quit', desc: '退出 apicode（同 Ctrl+C）' }
+];
+
+function buildDockChoiceItems(list, currentId) {
+  return list.map(s => ({
+    type: 'choice',
+    id: s.id,
+    label: (s.tag ? s.tag + ' ' : '') + s.name + (s.id === currentId ? '（当前）' : ''),
+    desc: s.summary
+  }));
+}
+
+function reportDockSkillQueue(r, ui) {
+  if (r.ok) {
+    ui.print(chalk.green(`  ✓ 已选入技能 ${r.name}（${r.chars} 字符）—— 下一条消息发出时会自动带上它的 SKILL.md 指令`));
+  } else if (r.reason === 'pending') {
+    ui.print(chalk.yellow(`  ℹ️ ${r.name} 已经在待发送队列里了`));
+  } else if (r.reason === 'already') {
+    ui.print(chalk.gray(`  ℹ️ ${r.name} 的指令已进入上下文，无需重复加载（/clear 可清掉）`));
+  } else if (r.reason === 'read-fail') {
+    ui.showError(`读取 ${r.name} 的 SKILL.md 失败: ${r.error}`);
+  } else {
+    ui.showError('未能识别该技能');
+  }
+}
+
+async function startDockREPL(config, engine) {
+  let abortController = null;
+  const confirmState = { allowAll: false };   // 本次「全部同意」只对当前这一轮请求有效
+
+  const ui = new REPLDockUI(config, {
+    commands: DOCK_SLASH_COMMANDS,
+    skills: () => engine.getSkills(),
+    pendingNames: () => engine.getPendingSkills().map(s => s.name),
+    loadedNames: () => engine.getLoadedSkills(),
+    onSubmit: (text) => handleDockSubmit(text),
+    onAbort: () => {
+      if (!abortController) return;
+      abortController.abort();
+      abortController = null;
+      confirmState.allowAll = false;
+      ui.endStream();
+      ui.print(chalk.red('⚠️  已中断请求'));
+      ui.setBusy(false);
+    },
+    onAcceptItem: (item) => {
+      if (!item) return;
+      if (item.type === 'cmd') {
+        ui.inputBuffer = item.cmd;   // 填好命令，再按一次 Enter 执行
+        ui.drawInputLine();
+        return;
+      }
+      if (item.type === 'skill') {
+        const r = engine.queueSkill(item.skill);
+        ui.inputBuffer = '';
+        reportDockSkillQueue(r, ui);
+      }
+    }
+  });
+
+  // 危险操作确认：浮层卡片（可点击按钮 / y n a 键 / ←→ + Enter）
+  const makeConfirm = (state) => async ({ name, preview }) => {
+    if (state.allowAll) return true;
+    ui.endStream();
+    ui.print(chalk.yellow('🔧 工具调用: ') + chalk.bold(name));
+    const choice = await ui.confirm({ name, preview });
+    if (choice === 'a') { state.allowAll = true; return true; }
+    return choice === 'y';
+  };
+
+  // 命令处理需要的注入项（与旧界面 skillUi 同形，另加 pickModel）
+  const skillUi = {
+    report: (r) => reportDockSkillQueue(r, ui),
+    softExit: () => {
+      ui.inputBuffer = '';
+      ui.showInfo('已返回对话界面（会话保留，可继续聊；退出请输入 /quit 或按 Ctrl+C）');
+    },
+    pickStyle: async () => {
+      const cur = engine.getStyle();
+      const items = buildDockChoiceItems(listStyles(), cur);
+      const it = await ui.pick(items, `↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 当前：${styleTag(cur)}`);
+      if (!it) {
+        ui.showInfo(`已取消，仍使用 ${styleTag(engine.getStyle())}`);
+        return true;
+      }
+      ui.print(chalk.gray('  → /style ' + it.id));
+      applyStyleChoice(it.id, engine, ui, config);
+      return true;
+    },
+    pickModel: async () => {
+      ui.setBusy(true, '获取模型列表');
+      let probe = { models: [], error: null };
+      try {
+        probe = await fetchSiteModels(config.baseUrl, config.apiKey);
+      } catch (e) {
+        probe = { models: [], error: e.message };
+      }
+      ui.setBusy(false);
+      const models = probe.models || [];
+      if (models.length === 0) {
+        ui.showError('无法获取模型列表: ' + (probe.error || '未知'));
+        ui.showInfo('当前模型: ' + config.model + '（可用 /model <名称> 手动切换）');
+        return;
+      }
+      lastModelList = models;
+      const items = models.map(m => ({
+        type: 'choice',
+        id: m,
+        label: m + (m === config.model ? '（当前）' : ''),
+        desc: ''
+      }));
+      const it = await ui.pick(items, '选择模型 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
+      if (!it) {
+        ui.showInfo('已取消，仍使用: ' + config.model);
+        return;
+      }
+      engine.switchModel(it.id);
+      config.model = it.id;
+      ui.config.model = it.id;
+      ui.showInfo('已切换到模型: ' + it.id);
+    }
+  };
+
+  async function handleDockSubmit(rawText) {
+    const userMessage = String(rawText || '').trim();
+    if (!userMessage) return;
+
+    // 输入框已经清空，正文区回显用户消息
+    ui.print(chalk.green('❯ ') + chalk.white(userMessage));
+
+    if (userMessage.startsWith('/')) {
+      await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
+      ui.drawInputLine();
+      return;
+    }
+
+    ui.setBusy(true, '思考中');
+    abortController = new AbortController();
+    const myAbort = abortController;
+
+    try {
+      await engine.sendMessage(userMessage, {
+        signal: myAbort.signal,
+        onText: (text) => ui.stream(chalk.cyan(text)),
+        onReasoning: (text) => ui.streamReasoning(text),
+        onNotice: (text) => ui.stream(chalk.yellow(text)),
+        onToolStart: ({ name }) => {
+          ui.endStream();
+          ui.print(chalk.yellow(`\n🔧 调用工具: ${chalk.bold(name)}`));
+        },
+        onToolResult: ({ name, result }) => {
+          if (name === 'load_skill' && result.startsWith('【技能')) {
+            ui.print(chalk.gray(`  ↳ 已加载技能指令（${result.length} 字符，正文已喂给模型）`));
+            return;
+          }
+          if (name === 'read_image') {
+            try {
+              const imageData = JSON.parse(result);
+              if (imageData.type === 'image') {
+                ui.print(chalk.gray(`  已读取图像: ${imageData.path}`));
+                return;
+              }
+            } catch (e) { /* 继续按普通结果展示 */ }
+          }
+          const lines = result.split('\n').slice(0, 3);
+          ui.print(chalk.gray('  结果: ' + lines.join('\n        ')));
+          if (result.split('\n').length > 3) ui.print(chalk.gray('  ...'));
+        },
+        confirm: makeConfirm(confirmState),
+        onComplete: (content, usage, sessionStats) => {
+          if (!myAbort.signal.aborted) {
+            ui.endStream();
+            ui.print('');
+            ui.updateStats(sessionStats);
+          }
+        }
+      });
+    } catch (error) {
+      if (error.name !== 'AbortError' && error.code !== 'ABORT_ERR') {
+        ui.endStream();
+        ui.showError(error.message);
+      }
+    } finally {
+      if (abortController === myAbort) abortController = null;
+      confirmState.allowAll = false;
+      ui.setBusy(false);
+      ui.drawInputLine();
+    }
+  }
+
+  // ── 初始化界面 ──
+  ui.setUiStyle(config.style);
+  ui.init();
+  ui.sessionStats = engine.getSessionStats();
+  ui.printStats();
+
+  if (config.skills.length > 0) {
+    ui.showInfo(`本机发现 ${config.skills.length} 个技能：输入 / 搜索（打字过滤、↑↓ 选择、PgUp/PgDn 翻页、回车加载进上下文；也可鼠标点击）`);
+  }
+  if (config.style !== DEFAULT_STYLE) {
+    ui.showInfo(`当前风格：${styleTag(config.style)}（只改表达方式，代码能力与危险操作确认不变；/style code 切回）`);
+  }
 }
