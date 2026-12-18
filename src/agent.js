@@ -39,6 +39,20 @@ function toAnthropicTools() {
   return TOOL_SCHEMAS.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
 }
 
+/**
+ * 把 confirm 回调串行化：并行执行多个工具时，危险操作确认框一次只弹一个，
+ * 用户按 a（本次全部同意）后，排队中的后续确认会直接通过。
+ */
+function serializeConfirm(fn) {
+  if (typeof fn !== 'function') return undefined;
+  let chain = Promise.resolve();
+  return (req) => {
+    const run = chain.then(() => fn(req));
+    chain = run.then(() => {}, () => {});
+    return run;
+  };
+}
+
 class Agent {
   constructor(config) {
     this.config = config;
@@ -325,17 +339,22 @@ class Agent {
         return { content: (combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
       }
 
-      // 执行工具，缓存图像数据
+      // 一轮里的多个工具调用并行执行（确认框通过 serializeConfirm 排队，一次只弹一个）
       const toolMessages = [];
       const imageDataCache = new Map(); // 缓存图像数据，避免重复读取
-
-      for (const call of toolCalls) {
+      const confirmSerial = serializeConfirm(hooks.confirm);
+      const toolCtx = Object.assign({}, this._ctx(hooks), { confirm: confirmSerial });
+      const toolOutcomes = await Promise.all(toolCalls.map(async (call) => {
         let args = {};
         try { args = JSON.parse(call.function.arguments || '{}'); } catch (e) { args = {}; }
-        if (hooks.onToolStart) hooks.onToolStart({ name: call.function.name, args });
-        const result = await executeTool(call.function.name, args, this._ctx(hooks));
-        if (hooks.onToolResult) hooks.onToolResult({ name: call.function.name, result });
+        const callId = call.id || call.function.name;
+        if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: call.function.name, args });
+        const result = await executeTool(call.function.name, args, toolCtx);
+        if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: call.function.name, result });
+        return { call, result };
+      }));
 
+      for (const { call, result } of toolOutcomes) {
         // 处理图像结果 - OpenAI 需要特殊格式
         if (call.function.name === 'read_image') {
           try {
@@ -492,12 +511,19 @@ class Agent {
         return { content: combinedText + textOut, usage: this.usage };
       }
 
+      // 一轮里的多个工具调用并行执行（确认框串行排队）
       const toolResults = [];
-      for (const tu of toolUses) {
-        if (hooks.onToolStart) hooks.onToolStart({ name: tu.name, args: tu.input });
-        const result = await executeTool(tu.name, tu.input || {}, this._ctx(hooks));
-        if (hooks.onToolResult) hooks.onToolResult({ name: tu.name, result });
+      const confirmSerial = serializeConfirm(hooks.confirm);
+      const toolCtx = Object.assign({}, this._ctx(hooks), { confirm: confirmSerial });
+      const toolOutcomes = await Promise.all(toolUses.map(async (tu) => {
+        const callId = tu.id || tu.name;
+        if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: tu.name, args: tu.input });
+        const result = await executeTool(tu.name, tu.input || {}, toolCtx);
+        if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: tu.name, result });
+        return { tu, result };
+      }));
 
+      for (const { tu, result } of toolOutcomes) {
         // 处理图像结果 - Anthropic 原生支持
         let toolContent = result;
         if (tu.name === 'read_image') {

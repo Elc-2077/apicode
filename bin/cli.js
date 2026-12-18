@@ -1935,8 +1935,8 @@ async function startDockREPL(config, engine) {
         onText: (text) => { streamedAny = true; ui.stream(chalk.cyan(text)); },
         onReasoning: (text) => ui.streamReasoning(text),
         onNotice: (text) => ui.stream(chalk.yellow(text)),
-        onToolStart: ({ name, args }) => ui.startTool({ name, args }),
-        onToolResult: ({ name, result }) => ui.endTool({ name, result }),
+        onToolStart: ({ id, name, args }) => ui.startTool({ id, name, args }),
+        onToolResult: ({ id, name, result }) => ui.endTool({ id, name, result }),
         confirm: makeConfirm(confirmState),
         onComplete: (content, usage, sessionStats) => {
           if (!myAbort.signal.aborted) {

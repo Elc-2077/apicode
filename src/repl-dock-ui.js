@@ -86,7 +86,8 @@ class REPLDockUI {
     this._wrappedMeta = [];
     this._reasoning = null;
     this._reasoningSeq = 0;
-    this._tool = null;         // 当前正在执行的工具调用块
+    this._tool = null;         // 最近一个工具调用块（无 id 时的兜底）
+    this._activeTools = new Map(); // 并行工具调用：调用 id → 未结束的工具块
     this._toolSeq = 0;
 
     this.scroll = 0;          // 距底部滚动的行数（0 = 跟随最新）
@@ -435,10 +436,6 @@ class REPLDockUI {
     catch (e) { argsText = String(ev && ev.args); }
     this._closeStream();
     this.endReasoning();
-    if (this._tool && !this._tool.done) {
-      this._tool.done = true;
-      this._invalidateBlock(this._tool);
-    }
     const id = 't' + (++this._toolSeq);
     const blk = {
       id, kind: 'tool', name, argsText, resultText: '', done: false, expanded: false,
@@ -447,6 +444,7 @@ class REPLDockUI {
     this._blocks.set(id, blk);
     this.transcript.push({ __tool: id });
     this._wrapCache.push(null);
+    if (ev && ev.id != null) this._activeTools.set(String(ev.id), blk);
     this._tool = blk;
     this._invalidateBlock(blk);
     this._afterAppend();
@@ -454,7 +452,13 @@ class REPLDockUI {
   }
 
   endTool(ev) {
-    let blk = this._tool;
+    let blk = null;
+    if (ev && ev.id != null) {
+      const key = String(ev.id);
+      blk = this._activeTools.get(key) || null;
+      if (blk) this._activeTools.delete(key);
+    }
+    if (!blk) blk = this._tool && !this._tool.done ? this._tool : null;
     if (!blk || blk.done) {
       // 兜底：找最后一个未结束的工具块
       for (let i = this.transcript.length - 1; i >= 0; i--) {
@@ -465,10 +469,11 @@ class REPLDockUI {
         }
       }
     }
-    if (!blk) return;
+    if (!blk || blk.done) return;
     blk.resultText = String(ev && ev.result != null ? ev.result : '');
     blk.done = true;
-    this._tool = null;
+    if (this._tool === blk) this._tool = null;
+    for (const [k, b] of this._activeTools) if (b === blk) this._activeTools.delete(k);
     this._invalidateBlock(blk);
     this._afterAppend();
     this._dirty = true;
