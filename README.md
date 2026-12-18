@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。现已更新到v1.5.2,代码内容以文件里面的为准，后面标识的和比较有些问题
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.8.9**。
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -14,8 +14,13 @@
 -  **技能加载**: 自动发现本机 `SKILL.md` 技能并注入技能索引，任务匹配时 AI 读取技能全文照做 - **新功能**
 -  **风格切换**: `/style` 回车弹出选择面板（↑↓ 选、再回车确认），Code / 猫娘两种预设，只改语气、不改代码能力 - **新功能**
 -  **思考强度**: `/think` 弹出 Claude Code 风格浮层（档位轨道 + 强度仪表），最高 `xhigh`
--  **历史对话**: `/history` 查看并恢复以前保存的对话
+-  **历史对话**: `/history` 查看并恢复以前保存的对话，支持 `/history back` 返回上一个会话
+-  **剪贴板挂文件**: 资源管理器复制文件后在输入框 `Ctrl+V` 或 `/attach` 挂入（管理员终端无法拖拽时的替代方案）
 -  **拖拽文件**: 把文件拖进聊天框即可让 AI 读取代码
+-  **工具调用折叠**: 工具调用默认折叠为一行摘要，和思考链一样点击展开查看参数/结果
+-  **并行工具调用**: 同一轮返回多个工具调用时并行执行，确认框自动排队
+-  **长任务不中断**: 工具循环和并行工具数量默认不设上限，空响应/只返回思考内容会自动继续，直到模型给出最终回答或按 Esc 中断
+-  **自动更新**: 启动时异步检查更新，发现新版本后台自动下载安装
 -  **多 API 支持**: OpenAI、Anthropic Claude、DeepSeek 等
 -  **安全机制**: 危险操作需用户确认
 -  **交互模式**: 类似 Claude Code 的对话式编程体验
@@ -30,6 +35,12 @@ npm install -g api-code-cli
 ```bash
 apicode update
 ```
+
+启动 `apicode` 时会自动在后台检查 npm registry 最新版本（默认 24 小时一次，不阻塞界面）；发现新版本会自动执行 `npm install -g api-code-cli@latest` 并在完成后提示重启生效。
+
+- 关闭自动更新：环境变量 `APICODE_NO_AUTO_UPDATE=1`，或在 `~/.api-usage-tracker/config.json` 设置 `"autoUpdate": false`
+- 自定义 registry：环境变量 `APICODE_UPDATE_REGISTRY=https://registry.npmjs.org`
+- 更新状态文件：`~/.api-usage-tracker/update-state.json`
 
 
 ##  快速开始
@@ -143,24 +154,21 @@ apicode serve
 
 # 拖拽文件到输入框：终端会粘贴文件路径，自动规范化为绝对路径；提交后 AI 直接读取代码
 
-# 长任务稳定性（v1.8.3）
-# - 输出被 max_tokens 截断时自动续写（最多 3 次），不再做到一半停下等「继续」
-# - 模型流式响应 120 秒无数据自动中止并报错，不会永远卡在「思考中」；Esc 可随时中断
-# - run_shell 改为异步执行，命令运行期间界面不冻结，Esc 可中断并结束整个进程树
-# - 工具调用默认折叠为一行摘要（与思考链一致），点击摘要可展开查看参数与结果
-# - 工具循环步数上限提高到 100（可用 APICODE_MAX_STEPS 调整）；达到上限或模型空响应会明确提示并自动重试
-# - 同一轮里的多个工具调用会并行执行；危险操作确认框自动排队，一次只弹一个
-# - 工具循环轮数和并行工具数量默认都不设上限（可用 APICODE_MAX_STEPS / APICODE_MAX_PARALLEL_TOOLS 显式限制）；空响应/只返回思考内容会自动继续，直到模型给出最终回答或按 Esc 中断
-# 自动检查更新与自动下载（v1.8.9）
-# - 启动后异步检查 npm registry 最新版本（默认 24 小时一次，不阻塞界面）
-# - 发现新版本会后台自动执行 npm install -g api-code-cli@latest，完成后提示重启生效
-# - 关闭：环境变量 APICODE_NO_AUTO_UPDATE=1 或 config.json 设置 "autoUpdate": false
-# - 自定义 registry：环境变量 APICODE_UPDATE_REGISTRY=https://registry.npmjs.org
-
 # 输入 / 即可打开实时搜索面板（↑↓ 选择，PgUp/PgDn 翻页，回车加载）
 ```
 
 > `/exit` 与 `/quit` 的区别：`/exit` 是**软返回** —— 只把输入行和候选面板收拾干净，回到对话界面；会话上下文、已加载技能、待发送队列、token 统计全部原样保留，接着聊即可。真正结束进程用 `/quit` 或 `Ctrl+C`。
+
+## 长任务稳定性与自动更新
+
+- **工具调用折叠**：工具调用和思考链一样默认折叠为一行摘要（`▸ 工具调用 · read_file · 点击展开`），点击摘要可展开/收起参数与结果；并行工具调用各自独立显示执行状态。
+- **并行执行**：模型同一轮返回多个工具调用时并行执行；危险操作确认框自动排队，一次只弹一个，选「本次全部同意」后后续确认直接通过；工具结果按原始调用顺序回传给模型。
+- **不设轮数上限**：工具循环轮数和并行工具数量默认都不设上限，会一直等到模型给出最终回答，或用户按 Esc 中断。需要限制时可用环境变量 `APICODE_MAX_STEPS`（轮数）和 `APICODE_MAX_PARALLEL_TOOLS`（并行工具数）。
+- **不再静默中断**：模型只返回思考内容（`reasoning_content`）不再当作最终回答，会自动继续请求；空响应自动重试（默认不设次数上限）；达到显式设置的轮数上限时会给出可见提示。
+- **输出截断自动续写**：`finish_reason=length` / `stop_reason=max_tokens` 时自动续写（最多 3 次）并拼接正文；截断发生在工具调用参数上会丢弃不完整调用并继续。
+- **流式超时**：模型流式响应 120 秒无数据会自动中止并报错，不会永远卡在「思考中」。
+- **run_shell 异步执行**：命令运行期间界面不冻结，Esc 可中断并结束整个进程树；超时会返回明确原因。
+- **自动检查更新与自动下载**：启动后异步检查最新版本，发现新版本后台自动执行 `npm install -g api-code-cli@latest`，完成后提示重启生效；默认 24 小时检查一次。
 
 ## 开屏动画
 
