@@ -10,7 +10,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { spawn } = require('child_process');
 const { findSkill, readSkillBody, isSkillRecordSafe, posixPath } = require('./skills');
 
 // —— 工具 schema（OpenAI function 格式；Anthropic 会在 agent 里转换）——
@@ -195,6 +195,75 @@ function previewFor(name, args, rootDir) {
 }
 
 /**
+ * 异步执行 shell 命令：不阻塞事件循环（界面可继续刷新/响应 Esc），
+ * 超时或用户中断时杀掉整个进程树（Windows 用 taskkill /T /F）。
+ */
+function runShellAsync(command, cwd, opts = {}) {
+  const timeoutMs = opts.timeoutMs || 120000;
+  const maxBuffer = opts.maxBuffer || 10 * 1024 * 1024;
+  return new Promise((resolve) => {
+    const isWin = process.platform === 'win32';
+    let child;
+    try {
+      child = spawn(command, { cwd, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      resolve({ code: null, stdout: '', stderr: '', error: e.message });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let truncated = false;
+    let done = false;
+    let timedOut = false;
+    let aborted = false;
+    let timer = null;
+
+    const killTree = () => {
+      if (!child || child.killed || child.exitCode !== null) return;
+      if (isWin && child.pid) {
+        try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch (e) { /* ignore */ }
+      } else {
+        try { child.kill('SIGKILL'); } catch (e) { /* ignore */ }
+      }
+    };
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (opts.signal && typeof opts.signal.removeEventListener === 'function') opts.signal.removeEventListener('abort', onAbort);
+      resolve({ stdout, stderr, timedOut, aborted, timeoutMs, ...result });
+    };
+    const onAbort = () => { aborted = true; killTree(); };
+    const append = (which, chunk) => {
+      if (truncated) return;
+      const text = chunk.toString('utf-8');
+      const cur = which === 'stdout' ? stdout : stderr;
+      if (cur.length + text.length > maxBuffer) {
+        const room = Math.max(0, maxBuffer - cur.length);
+        if (which === 'stdout') stdout += text.slice(0, room); else stderr += text.slice(0, room);
+        truncated = true;
+        killTree();
+        return;
+      }
+      if (which === 'stdout') stdout += text; else stderr += text;
+    };
+    child.stdout.on('data', (c) => append('stdout', c));
+    child.stderr.on('data', (c) => append('stderr', c));
+    child.on('error', (e) => finish({ code: null, error: e.message }));
+    child.on('close', (code, signal) => {
+      if (truncated) { stdout += '\n... [输出过长，已截断]'; }
+      finish({ code, signal });
+    });
+    timer = setTimeout(() => { timedOut = true; killTree(); }, timeoutMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    if (opts.signal) {
+      if (opts.signal.aborted) onAbort();
+      else if (typeof opts.signal.addEventListener === 'function') opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+/**
  * 执行一个工具。
  * @param {string} name
  * @param {object} args
@@ -292,14 +361,21 @@ async function executeTool(name, args, ctx = {}) {
       }
       case 'run_shell': {
         const cwd = args.cwd ? resolve(args.cwd) : rootDir;
-        let out;
-        try {
-          out = execSync(args.command, { cwd, encoding: 'utf-8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 10 * 1024 * 1024 });
-        } catch (e) {
-          const so = (e.stdout || '') + (e.stderr || '');
-          return truncate(`命令退出码 ${e.status ?? '非0'}${e.signal ? ' 信号 ' + e.signal : ''}\n${so || e.message}`);
+        const res = await runShellAsync(args.command, cwd, {
+          timeoutMs: 120000,
+          maxBuffer: 10 * 1024 * 1024,
+          signal: ctx.signal
+        });
+        if (res.aborted) return '❌ 命令已被用户中断。';
+        if (res.timedOut) {
+          const partial = (res.stdout || '') + (res.stderr || '');
+          return truncate(`⏱ 命令执行超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n${partial || '(无输出)'}`);
         }
-        return truncate(out || '(无输出)');
+        if (res.code !== 0) {
+          const so = (res.stdout || '') + (res.stderr || '');
+          return truncate(`命令退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}\n${so || res.error || ''}`);
+        }
+        return truncate((res.stdout || '') + (res.stderr || '') || '(无输出)');
       }
       case 'read_image': {
         const p = resolve(args.path);

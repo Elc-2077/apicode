@@ -46,6 +46,10 @@ class Agent {
     this.model = config.model;
     this.rootDir = config.rootDir || process.cwd();
     this.maxSteps = config.maxSteps || 25;
+    // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
+    this.streamIdleMs = Number(config.streamIdleMs) > 0 ? Number(config.streamIdleMs) : 120000;
+    // 输出被 max_tokens 截断时自动续写的次数
+    this.maxAutoContinue = Number.isFinite(Number(config.maxAutoContinue)) ? Math.max(0, Number(config.maxAutoContinue)) : 3;
     this.skills = Array.isArray(config.skills) ? config.skills : [];
     this.styleId = config.style || DEFAULT_STYLE;
     this.reasoningEffort = normalizeReasoningEffort(config.reasoningEffort);
@@ -66,7 +70,7 @@ class Agent {
 
   _ctx(hooks) {
     // skills 传给工具层，load_skill 据此按名查表
-    return { rootDir: this.rootDir, confirm: hooks.confirm, skills: this.skills };
+    return { rootDir: this.rootDir, confirm: hooks.confirm, skills: this.skills, signal: hooks && hooks.signal };
   }
 
   // 移除 content 和 tool_calls 都为空的助手消息；这类消息会让接口报
@@ -101,9 +105,43 @@ class Agent {
     return this._runOpenAI(userMessage, hooks);
   }
 
+  /**
+   * 为单次模型请求创建组合信号：用户 Esc 中断 + 空闲/整体超时。
+   * 流式响应每收到一个 chunk 调用 touch() 重置空闲计时；超时与用户中断用 timedOut/userAborted 区分。
+   */
+  _makeRequestSignal(hooks) {
+    const ctrl = new AbortController();
+    const userSignal = hooks && hooks.signal;
+    let timedOut = false;
+    let timer = null;
+    const onUserAbort = () => { try { ctrl.abort(); } catch (e) { /* ignore */ } };
+    if (userSignal) {
+      if (userSignal.aborted) ctrl.abort();
+      else if (typeof userSignal.addEventListener === 'function') userSignal.addEventListener('abort', onUserAbort, { once: true });
+    }
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { /* ignore */ } }, this.streamIdleMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    };
+    arm();
+    return {
+      signal: ctrl.signal,
+      touch: arm,
+      dispose: () => {
+        if (timer) clearTimeout(timer);
+        if (userSignal && typeof userSignal.removeEventListener === 'function') userSignal.removeEventListener('abort', onUserAbort);
+      },
+      isTimedOut: () => timedOut,
+      isUserAborted: () => !!(userSignal && userSignal.aborted)
+    };
+  }
+
   async _runOpenAI(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
     const tools = toOpenAITools();
+    let combinedText = '';       // 自动续写累计的正文
+    let autoContinues = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
       // 发送前清洗历史，剔除可能残留的空助手消息（及其失去归属的 tool 消息），
@@ -124,10 +162,9 @@ class Agent {
         requestOptions.reasoning_effort = this.reasoningEffort;
       }
 
-      // 如果提供了 AbortSignal，传递给请求
-      if (hooks.signal) {
-        requestOptions.signal = hooks.signal;
-      }
+      // 组合信号：用户中断 + 空闲超时（每收到 chunk 重置）
+      const reqSig = this._makeRequestSignal(hooks);
+      requestOptions.signal = reqSig.signal;
 
       let stream;
       try {
@@ -136,7 +173,11 @@ class Agent {
           requestOptions
         );
       } catch (error) {
-        if (error.name === 'AbortError' || error.code === 'ABORT_ERR') {
+        reqSig.dispose();
+        if (reqSig.isTimedOut()) {
+          throw new Error(`模型响应超时（${Math.round(this.streamIdleMs / 1000)} 秒无数据），已中止本次请求。可重试，或调低思考强度 / 换模型。`);
+        }
+        if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || reqSig.isUserAborted()) {
           return { content: '（请求已中断）', usage: this.usage };
         }
         throw error;
@@ -152,8 +193,9 @@ class Agent {
 
       try {
         for await (const chunk of stream) {
+          reqSig.touch();   // 收到数据就重置空闲计时
           // 检查是否被中断
-          if (hooks.signal && hooks.signal.aborted) {
+          if ((hooks.signal && hooks.signal.aborted) || reqSig.isUserAborted()) {
             return { content: '（请求已中断）', usage: this.usage };
           }
 
@@ -202,10 +244,15 @@ class Agent {
           }
         }
       } catch (error) {
-        if (error.name === 'AbortError' || error.code === 'ABORT_ERR') {
-          return { content: '（请求已中断）', usage: this.usage };
+        if (reqSig.isTimedOut()) {
+          throw new Error(`模型响应超时（${Math.round(this.streamIdleMs / 1000)} 秒无数据），已中止本次请求。可重试，或调低思考强度 / 换模型。`);
+        }
+        if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || reqSig.isUserAborted()) {
+          return { content: combinedText + '（请求已中断）', usage: this.usage };
         }
         throw error;
+      } finally {
+        reqSig.dispose();
       }
 
       // 更新 usage
@@ -215,9 +262,11 @@ class Agent {
         this.usage.totalTokens += usageData.total_tokens || 0;
       }
 
-      // 被 max_tokens 截断时提示用户：历史已保留，直接输入「继续」即可接着往下做
-      if (finishReason === 'length' && hooks.onNotice) {
-        hooks.onNotice('\n⚠️ 输出被 max_tokens 截断（finish_reason=length），本轮内容可能不完整。直接输入「继续」即可接着输出，或调高 max_tokens。');
+      const truncated = finishReason === 'length';
+      // 截断时工具调用参数可能不完整，丢弃这次调用让模型在续写里重新输出
+      if (truncated && toolCalls.length > 0) {
+        toolCalls = [];
+        if (hooks.onNotice) hooks.onNotice('\n⚠️ 工具调用参数被 max_tokens 截断，已丢弃不完整的调用并继续。');
       }
 
       // 兜底：推理模型（DeepSeek-R1/o1 等）可能这一步只产出思考内容 reasoning_content，
@@ -246,9 +295,22 @@ class Agent {
         this.messages.push(msg);
       }
 
+      // 被 max_tokens 截断且没有工具调用：自动续写，不再让用户手动输入「继续」
+      if (truncated && toolCalls.length === 0) {
+        combinedText += finalText;
+        if (autoContinues < this.maxAutoContinue) {
+          autoContinues++;
+          if (hooks.onNotice) hooks.onNotice(`\n↪ 输出达到 max_tokens 上限，正在自动继续（${autoContinues}/${this.maxAutoContinue}）…\n`);
+          this.messages.push({ role: 'user', content: '上一条回复因长度限制被截断。请从中断处直接继续输出剩余内容，不要重复已经输出的部分。' });
+          continue;
+        }
+        if (hooks.onNotice) hooks.onNotice(`\n⚠️ 输出被 max_tokens 截断，已连续自动续写 ${this.maxAutoContinue} 次，本轮到此为止。可输入「继续」接着输出。`);
+        return { content: combinedText || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
+      }
+
       // 如果没有工具调用，返回结果
       if (toolCalls.length === 0) {
-        return { content: finalText || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
+        return { content: (combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
       }
 
       // 执行工具，缓存图像数据
@@ -310,6 +372,8 @@ class Agent {
   async _runAnthropic(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
     const tools = toAnthropicTools();
+    let combinedText = '';
+    let autoContinues = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
       const requestOptions = {
@@ -327,10 +391,9 @@ class Agent {
         }
       }
 
-      // 如果提供了 AbortSignal，传递给请求
-      if (hooks.signal) {
-        requestOptions.signal = hooks.signal;
-      }
+      // 组合信号：用户中断 + 空闲/整体超时
+      const reqSig = this._makeRequestSignal(hooks);
+      requestOptions.signal = reqSig.signal;
 
       let resp;
       try {
@@ -339,11 +402,16 @@ class Agent {
           requestOptions
         );
       } catch (error) {
-        if (error.name === 'AbortError' || error.code === 'ABORT_ERR') {
-          return { content: '（请求已中断）', usage: this.usage };
+        reqSig.dispose();
+        if (reqSig.isTimedOut()) {
+          throw new Error(`模型响应超时（${Math.round(this.streamIdleMs / 1000)} 秒无响应），已中止本次请求。可重试，或调低思考强度 / 换模型。`);
+        }
+        if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || reqSig.isUserAborted()) {
+          return { content: combinedText + '（请求已中断）', usage: this.usage };
         }
         throw error;
       }
+      reqSig.dispose();
       if (resp.usage) {
         this.usage.inputTokens += resp.usage.input_tokens || 0;
         this.usage.outputTokens += resp.usage.output_tokens || 0;
@@ -360,9 +428,17 @@ class Agent {
         }
         else if (block.type === 'tool_use') toolUses.push(block);
       }
+      const truncated = resp.stop_reason === 'max_tokens';
+      // 截断时 tool_use 参数可能不完整：丢弃这些块，只保留文本/思考块写入历史
+      let contentToPush = Array.isArray(resp.content) ? resp.content : [];
+      if (truncated && toolUses.length > 0) {
+        toolUses.length = 0;
+        contentToPush = contentToPush.filter(b => b && b.type !== 'tool_use');
+        if (hooks.onNotice) hooks.onNotice('\n⚠️ 工具调用参数被 max_tokens 截断，已丢弃不完整的调用并继续。');
+      }
       // 只有当返回了内容块时才写入历史，避免空 content 数组污染历史导致后续 400
-      if (Array.isArray(resp.content) && resp.content.length > 0) {
-        this.messages.push({ role: 'assistant', content: resp.content });
+      if (contentToPush.length > 0) {
+        this.messages.push({ role: 'assistant', content: contentToPush });
       }
       if (textOut && hooks.onText) hooks.onText(textOut);
 
@@ -376,13 +452,21 @@ class Agent {
         return { content: textOut || `（请求被安全策略拒绝${suffix}）`, usage: this.usage };
       }
 
-      // 被 max_tokens 截断时提示：历史已保留，直接输入「继续」即可接着往下做
-      if (resp.stop_reason === 'max_tokens' && hooks.onNotice) {
-        hooks.onNotice('\n⚠️ 输出被 max_tokens 截断（stop_reason=max_tokens），本轮内容可能不完整。直接输入「继续」即可接着输出，或调高 max_tokens。');
+      // 中标安全策略拒绝（已在上面处理）；输出被 max_tokens 截断且无工具调用：自动续写
+      if (truncated && toolUses.length === 0) {
+        combinedText += textOut;
+        if (autoContinues < this.maxAutoContinue) {
+          autoContinues++;
+          if (hooks.onNotice) hooks.onNotice(`\n↪ 输出达到 max_tokens 上限，正在自动继续（${autoContinues}/${this.maxAutoContinue}）…\n`);
+          this.messages.push({ role: 'user', content: '上一条回复因长度限制被截断。请从中断处直接继续输出剩余内容，不要重复已经输出的部分。' });
+          continue;
+        }
+        if (hooks.onNotice) hooks.onNotice(`\n⚠️ 输出被 max_tokens 截断，已连续自动续写 ${this.maxAutoContinue} 次，本轮到此为止。可输入「继续」接着输出。`);
+        return { content: combinedText, usage: this.usage };
       }
 
       if (toolUses.length === 0 || resp.stop_reason !== 'tool_use') {
-        return { content: textOut, usage: this.usage };
+        return { content: combinedText + textOut, usage: this.usage };
       }
 
       const toolResults = [];

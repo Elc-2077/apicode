@@ -196,8 +196,14 @@ class REPLDockUI {
       this.out.write('\x1b[?2004l' + RESET + '\x1b[?25h\x1b[?1049l');
     } catch (e) { /* ignore */ }
     this._lastRows = null;
+    const pendingConfirm = this.confirmState;
     this.confirmState = null;
+    if (pendingConfirm && typeof pendingConfirm.resolve === 'function') {
+      try { pendingConfirm.resolve('n'); } catch (e) { /* ignore */ }
+    }
+    const pr = this._pickResolve;
     this._pickResolve = null;
+    if (typeof pr === 'function') { try { pr(null); } catch (e) { /* ignore */ } }
     const er = this._effortResolve;
     this._effortResolve = null;
     this.effortState = null;
