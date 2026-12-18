@@ -45,7 +45,9 @@ class Agent {
     this.type = config.type || 'openai';
     this.model = config.model;
     this.rootDir = config.rootDir || process.cwd();
-    this.maxSteps = config.maxSteps || 25;
+    // 单轮工具循环上限：DeepSeek 等模型常一次只发一个工具调用，25 步很容易在做长任务时被截停
+    this.maxSteps = Number(config.maxSteps) > 0 ? Number(config.maxSteps) : (Number(process.env.APICODE_MAX_STEPS) > 0 ? Number(process.env.APICODE_MAX_STEPS) : 100);
+    this.maxEmptyRetries = Number.isFinite(Number(config.maxEmptyRetries)) ? Math.max(0, Number(config.maxEmptyRetries)) : 2;
     // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
     this.streamIdleMs = Number(config.streamIdleMs) > 0 ? Number(config.streamIdleMs) : 120000;
     // 输出被 max_tokens 截断时自动续写的次数
@@ -142,6 +144,7 @@ class Agent {
     const tools = toOpenAITools();
     let combinedText = '';       // 自动续写累计的正文
     let autoContinues = 0;
+    let emptyRetries = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
       // 发送前清洗历史，剔除可能残留的空助手消息（及其失去归属的 tool 消息），
@@ -310,6 +313,15 @@ class Agent {
 
       // 如果没有工具调用，返回结果
       if (toolCalls.length === 0) {
+        if (!String(finalText || '').trim() && emptyRetries < this.maxEmptyRetries) {
+          emptyRetries++;
+          if (hooks.onNotice) hooks.onNotice(`\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}/${this.maxEmptyRetries}）…\n`);
+          this.messages.push({ role: 'user', content: '上一条没有返回任何内容。请接着刚才的任务继续输出或调用工具。' });
+          continue;
+        }
+        if (!String(finalText || '').trim() && hooks.onNotice) {
+          hooks.onNotice('\n⚠️ 模型连续未返回内容，本轮已停止。可输入「继续」重试，或切换模型。');
+        }
         return { content: (combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
       }
 
@@ -366,7 +378,8 @@ class Agent {
         }
       }
     }
-    return { content: '（已达到最大步数上限，停止）', usage: this.usage };
+    if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。输入「继续」可接着执行剩余任务。`);
+    return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
   }
 
   async _runAnthropic(userMessage, hooks) {
@@ -374,6 +387,7 @@ class Agent {
     const tools = toAnthropicTools();
     let combinedText = '';
     let autoContinues = 0;
+    let emptyRetries = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
       const requestOptions = {
@@ -466,6 +480,15 @@ class Agent {
       }
 
       if (toolUses.length === 0 || resp.stop_reason !== 'tool_use') {
+        if (!String(textOut || '').trim() && emptyRetries < this.maxEmptyRetries) {
+          emptyRetries++;
+          if (hooks.onNotice) hooks.onNotice(`\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}/${this.maxEmptyRetries}）…\n`);
+          this.messages.push({ role: 'user', content: '上一条没有返回任何内容。请接着刚才的任务继续输出或调用工具。' });
+          continue;
+        }
+        if (!String(textOut || '').trim() && hooks.onNotice) {
+          hooks.onNotice('\n⚠️ 模型连续未返回内容，本轮已停止。可输入「继续」重试，或切换模型。');
+        }
         return { content: combinedText + textOut, usage: this.usage };
       }
 
@@ -501,7 +524,8 @@ class Agent {
       }
       this.messages.push({ role: 'user', content: toolResults });
     }
-    return { content: '（已达到最大步数上限，停止）', usage: this.usage };
+    if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。输入「继续」可接着执行剩余任务。`);
+    return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
   }
 
   clear() {

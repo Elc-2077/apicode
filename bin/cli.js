@@ -1927,11 +1927,12 @@ async function startDockREPL(config, engine) {
     sess.display.push({ role: 'user', text: userMessage });
     if (!sess.title) sess.title = makeTitle(userMessage);
     let assistantText = '';
+    let streamedAny = false;
 
     try {
       const res = await engine.sendMessage(userMessage, {
         signal: myAbort.signal,
-        onText: (text) => ui.stream(chalk.cyan(text)),
+        onText: (text) => { streamedAny = true; ui.stream(chalk.cyan(text)); },
         onReasoning: (text) => ui.streamReasoning(text),
         onNotice: (text) => ui.stream(chalk.yellow(text)),
         onToolStart: ({ name, args }) => ui.startTool({ name, args }),
@@ -1947,6 +1948,11 @@ async function startDockREPL(config, engine) {
         }
       });
       if (typeof res.content === 'string' && !assistantText) assistantText = res.content;
+      // 兜底：模型没有流式输出任何正文就直接返回了结果（如步数上限/空响应），也要显示出来
+      if (!streamedAny && typeof res.content === 'string' && res.content.trim() && !myAbort.signal.aborted) {
+        ui.endStream();
+        ui.print(chalk.cyan(res.content));
+      }
     } catch (error) {
       if (error.name !== 'AbortError' && error.code !== 'ABORT_ERR') {
         ui.endStream();
