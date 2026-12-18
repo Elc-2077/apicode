@@ -40,6 +40,29 @@ function toAnthropicTools() {
 }
 
 /**
+ * 限制并发数的 map：按顺序把任务交给最多 limit 个 worker 同时执行，结果顺序与输入一致。
+ */
+function mapWithConcurrency(items, limit, fn) {
+  const list = Array.isArray(items) ? items : [];
+  const n = list.length;
+  if (!n) return Promise.resolve([]);
+  const lim = Math.max(1, Math.min(n, Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : n));
+  const results = new Array(n);
+  let next = 0;
+  const workers = [];
+  for (let w = 0; w < lim; w++) {
+    workers.push((async () => {
+      while (true) {
+        const i = next++;
+        if (i >= n) return;
+        results[i] = await fn(list[i], i);
+      }
+    })());
+  }
+  return Promise.all(workers).then(() => results);
+}
+
+/**
  * 把 confirm 回调串行化：并行执行多个工具时，危险操作确认框一次只弹一个，
  * 用户按 a（本次全部同意）后，排队中的后续确认会直接通过。
  */
@@ -59,9 +82,14 @@ class Agent {
     this.type = config.type || 'openai';
     this.model = config.model;
     this.rootDir = config.rootDir || process.cwd();
-    // 单轮工具循环默认不设上限：一直等到模型给出最终回答（或用户按 Esc 中断）才结束本轮；
-    // 需要限制时可用 config.maxSteps 或环境变量 APICODE_MAX_STEPS 显式指定。
+    // 单轮工具循环默认不设上限（和单个工具调用一样，一直等到模型给出最终回答或用户按 Esc 中断）；
+    // 只有显式设置 config.maxSteps 或环境变量 APICODE_MAX_STEPS 时才限制轮数。
     this.maxSteps = Number(config.maxSteps) > 0 ? Number(config.maxSteps) : (Number(process.env.APICODE_MAX_STEPS) > 0 ? Number(process.env.APICODE_MAX_STEPS) : Infinity);
+    // 同一轮并行执行的工具数量默认不设上限（全部同时执行）；
+    // 只有显式设置 config.maxParallelTools 或环境变量 APICODE_MAX_PARALLEL_TOOLS 时才限制并发数。
+    this.maxParallelTools = Number(config.maxParallelTools) > 0
+      ? Math.floor(Number(config.maxParallelTools))
+      : (Number(process.env.APICODE_MAX_PARALLEL_TOOLS) > 0 ? Math.floor(Number(process.env.APICODE_MAX_PARALLEL_TOOLS)) : Infinity);
     // 空响应/只返回思考内容时自动继续，默认一直重试直到模型给出正文或工具调用
     this.maxEmptyRetries = Number.isFinite(Number(config.maxEmptyRetries)) ? Math.max(0, Number(config.maxEmptyRetries)) : Infinity;
     // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
@@ -372,7 +400,7 @@ class Agent {
       const imageDataCache = new Map(); // 缓存图像数据，避免重复读取
       const confirmSerial = serializeConfirm(hooks.confirm);
       const toolCtx = Object.assign({}, this._ctx(hooks), { confirm: confirmSerial });
-      const toolOutcomes = await Promise.all(toolCalls.map(async (call) => {
+      const toolOutcomes = await mapWithConcurrency(toolCalls, this.maxParallelTools, async (call) => {
         let args = {};
         try { args = JSON.parse(call.function.arguments || '{}'); } catch (e) { args = {}; }
         const callId = call.id || call.function.name;
@@ -380,7 +408,7 @@ class Agent {
         const result = await executeTool(call.function.name, args, toolCtx);
         if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: call.function.name, result });
         return { call, result };
-      }));
+      });
 
       for (const { call, result } of toolOutcomes) {
         // 处理图像结果 - OpenAI 需要特殊格式
@@ -554,13 +582,13 @@ class Agent {
       const toolResults = [];
       const confirmSerial = serializeConfirm(hooks.confirm);
       const toolCtx = Object.assign({}, this._ctx(hooks), { confirm: confirmSerial });
-      const toolOutcomes = await Promise.all(toolUses.map(async (tu) => {
+      const toolOutcomes = await mapWithConcurrency(toolUses, this.maxParallelTools, async (tu) => {
         const callId = tu.id || tu.name;
         if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: tu.name, args: tu.input });
         const result = await executeTool(tu.name, tu.input || {}, toolCtx);
         if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: tu.name, result });
         return { tu, result };
-      }));
+      });
 
       for (const { tu, result } of toolOutcomes) {
         // 处理图像结果 - Anthropic 原生支持
