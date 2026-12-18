@@ -210,6 +210,19 @@ class REPLDockUI {
    * 跨 chunk 被拆开的起始 / 结束标记都能拼接识别。
    */
   _interceptStdin(chunk) {
+    // 排障开关：APICODE_INPUT_DEBUG=1 时把「非单字符」的原始 stdin 片段记到
+    // ~/.api-usage-tracker/input-debug.log（拖拽时看有没有字节进来；普通单键输入不记录）
+    if (process.env.APICODE_INPUT_DEBUG) {
+      try {
+        const sDbg = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+        if (sDbg.length > 1 || sDbg.includes('\x1b')) {
+          const fsD = require('fs'), pathD = require('path'), osD = require('os');
+          const fD = pathD.join(osD.homedir(), '.api-usage-tracker', 'input-debug.log');
+          fsD.mkdirSync(pathD.dirname(fD), { recursive: true });
+          fsD.appendFileSync(fD, new Date().toISOString() + ' ' + JSON.stringify(sDbg) + '\n');
+        }
+      } catch (e) { /* ignore */ }
+    }
     const rest = this._handleRawStdin(chunk);
     if (rest && rest.length && typeof this._origOnStdin === 'function') {
       try { this._origOnStdin(rest); } catch (e) { /* ignore */ }

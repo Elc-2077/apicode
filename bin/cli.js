@@ -1327,7 +1327,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('            /style neko → 🐱 猫娘模式（只改说话语气，代码能力不变）'));
       ui.print(chalk.gray('            /style code → 切回默认技术风格'));
       ui.print(chalk.gray('  /skills - 技能状态（/skills <名称> 加载、/skills all 重扫列表）'));
-      ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开并恢复上下文）'));
+      ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开；列表顶部可「回到会话」；/history back 返回上一个会话）'));
       ui.print(chalk.gray('  /exit   - 返回对话界面（不清空会话，可继续聊）'));
       ui.print(chalk.gray('  /quit   - 退出 apicode（同 Ctrl+C）'));
       ui.print(chalk.gray('  提示：输入 / 弹出技能搜索面板，可搜索全部 ' + engine.getSkills().length + ' 个技能'));
@@ -1671,6 +1671,7 @@ async function startDockREPL(config, engine) {
 
   // ── 历史会话持久化：每条普通消息后自动落盘，/history 可回放并恢复上下文 ──
   let currentSession = null;
+  const sessionStack = [];   // 切换会话的历史栈（/history 顶部「回到会话」按它来回切换）
   function ensureSession() {
     if (!currentSession) {
       const now = Date.now();
@@ -1777,33 +1778,71 @@ async function startDockREPL(config, engine) {
         return;
       }
       let chosen = null;
+      let backId = '';
       const key = String(arg || '').trim();
-      if (key) {
+      if (key && /^(back|prev|return|返回)$/i.test(key)) {
+        const top = sessionStack[sessionStack.length - 1];
+        if (!top) { ui.showInfo('没有可返回的上一个会话'); return; }
+        backId = top.id;
+      } else if (key) {
         if (/^\d+$/.test(key) && sessions[Number(key) - 1]) chosen = sessions[Number(key) - 1];
         else chosen = sessions.find(s => s.id === key) || sessions.find(s => s.id.startsWith(key));
         if (!chosen) { ui.showError('找不到历史会话: ' + key); return; }
       } else {
-        const items = sessions.map(s => ({
-          type: 'choice',
-          id: s.id,
-          label: `${formatTime(s.updatedAt)}  ${s.title}`,
-          desc: `${s.turns} 轮 · ${s.model || '未知模型'}${s.preview ? ' · ' + s.preview : ''}`
-        }));
+        const items = [];
+        if (sessionStack.length) {
+          const top = sessionStack[sessionStack.length - 1];
+          items.push({
+            type: 'choice',
+            id: '__back__',
+            label: `↩ 回到会话：${top.title || '（未命名）'}`,
+            desc: '返回切换前正在进行的会话（可来回切换）'
+          });
+        }
+        for (const s of sessions) {
+          const isCur = currentSession && currentSession.id === s.id;
+          items.push({
+            type: 'choice',
+            id: s.id,
+            label: `${formatTime(s.updatedAt)}  ${s.title}${isCur ? '（当前）' : ''}`,
+            desc: `${s.turns} 轮 · ${s.model || '未知模型'}${s.preview ? ' · ' + s.preview : ''}`
+          });
+        }
         const it = await ui.pick(items, '历史对话 · ↑↓ 选择 · Enter 或数字打开并恢复 · Esc 取消 · 可点击');
         if (!it) { ui.showInfo('已取消'); return; }
-        chosen = sessions.find(s => s.id === it.id);
+        if (it.id === '__back__') backId = sessionStack[sessionStack.length - 1].id;
+        else chosen = sessions.find(s => s.id === it.id);
       }
-      if (!chosen) return;
-      const full = loadSession(chosen.id);
-      if (!full) { ui.showError('读取历史会话失败: ' + chosen.id); return; }
-      persistSession();
+      let targetId = backId;
+      if (backId) {
+        while (sessionStack.length && sessionStack[sessionStack.length - 1].id === backId) sessionStack.pop();
+      } else if (chosen) {
+        targetId = chosen.id;
+      }
+      if (!targetId) return;
+      if (currentSession && currentSession.id === targetId) {
+        ui.showInfo('当前就在这个会话中');
+        return;
+      }
+      const full = loadSession(targetId);
+      if (!full) { ui.showError('读取历史会话失败: ' + targetId); return; }
+      const label = (chosen && chosen.title) || full.title || '（未命名）';
+      const turns = (chosen && chosen.turns) || (full.display || []).filter(d => d.role === 'user').length;
+      // 先把当前会话存盘并入栈，之后可用 /history 顶部的「回到会话」切回来
+      if (persistSession() && currentSession) {
+        const curTitle = currentSession.title || '（未命名）';
+        if (!sessionStack.length || sessionStack[sessionStack.length - 1].id !== currentSession.id) {
+          sessionStack.push({ id: currentSession.id, title: curTitle });
+          if (sessionStack.length > 20) sessionStack.shift();
+        }
+      }
       currentSession = {
-        id: full.id, title: full.title || chosen.title, model: config.model, cwd: full.cwd || process.cwd(),
+        id: full.id, title: label, model: config.model, cwd: full.cwd || process.cwd(),
         createdAt: full.createdAt || Date.now(), updatedAt: Date.now(),
         messages: full.messages.slice(), display: full.display.slice()
       };
       ui.endStream();
-      ui.print(chalk.magenta(`── 历史对话 ${full.id} · ${formatTime(full.updatedAt)} · ${chosen.turns} 轮 · ${full.model || '未知模型'} ──`));
+      ui.print(chalk.magenta(`── ${backId ? '回到会话' : '历史对话'} ${full.id} · ${formatTime(full.updatedAt)} · ${turns} 轮 · ${full.model || '未知模型'} ──`));
       for (const d of full.display.slice(-60)) {
         const text = String(d && d.text != null ? d.text : '');
         if (!text) continue;
@@ -1813,12 +1852,13 @@ async function startDockREPL(config, engine) {
       }
       ui.print(chalk.magenta('────────────────────────────────────────'));
       const ok = typeof engine.loadMessages === 'function' ? engine.loadMessages(full.messages) : false;
-      if (ok) ui.showInfo(`已恢复历史对话「${chosen.title}」（${chosen.turns} 轮），可直接继续输入消息`);
+      if (ok) ui.showInfo(`已恢复会话「${label}」（${turns} 轮），可直接继续输入消息；/history 顶部可回到刚才的会话`);
       else ui.showInfo('该会话只有回放记录，没有可恢复的上下文');
     },
     resetSession: () => {
       persistSession();
       currentSession = null;
+      sessionStack.length = 0;
     },
     pickModel: async () => {
       ui.setBusy(true, '获取模型列表');
