@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.2**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.3**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -488,6 +488,15 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.20.3 新增能力（跨平台沙箱加固 · PR 评审意见处理 · 内联 diff 逐块接受/拒绝）
+
+- **Linux bubblewrap 加固**：只读根文件系统，仅项目根与临时目录可写；独立 IPC / UTS / PID 命名空间；默认 `--unshare-net` 禁网（`sandboxNetwork: true` 放开）
+- **macOS seatbelt 加固**：默认 `(deny network*)`，写白名单覆盖项目根、`/private/tmp`、`/private/var/folders` 及自定义临时目录
+- **沙箱探测**：实际运行 `bwrap` / `sandbox-exec` 探测可用性（user namespace 被禁用或策略禁用时给出原因）；`sandbox=on` 探测失败拒绝执行，`auto` 回退软沙箱；新增 `apicode sandbox [--mode] [--network] [--json]` 查看当前沙箱状态
+- **PR 评审意见**：`apicode pr-fix` 读取 reviews、行内 review comments 与普通评论（过滤机器人）；检查全绿但有未处理评审时也会调用 Agent 逐条修复
+- **逐条回复**：`--reply` 在修复推送后逐条回复评审（行内评论走 replies 接口，其余合并回复）；`--no-reviews` 关闭评审处理；`--dry-run` 展示待处理评审
+- **内联 diff 评审**：会话界面每个 hunk 带 `[接受]` `[拒绝]` 按钮——拒绝立即从文件回退该块并保留其余已接受改动，再点接受可恢复；文件头实时显示有效 `+N -N` 与已拒绝块数
 
 ## v1.20.2 新增能力（会话界面内联 diff · AI 修改代码实时可见）
 

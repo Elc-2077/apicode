@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install']);
+const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install']);
 
 function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
 
@@ -320,6 +320,8 @@ async function runPrFixCli(argv) {
       pollMs: pollMs ? Number(pollMs) : undefined,
       dryRun: has('--dry-run'),
       skipPush: has('--no-push'),
+      handleReviews: !has('--no-reviews'),
+      reply: has('--reply'),
       commitMessage: flagValue(rest, '--message') || undefined,
       log
     });
@@ -388,11 +390,31 @@ async function runVisualCli(argv) {
   return r.changed ? 1 : 0;
 }
 
+/**
+ * apicode sandbox [--mode auto|on|off|soft] [--network] [--json]
+ * 查看当前平台的命令沙箱状态（Linux bwrap / macOS sandbox-exec / Windows AppContainer）。
+ */
+async function runSandboxCli(argv) {
+  const sb = require('./sandbox');
+  const rest = argv.slice(1);
+  const has = (n) => rest.includes(n);
+  const mode = flagValue(rest, '--mode') || 'auto';
+  const s = sb.createSandbox({ mode, rootDir: process.cwd(), allowNetwork: has('--network') || undefined, probe: has('--no-probe') ? () => true : undefined });
+  const info = { platform: process.platform, mode: s.mode, kind: s.kind, reason: s.reason, systemLevel: !['none', 'soft'].includes(s.kind) };
+  if (has('--json')) { console.log(JSON.stringify(info, null, 2)); return 0; }
+  console.log(`平台：${info.platform}`);
+  console.log(`模式：${info.mode} · 沙箱类型：${info.kind}${info.systemLevel ? '（系统级隔离）' : '（非系统级）'}`);
+  console.log(`说明：${info.reason}`);
+  if (info.kind === 'none' && info.mode !== 'off') console.log('提示：Linux 安装 bubblewrap（bwrap），macOS 使用系统自带 sandbox-exec，Windows 使用 PowerShell AppContainer。');
+  return 0;
+}
+
 async function run(argv) {
   const cmd = String(argv[0] || '').toLowerCase();
   if (cmd === 'skill' || cmd === 'skills') return runSkillCli(argv);
   if (cmd === 'plugin' || cmd === 'plugins') return runPluginCli(argv);
   if (cmd === 'create') return runCreateCli(argv);
+  if (cmd === 'sandbox') return runSandboxCli(argv);
   if (cmd === 'pr-fix' || cmd === 'prfix') return runPrFixCli(argv);
   if (cmd === 'visual') return runVisualCli(argv);
   if (cmd === 'bench') return runBenchCli(argv);

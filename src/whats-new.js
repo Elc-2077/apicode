@@ -36,6 +36,18 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.3',
+    title: '跨平台沙箱加固 · PR 评审意见处理 · 内联 diff 逐块接受/拒绝',
+    items: [
+      { tag: '跨平台沙箱', text: 'Linux bubblewrap 加固：只读根文件系统、仅项目根与临时目录可写、独立 IPC/UTS/PID 命名空间，默认 --unshare-net 禁网（sandboxNetwork 可放开）' },
+      { tag: '跨平台沙箱', text: 'macOS sandbox-exec 的 seatbelt 配置默认 (deny network*)，写白名单覆盖项目根、/private/tmp、/private/var/folders 及自定义临时目录' },
+      { tag: '跨平台沙箱', text: '新增 bwrap / sandbox-exec 实际可用性探测（user namespace 被禁用或策略禁用时自动识别并给出原因）；sandbox=on 探测失败拒绝执行，auto 回退软沙箱；新增 apicode sandbox 命令查看当前平台沙箱状态（--json）' },
+      { tag: 'PR 评审', text: 'apicode pr-fix 现在同时处理 PR 评审意见：读取 reviews、行内 review comments 与普通评论（过滤机器人），检查全绿但有未处理意见时也会调用 Agent 逐条修复' },
+      { tag: 'PR 评审', text: '新增 --reply 修复推送后逐条回复评审（行内评论走 replies 接口，其余合并回复）；--no-reviews 可关闭评审处理；--dry-run 展示待处理评审意见' },
+      { tag: '内联 diff 评审', text: '会话界面的每个 diff hunk 带 [接受] [拒绝] 按钮：点击「拒绝」立即从文件回退该块（保留其余已接受改动），再点「接受」恢复；文件头实时显示有效增删行数与已拒绝块数' }
+    ]
+  },
+  {
     version: '1.20.2',
     title: '会话界面内联 diff · AI 修改代码实时可见',
     items: [

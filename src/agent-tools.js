@@ -610,7 +610,7 @@ async function executeTool(name, args, ctx = {}) {
       if (oldS === newS) return;
       const label = path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p);
       const diff = unifiedDiff(oldS, newS, { label, maxLines: 400 });
-      if (diff) ctx._diffs.push({ path: label, diff });
+      if (diff) ctx._diffs.push({ path: label, diff, absPath: p, oldText: oldS, newText: newS });
     } catch (e) { /* 记录 diff 失败不影响主流程 */ }
   };
   const readOld = (p) => { try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''; } catch (e) { return ''; } };

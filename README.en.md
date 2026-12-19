@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.2**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.3**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,15 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.3 (Hardened cross-platform sandbox · PR review comments · per-hunk accept/reject)
+
+- **Hardened Linux bubblewrap**: read-only root filesystem, writable only for the project root and temp dir; separate IPC / UTS / PID namespaces; network blocked via `--unshare-net` by default (`sandboxNetwork: true` to allow)
+- **Hardened macOS seatbelt**: `(deny network*)` by default; write allowlist covers the project root, `/private/tmp`, `/private/var/folders` and a custom temp dir
+- **Sandbox probing**: actually runs `bwrap` / `sandbox-exec` to check availability (reports why when user namespaces or policies block it); `sandbox=on` refuses to run if probing fails, `auto` falls back to the soft sandbox; new `apicode sandbox [--mode] [--network] [--json]` command
+- **PR review comments**: `apicode pr-fix` now reads reviews, inline review comments and issue comments (bots filtered); when checks are green but reviews are pending it still asks the agent to address them
+- **Replies**: `--reply` replies to each review after pushing the fix (inline comments via the replies API, others combined); `--no-reviews` disables review handling; `--dry-run` lists pending reviews
+- **Inline diff review**: every hunk in the chat UI has `[接受]` / `[拒绝]` buttons — rejecting immediately reverts that hunk in the file while keeping accepted ones, accepting restores it; the file header shows live `+N -N` and rejected-hunk count
 
 ## What's new in v1.20.2 (Inline diff in the chat UI · see code changes as they happen)
 

@@ -24,6 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { spawnSync } = require('child_process');
 
 const SECRET_ENV_RE = /(API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|COOKIE|SESSION)/i;
 
@@ -75,28 +76,60 @@ function whichSync(bin, env) {
   return null;
 }
 
+const _probeCache = new Map();
+
+/**
+ * 实际探测系统级沙箱是否可用（Linux 上 bwrap 存在但禁用 user namespace 时会失败；
+ * macOS 上 sandbox-exec 也可能被策略禁用）。opts.probe 可注入替代实现（测试用）。
+ */
+function probeSandboxTool(kind, toolPath, opts = {}) {
+  if (typeof opts.probe === 'function') {
+    try { return !!opts.probe(kind, toolPath); } catch (e) { return false; }
+  }
+  if (process.env.APICODE_SANDBOX_NO_PROBE === '1') return true;
+  const key = kind + '|' + toolPath;
+  if (_probeCache.has(key)) return _probeCache.get(key);
+  let ok = false;
+  try {
+    if (kind === 'bwrap') {
+      const r = spawnSync(toolPath, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', '/bin/true'], { timeout: 3000, stdio: 'ignore', windowsHide: true });
+      ok = r.status === 0;
+    } else if (kind === 'sandbox-exec') {
+      const r = spawnSync(toolPath, ['-p', '(version 1)(allow default)', '/usr/bin/true'], { timeout: 3000, stdio: 'ignore', windowsHide: true });
+      ok = r.status === 0;
+    }
+  } catch (e) { ok = false; }
+  _probeCache.set(key, ok);
+  return ok;
+}
+
 /** 探测当前平台可用的系统级沙箱工具 */
 function detectSandboxTools(opts = {}) {
   const platform = opts.platform || process.platform;
   const which = opts.which || whichSync;
+  const doProbe = opts.probe !== undefined || process.env.APICODE_SANDBOX_NO_PROBE !== '1';
   if (platform === 'linux') {
     const bwrap = which('bwrap');
-    return { kind: bwrap ? 'bwrap' : 'none', path: bwrap || '', platform };
+    if (!bwrap) return { kind: 'none', path: '', platform, reason: '未找到 bwrap（可安装 bubblewrap）' };
+    if (doProbe && !probeSandboxTool('bwrap', bwrap, opts)) return { kind: 'none', path: bwrap, platform, reason: 'bwrap 探测失败（可能未启用 user namespace，可设置 APICODE_SANDBOX_NO_PROBE=1 跳过探测）' };
+    return { kind: 'bwrap', path: bwrap, platform };
   }
   if (platform === 'darwin') {
     const se = which('sandbox-exec') || '/usr/bin/sandbox-exec';
     let ok = !!which('sandbox-exec');
     try { ok = ok || fs.existsSync('/usr/bin/sandbox-exec'); } catch (e) { /* ignore */ }
-    return { kind: ok ? 'sandbox-exec' : 'none', path: se, platform };
+    if (!ok) return { kind: 'none', path: '', platform, reason: '未找到 sandbox-exec' };
+    if (doProbe && !probeSandboxTool('sandbox-exec', se, opts)) return { kind: 'none', path: se, platform, reason: 'sandbox-exec 探测失败（可能被系统策略禁用）' };
+    return { kind: 'sandbox-exec', path: se, platform };
   }
   if (platform === 'win32') {
     const ps = which('powershell') || which('powershell.exe') || which('pwsh');
-    if (!ps) return { kind: 'none', path: '', platform };
+    if (!ps) return { kind: 'none', path: '', platform, reason: '未找到 PowerShell' };
     // Win10 1803+ / Win11 支持 AppContainer（userenv!CreateAppContainerProfile）；可用环境变量或 opts 强制退回 Job Object
     const noFs = opts.winFsIsolation === false || process.env.APICODE_SANDBOX_WIN_FS === '0';
     return { kind: noFs ? 'win-job' : 'win-appcontainer', path: ps, platform };
   }
-  return { kind: 'none', path: '', platform };
+  return { kind: 'none', path: '', platform, reason: '当前平台没有可用的系统级沙箱' };
 }
 
 /** 构造 Windows Job Object 沙箱的 PowerShell 参数（纯函数，便于测试） */
@@ -141,27 +174,31 @@ function winAppContainerArgs(command, opts = {}) {
   return args;
 }
 
-/** 生成 macOS seatbelt profile */
-function seatbeltProfile(rootDir) {
+/** 生成 macOS seatbelt profile：读不限，写仅限项目根与临时目录；默认禁止网络（allowNetwork=true 放开） */
+function seatbeltProfile(rootDir, opts = {}) {
   const root = String(rootDir || process.cwd()).replace(/\\/g, '/').replace(/"/g, '\\"');
-  return [
+  const tmp = String(opts.tmpDir || os.tmpdir() || '/tmp').replace(/\\/g, '/').replace(/"/g, '\\"');
+  const lines = [
     '(version 1)',
     '(allow default)',
     '(deny file-write*)',
-    '(allow file-write* (subpath "/private/tmp") (subpath "/tmp") (subpath "/dev/null") (literal "/dev/null"))',
+    '(allow file-write* (subpath "/private/tmp") (subpath "/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/dtracehelper"))',
     `(allow file-write* (subpath "${root}"))`
-  ].join(' ');
+  ];
+  if (tmp && tmp !== '/tmp' && tmp !== '/private/tmp' && !tmp.startsWith('/private/var/folders')) lines.push(`(allow file-write* (subpath "${tmp}"))`);
+  if (opts.allowNetwork !== true) lines.push('(deny network*)');
+  return lines.join(' ');
 }
 
-/** 构造 bwrap 参数（纯函数，便于测试） */
+/** 构造 bwrap 参数（纯函数，便于测试）：只读根文件系统 + 项目根 / 临时目录可写 + 独立 IPC/UTS/PID，默认无网络 */
 function bwrapArgs(command, opts = {}) {
   const rootDir = path.resolve(opts.rootDir || process.cwd());
   const tmpDir = opts.tmpDir || os.tmpdir();
-  const args = ['--die-with-parent', '--ro-bind', '/', '/'];
+  const args = ['--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-ipc', '--unshare-uts', '--unshare-pid'];
   // 只读根之上，把项目根与临时目录重新绑定为可写
   args.push('--bind', rootDir, rootDir);
   args.push('--bind', tmpDir, tmpDir);
-  if (opts.allowNetwork === false) args.push('--unshare-net');
+  if (opts.allowNetwork !== true) args.push('--unshare-net');
   args.push('--chdir', opts.cwd || rootDir);
   args.push('--', '/bin/sh', '-c', String(command));
   return args;
@@ -181,10 +218,10 @@ function createSandbox(opts = {}) {
     if (mode === 'soft') kind = 'soft';
     else {
       const det = (opts.hasBwrap !== undefined || opts.hasSandboxExec !== undefined || opts.hasWinJob !== undefined || opts.hasWinAppContainer !== undefined)
-        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : ((opts.hasWinAppContainer && platform === 'win32') ? 'win-appcontainer' : ((opts.hasWinJob && platform === 'win32') ? 'win-job' : 'none')), path: '' }
-        : detectSandboxTools({ platform, which: opts.which, winFsIsolation: opts.winFsIsolation });
+        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : ((opts.hasWinAppContainer && platform === 'win32') ? 'win-appcontainer' : ((opts.hasWinJob && platform === 'win32') ? 'win-job' : 'none')), path: '', reason: '' }
+        : detectSandboxTools({ platform, which: opts.which, probe: opts.probe, winFsIsolation: opts.winFsIsolation });
       if (det.kind !== 'none') kind = det.kind;
-      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec / PowerShell AppContainer），sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
+      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec / PowerShell AppContainer）' + (det.reason ? '：' + det.reason : '') + '，sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
       else kind = 'soft';
     }
   }
@@ -203,7 +240,7 @@ function createSandbox(opts = {}) {
         return { command: exe, args, shell: false, env, sandboxed: true };
       }
       if (kind === 'sandbox-exec') {
-        const profile = seatbeltProfile(rootDir);
+        const profile = seatbeltProfile(rootDir, { allowNetwork: opts.allowNetwork === true, tmpDir: opts.tmpDir });
         return { command: opts.sandboxExecPath || '/usr/bin/sandbox-exec', args: ['-p', profile, '/bin/sh', '-c', cmd], shell: false, env, sandboxed: true };
       }
       if (kind === 'win-appcontainer') {
@@ -227,4 +264,4 @@ function createSandbox(opts = {}) {
   };
 }
 
-module.exports = { createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, winAppContainerArgs, appContainerName, sanitizeEnv, isDangerousCommand, detectSandboxTools, SECRET_ENV_RE, DANGEROUS_PATTERNS };
+module.exports = { createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, winAppContainerArgs, appContainerName, sanitizeEnv, isDangerousCommand, detectSandboxTools, probeSandboxTool, SECRET_ENV_RE, DANGEROUS_PATTERNS };

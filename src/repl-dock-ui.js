@@ -21,6 +21,8 @@
  */
 
 const chalk = require('chalk');
+const fs = require('fs');
+const hunkReview = require('./hunk-review');
 const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 const skillPanel = require('./skill-panel');
 const fileCompletion = require('./tui/file-completion');
@@ -594,6 +596,11 @@ class REPLDockUI {
     blk.resultText = String(ev && ev.result != null ? ev.result : '');
     blk.diffs = Array.isArray(ev && ev.diffs) ? ev.diffs : null;
     if (blk.diffs && blk.diffs.length) {
+      // 内联 diff 评审：为每条改动构建可逐块接受 / 拒绝的 change set
+      blk.changes = blk.diffs.map(d => {
+        if (!d || d.oldText == null || d.newText == null) return null;
+        try { return hunkReview.buildChangeSet({ path: d.path, absPath: d.absPath, oldText: d.oldText, newText: d.newText }); } catch (e) { return null; }
+      });
       let add = 0, del = 0;
       for (const d of blk.diffs) {
         for (const l of String((d && d.diff) || '').split('\n')) {
@@ -602,6 +609,7 @@ class REPLDockUI {
         }
       }
       blk.diffStat = { add, del };
+      blk.rev = 0;
     }
     blk.done = true;
     if (this._tool === blk) this._tool = null;
@@ -625,14 +633,58 @@ class REPLDockUI {
     }
     sum += styleText(' · ' + act, { fg: PAL.faint });
     const out = [sum];
-    // 内联 diff：文件改动直接显示在对话里（不折叠），红删绿增
+    // 内联 diff：文件改动直接显示在对话里（不折叠），红删绿增；可逐块「接受 / 拒绝」
     if (blk.diffs && blk.diffs.length) {
       const bodyW = Math.max(4, W - 2);
       const prefix = styleText('│ ', { fg: PAL.faint });
       let rowsLeft = 80;
       let truncated = false;
-      for (const d of blk.diffs) {
+      const hits = [];
+      blk._hits = hits;
+      const pushLine = (styled) => {
+        const wrapped = wrapAnsi(styled, bodyW);
+        for (const l of wrapped) { out.push(prefix + l); rowsLeft--; }
+      };
+      for (let di = 0; di < blk.diffs.length; di++) {
+        const d = blk.diffs[di];
         if (truncated || rowsLeft <= 0) { truncated = true; break; }
+        const change = blk.changes ? blk.changes[di] : null;
+        if (change && change.hunks && change.hunks.length) {
+          const stats = hunkReview.changeStats(change);
+          pushLine(styleText(`✎ ${d.path || change.path} `, { fg: PAL.text, bold: true }) +
+            styleText(`+${stats.add}`, { fg: PAL.green }) + styleText(' ', { fg: PAL.faint }) + styleText(`-${stats.del}`, { fg: PAL.red }) +
+            (stats.rejected ? styleText(`  · 已拒绝 ${stats.rejected}/${stats.total} 块`, { fg: PAL.faint }) : ''));
+          for (let j = 0; j < change.hunks.length; j++) {
+            if (rowsLeft <= 0) { truncated = true; break; }
+            const h = change.hunks[j];
+            const acc = change.accepted[j] !== false;
+            const accText = acc ? '[接受✓]' : '[接受]';
+            const rejText = acc ? '[拒绝]' : '[拒绝✓]';
+            const hdr = `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`;
+            const hdrIdx = out.length;
+            let col = 0;
+            const payload = { blkId: blk.id, file: di, hunk: j };
+            hits.push({ line: hdrIdx, x1: 3 + col, x2: 3 + col + visWidth(accText) - 1, kind: 'hunk-accept', payload });
+            col += visWidth(accText) + 1;
+            hits.push({ line: hdrIdx, x1: 3 + col, x2: 3 + col + visWidth(rejText) - 1, kind: 'hunk-reject', payload });
+            pushLine(styleText(accText, acc ? { fg: PAL.green, bold: true } : { fg: PAL.dim }) + ' ' +
+              styleText(rejText, acc ? { fg: PAL.dim } : { fg: PAL.red, bold: true }) + ' ' +
+              styleText(hdr, { fg: PAL.cyan }));
+            for (const l of h.lines) {
+              if (rowsLeft <= 0) { truncated = true; break; }
+              const raw = l.type + l.text;
+              const styled = !acc ? styleText(raw, { fg: PAL.faint })
+                : l.type === '+' ? styleText(raw, { fg: PAL.green })
+                  : l.type === '-' ? styleText(raw, { fg: PAL.red })
+                    : styleText(raw, { fg: PAL.dim });
+              pushLine(styled);
+            }
+            if (truncated) break;
+          }
+          if (truncated) break;
+          continue;
+        }
+        // 无 change set（旧事件）：按原始 diff 行渲染
         const lines = String((d && d.diff) || '').split('\n').filter(l => !l.startsWith('--- ') && !l.startsWith('+++ '));
         let add = 0, del = 0;
         for (const l of lines) {
@@ -717,6 +769,46 @@ class REPLDockUI {
     if (this.scroll > 0 && delta) {
       this.scroll = Math.max(0, Math.min(this._maxScroll(W, H), this.scroll + delta));
     }
+    this._dirty = true;
+    return true;
+  }
+
+  /**
+   * 内联 diff 评审：接受 / 拒绝某个 hunk。
+   * 拒绝 = 从旧文本出发只应用其余已接受的块，并立即写回文件；接受 = 重新纳入。
+   */
+  _hunkDecision(payload, accept) {
+    if (!payload) return false;
+    const blk = this._blocks.get(payload.blkId);
+    if (!blk || !Array.isArray(blk.changes)) return false;
+    const change = blk.changes[payload.file];
+    if (!change || !change.hunks || !change.hunks[payload.hunk]) return false;
+    const flags = change.accepted.slice();
+    flags[payload.hunk] = accept !== false;
+    const res = hunkReview.applyHunkDecisions(change, flags);
+    if (!res || !res.ok) {
+      if (this._toast) this._toast('无法应用该块：' + ((res && res.error) || '未知错误'));
+      return false;
+    }
+    if (change.absPath) {
+      try {
+        fs.writeFileSync(change.absPath, res.content, 'utf-8');
+      } catch (e) {
+        if (this._toast) this._toast('写回文件失败：' + e.message);
+        return false;
+      }
+    }
+    change.accepted = flags;
+    blk.rev = (blk.rev || 0) + 1;
+    // 统计整条工具调用的有效增删
+    let add = 0, del = 0;
+    for (const c of blk.changes) {
+      if (!c) continue;
+      const s = hunkReview.changeStats(c);
+      add += s.add; del += s.del;
+    }
+    blk.diffStat = { add, del };
+    this._invalidateBlock(blk);
     this._dirty = true;
     return true;
   }
@@ -1054,14 +1146,17 @@ class REPLDockUI {
       }
       if (src && typeof src === 'object' && src.__tool) {
         const blk = this._blocks.get(src.__tool);
-        const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.resultText}` : '';
+        const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.resultText}|${blk.rev || 0}` : '';
         if (!ent || ent.src !== src || ent.key !== key) {
           ent = { src, key, lines: blk ? this._toolLines(blk, W) : [] };
           this._wrapCache[i] = ent;
         }
+        const hitSpecs = (blk && Array.isArray(blk._hits)) ? blk._hits : [];
         for (let k = 0; k < ent.lines.length; k++) {
-          flat.push(ent.lines[k]);
-          meta.push(k === 0 && blk ? { kind: 'reasoning-toggle', id: blk.id } : null);
+          const lineHits = hitSpecs.filter(h => h.line === k).map(h => ({ x1: h.x1, x2: h.x2, kind: h.kind, payload: h.payload }));
+          if (k === 0 && blk) meta.push({ kind: 'reasoning-toggle', id: blk.id, hits: lineHits });
+          else if (lineHits.length) meta.push({ hits: lineHits });
+          else meta.push(null);
         }
         continue;
       }
@@ -1267,6 +1362,9 @@ class REPLDockUI {
       const m = this._wrappedMeta[li];
       if (m && m.kind === 'reasoning-toggle') {
         tHits.push({ x1: 1, y1: r + 1, x2: W, y2: r + 1, kind: 'reasoning-toggle', payload: m.id });
+      }
+      if (m && Array.isArray(m.hits)) {
+        for (const h of m.hits) tHits.push({ x1: h.x1, y1: r + 1, x2: h.x2, y2: r + 1, kind: h.kind, payload: h.payload });
       }
     }
 
@@ -1842,6 +1940,11 @@ class REPLDockUI {
     // 折叠的思考链摘要：点击展开 / 收起（流式思考中也允许点开）
     if (hit && hit.kind === 'reasoning-toggle') {
       this.toggleReasoning(hit.payload);
+      return;
+    }
+    // 内联 diff 的 hunk 评审：点「接受 / 拒绝」立即生效（不需要等当前回合结束）
+    if (hit && (hit.kind === 'hunk-accept' || hit.kind === 'hunk-reject')) {
+      this._hunkDecision(hit.payload, hit.kind === 'hunk-accept');
       return;
     }
     if (this.busy) return;
