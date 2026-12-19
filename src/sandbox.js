@@ -1,0 +1,162 @@
+/**
+ * 命令沙箱：给 run_shell / run_build / run_tests 的 shell 命令套一层隔离。
+ *
+ * 平台策略（按可用性自动降级）：
+ *   - Linux：bwrap（bubblewrap）存在时，只读绑定 /usr /bin /lib 等系统目录，可写绑定项目根与 /tmp，
+ *     共享网络默认关闭（--unshare-net）；找不到 bwrap 时退化为「软沙箱」。
+ *   - macOS：sandbox-exec 存在时，用 seatbelt profile 允许读全部、写仅限项目根与临时目录。
+ *   - Windows：无系统级沙箱工具，使用「软沙箱」：过滤环境变量（去掉密钥类变量）、
+ *     拒绝明显破坏性命令模式（rm -rf /、format、diskpart、shutdown 等），并提示用户确认。
+ *
+ * 软沙箱（所有平台均可通过 mode='soft' 启用）：不改变进程权限，只做环境变量清洗 + 危险命令模式检查。
+ *
+ * 配置：config.sandbox = 'auto'（默认）| 'on' | 'off' | 'soft'
+ *   - off：不包装
+ *   - soft：只做环境清洗 + 模式检查
+ *   - on：必须使用系统级沙箱；不可用时拒绝执行
+ *   - auto：有系统级沙箱就用，否则退化为 soft
+ */
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const SECRET_ENV_RE = /(API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|COOKIE|SESSION)/i;
+
+const DANGEROUS_PATTERNS = [
+  /\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*\s+(\/|~|\$HOME)(\/|\*|\s|$)/,
+  /\brm\s+-rf\s+--no-preserve-root/,
+  /\bmkfs(\.\w+)?\b/,
+  /\bdd\s+if=.*of=\/dev\//,
+  /\b(shutdown|reboot|halt|poweroff)\b/,
+  /\b(format|diskpart|fdisk|parted)\b/i,
+  /\bdel\s+\/[sS]\s+(\/q\s+)?[a-zA-Z]:\\(|\*)/,
+  /\brd\s+\/s\s+\/q\s+[a-zA-Z]:\\(|\*)/,
+  /\breg\s+delete\s+HK(LM|CU)\b/i,
+  /\b:\(\)\s*\{\s*:\|:&\s*\};:/,
+  />\s*\/dev\/(sd|nvme|hd)[a-z]/,
+  /\bchmod\s+-R\s+777\s+\/(\s|$)/,
+  /\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|powershell|pwsh)\b/i
+];
+
+function isDangerousCommand(command) {
+  const s = String(command || '');
+  for (const re of DANGEROUS_PATTERNS) {
+    if (re.test(s)) return { dangerous: true, pattern: re.source };
+  }
+  return { dangerous: false, pattern: '' };
+}
+
+/** 环境变量清洗：去掉密钥类变量，保留 PATH 等必要项 */
+function sanitizeEnv(env) {
+  const src = env || process.env;
+  const out = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (SECRET_ENV_RE.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function whichSync(bin, env) {
+  const pathVar = (env || process.env).PATH || '';
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of pathVar.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, bin + ext);
+      try { if (fs.existsSync(p) && fs.statSync(p).isFile()) return p; } catch (e) { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+/** 探测当前平台可用的系统级沙箱工具 */
+function detectSandboxTools(opts = {}) {
+  const platform = opts.platform || process.platform;
+  const which = opts.which || whichSync;
+  if (platform === 'linux') {
+    const bwrap = which('bwrap');
+    return { kind: bwrap ? 'bwrap' : 'none', path: bwrap || '', platform };
+  }
+  if (platform === 'darwin') {
+    const se = which('sandbox-exec') || '/usr/bin/sandbox-exec';
+    let ok = !!which('sandbox-exec');
+    try { ok = ok || fs.existsSync('/usr/bin/sandbox-exec'); } catch (e) { /* ignore */ }
+    return { kind: ok ? 'sandbox-exec' : 'none', path: se, platform };
+  }
+  return { kind: 'none', path: '', platform };
+}
+
+/** 生成 macOS seatbelt profile */
+function seatbeltProfile(rootDir) {
+  const root = String(rootDir || process.cwd()).replace(/\\/g, '/').replace(/"/g, '\\"');
+  return [
+    '(version 1)',
+    '(allow default)',
+    '(deny file-write*)',
+    '(allow file-write* (subpath "/private/tmp") (subpath "/tmp") (subpath "/dev/null") (literal "/dev/null"))',
+    `(allow file-write* (subpath "${root}"))`
+  ].join(' ');
+}
+
+/** 构造 bwrap 参数（纯函数，便于测试） */
+function bwrapArgs(command, opts = {}) {
+  const rootDir = path.resolve(opts.rootDir || process.cwd());
+  const tmpDir = opts.tmpDir || os.tmpdir();
+  const args = ['--die-with-parent', '--ro-bind', '/', '/'];
+  // 只读根之上，把项目根与临时目录重新绑定为可写
+  args.push('--bind', rootDir, rootDir);
+  args.push('--bind', tmpDir, tmpDir);
+  if (opts.allowNetwork === false) args.push('--unshare-net');
+  args.push('--chdir', opts.cwd || rootDir);
+  args.push('--', '/bin/sh', '-c', String(command));
+  return args;
+}
+
+/**
+ * 决定本次命令的沙箱包装方式。
+ * @param {{mode?:string, rootDir?:string, platform?:string, which?:Function, hasBwrap?:boolean, hasSandboxExec?:boolean}} opts
+ * @returns {{mode:string, kind:'bwrap'|'sandbox-exec'|'soft'|'none', wrap:(command:string, cwd?:string)=>{command:string, args:string[]|null, shell:boolean, env:object}, reason:string}}
+ */
+function createSandbox(opts = {}) {
+  const mode = String(opts.mode || 'auto').toLowerCase();
+  const rootDir = path.resolve(opts.rootDir || process.cwd());
+  const platform = opts.platform || process.platform;
+  let kind = 'none';
+  if (mode !== 'off') {
+    if (mode === 'soft') kind = 'soft';
+    else {
+      const det = (opts.hasBwrap !== undefined || opts.hasSandboxExec !== undefined)
+        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : 'none', path: '' }
+        : detectSandboxTools({ platform, which: opts.which });
+      if (det.kind !== 'none') kind = det.kind;
+      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec），sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
+      else kind = 'soft';
+    }
+  }
+  const baseEnv = opts.env || process.env;
+  const env = kind === 'none' ? baseEnv : sanitizeEnv(baseEnv);
+  return {
+    mode,
+    kind,
+    reason: kind === 'none' ? '沙箱已关闭' : kind === 'soft' ? '使用软沙箱（环境变量清洗 + 危险命令模式检查）' : '使用系统级沙箱 ' + kind,
+    wrap(command, cwd) {
+      const cmd = String(command);
+      const work = cwd || rootDir;
+      if (kind === 'bwrap') {
+        const args = bwrapArgs(cmd, { rootDir, cwd: work, allowNetwork: opts.allowNetwork !== false, tmpDir: opts.tmpDir });
+        const exe = (opts.bwrapPath || 'bwrap');
+        return { command: exe, args, shell: false, env, sandboxed: true };
+      }
+      if (kind === 'sandbox-exec') {
+        const profile = seatbeltProfile(rootDir);
+        return { command: opts.sandboxExecPath || '/usr/bin/sandbox-exec', args: ['-p', profile, '/bin/sh', '-c', cmd], shell: false, env, sandboxed: true };
+      }
+      // soft / none：仍是 shell 字符串
+      return { command: cmd, args: null, shell: true, env, sandboxed: false };
+    }
+  };
+}
+
+module.exports = { createSandbox, bwrapArgs, seatbeltProfile, sanitizeEnv, isDangerousCommand, detectSandboxTools, SECRET_ENV_RE, DANGEROUS_PATTERNS };

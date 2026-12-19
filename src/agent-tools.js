@@ -18,6 +18,12 @@ const { countMatches, replaceLines, fuzzyRegExp } = require('./edit-match');
 const media = require('./media');
 const { evaluatePermission, rememberRule, persistRule } = require('./permissions');
 const { runHooks } = require('./hooks');
+const { isDangerousCommand, sanitizeEnv } = require('./sandbox');
+const { maskSecrets } = require('./secrets');
+const { unifiedDiff } = require('./diff');
+const { runCustomTool } = require('./custom-tools');
+
+const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'batch_edit', 'create_dir', 'ast_edit', 'apply_patch', 'notebook_edit']);
 
 // —— 工具 schema（OpenAI function 格式；Anthropic 会在 agent 里转换）——
 const TOOL_SCHEMAS = [
@@ -292,11 +298,30 @@ function previewFor(name, args, rootDir) {
     const p = resolve(args.path);
     const exists = fs.existsSync(p);
     const body = String(args.content || '');
+    if (exists) {
+      let diffText = '';
+      try {
+        const old = fs.readFileSync(p, 'utf-8');
+        diffText = unifiedDiff(old, body, { label: path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p), maxLines: 120 });
+      } catch (e) { /* ignore */ }
+      if (diffText) return `覆盖文件: ${p}\n${diffText}`;
+    }
     const head = body.split('\n').slice(0, 20).join('\n');
     return `${exists ? '覆盖' : '新建'}文件: ${p}\n内容(${body.length} 字符, 前 20 行):\n${head}${body.split('\n').length > 20 ? '\n...' : ''}`;
   }
   if (name === 'edit_file') {
-    return `编辑文件: ${resolve(args.path)}\n- 删除:\n${truncate(args.old_string, 500)}\n+ 加入:\n${truncate(args.new_string, 500)}${args.replace_all ? '\n(替换全部匹配)' : ''}`;
+    const p = resolve(args.path);
+    let diffText = '';
+    try {
+      const cur = fs.readFileSync(p, 'utf-8');
+      const oldStr = String(args.old_string == null ? '' : args.old_string);
+      const newStr = String(args.new_string == null ? '' : args.new_string);
+      if (oldStr && cur.includes(oldStr)) {
+        const next = args.replace_all ? cur.split(oldStr).join(newStr) : cur.replace(oldStr, () => newStr);
+        diffText = '\n' + unifiedDiff(cur, next, { label: path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p), maxLines: 160 });
+      }
+    } catch (e) { /* ignore */ }
+    return `编辑文件: ${p}\n- 删除:\n${truncate(args.old_string, 500)}\n+ 加入:\n${truncate(args.new_string, 500)}${args.replace_all ? '\n(替换全部匹配)' : ''}${diffText}`;
   }
   if (name === 'batch_edit') {
     const edits = Array.isArray(args.edits) ? args.edits : [];
@@ -323,7 +348,14 @@ function previewFor(name, args, rootDir) {
   if (name === 'web_search') return `搜索网页: ${args.query}`;
   if (name === 'git_commit') return `Git 提交${args.cwd ? ` (cwd=${resolve(args.cwd)})` : ''}${args.add_all !== false ? '（先 git add -A）' : ''}:\n${args.message || ''}`;
   if (name === 'ast_edit') return `AST 编辑文件: ${resolve(args.path)}\n操作: ${args.op || 'list'}${args.symbol ? ' · 符号 ' + args.symbol : ''}`;
-  if (name === 'task') return `启动子 Agent: ${args.description || ''}\n任务: ${truncate(args.prompt, 300)}`;
+  if (name === 'task') return `启动子 Agent: ${args.description || ''}${args.subagent_type ? ' [' + args.subagent_type + ']' : ''}${args.background ? '（后台运行）' : ''}\n任务: ${truncate(args.prompt, 300)}`;
+  if (name === 'parallel_tasks') {
+    const list = Array.isArray(args.tasks) ? args.tasks : [];
+    return `并行启动 ${list.length} 个子 Agent:\n` + list.map((t, i) => `  ${i + 1}. ${(t && t.description) || '子任务'}`).join('\n');
+  }
+  if (name === 'apply_patch') return `应用补丁: ${resolve(args.path)}\n${truncate(args.patch, 600)}`;
+  if (name === 'notebook_edit') return `编辑 Notebook: ${resolve(args.path)}（cell ${args.cell ?? args.index ?? '?'}，${args.mode || 'replace'}）`;
+  if (name === 'diagnostics') return `运行诊断: ${resolve(args.path)}`;
   if (name === 'run_tests') {
     const cwd = args.cwd ? resolve(args.cwd) : rootDir;
     const det = detectProjectCommands(cwd);
@@ -344,7 +376,16 @@ function runShellAsync(command, cwd, opts = {}) {
     const isWin = process.platform === 'win32';
     let child;
     try {
-      child = spawn(command, { cwd, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let spawnCmd = command;
+      let spawnArgs = undefined;
+      let useShell = true;
+      let env = opts.env || process.env;
+      if (opts.sandbox && typeof opts.sandbox.wrap === 'function') {
+        const w = opts.sandbox.wrap(command, cwd);
+        if (w && w.refused) { resolve({ code: null, stdout: '', stderr: w.reason || '沙箱拒绝执行', error: w.reason || '沙箱拒绝执行' }); return; }
+        if (w) { spawnCmd = w.command; spawnArgs = w.args || undefined; useShell = w.shell !== false; if (w.env) env = w.env; }
+      }
+      child = spawn(spawnCmd, spawnArgs, { cwd, shell: useShell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
     } catch (e) {
       resolve({ code: null, stdout: '', stderr: '', error: e.message });
       return;
@@ -439,6 +480,11 @@ async function executeTool(name, args, ctx = {}) {
   const mode = ctx.mode || 'default';
   if (typeof ctx === 'object' && ctx) ctx._normPath = normPath;
 
+  // 子 Agent 工具集限制
+  if (Array.isArray(ctx.allowedTools) && ctx.allowedTools.length && !ctx.allowedTools.includes(name)) {
+    return `⛔ 当前子 Agent 的工具集限制不包含 ${name}，已拒绝。可用工具：${ctx.allowedTools.join(', ')}`;
+  }
+
   // MCP 外部工具（mcp__server__tool）：计划模式禁止；默认模式先确认；自动模式直接执行
   if (String(name || '').startsWith('mcp__')) {
     if (mode === 'plan') {
@@ -514,7 +560,8 @@ async function executeTool(name, args, ctx = {}) {
   if (mode === 'plan' && dangerous) {
     return `⛔ 当前是计划模式（plan），禁止执行 ${name}（不会修改任何文件或运行命令）。请仅用只读工具调研，并输出实施计划供用户确认；需要执行时请让用户用 /mod default 或 /mod auto 切回。`;
   }
-  const needAsk = perm.action === 'ask' || (dangerous && mode !== 'auto' && perm.action !== 'allow');
+  const acceptEdits = ctx.permissionMode === 'acceptEdits' && EDIT_TOOLS.has(name);
+  const needAsk = perm.action === 'ask' || (dangerous && mode !== 'auto' && perm.action !== 'allow' && !acceptEdits);
   if (needAsk) {
     const preview = previewFor(name, args, rootDir);
     let approved = true;
@@ -540,6 +587,7 @@ async function executeTool(name, args, ctx = {}) {
 
   // 修改文件前自动备份原始未改动版本（每个文件只备份一次，/rollback 可回滚）
   const backup = (p) => {
+    if (ctx.checkpoints && typeof ctx.checkpoints.snapshotFile === 'function') { try { ctx.checkpoints.snapshotFile(p); } catch (e) { /* ignore */ } }
     if (!ctx.backupSession) return '';
     try {
       const r = ensureBackup(ctx.backupSession, p);
@@ -717,29 +765,36 @@ async function executeTool(name, args, ctx = {}) {
       }
       case 'run_shell': {
         const cwd = args.cwd ? resolve(args.cwd) : rootDir;
+        const sbBlock = checkSandboxCommand(args.command, ctx);
+        if (sbBlock) return sbBlock;
         const res = await runShellAsync(args.command, cwd, {
           timeoutMs: 120000,
           maxBuffer: 10 * 1024 * 1024,
-          signal: ctx.signal
+          signal: ctx.signal,
+          sandbox: ctx.sandbox,
+          env: ctx.shellEnv
         });
+        if (ctx.checkpoints && typeof ctx.checkpoints.recordCommand === 'function') { try { ctx.checkpoints.recordCommand(args.command, cwd, res.code); } catch (e) { /* ignore */ } }
         if (res.aborted) return '❌ 命令已被用户中断。';
         if (res.timedOut) {
-          const partial = (res.stdout || '') + (res.stderr || '');
+          const partial = maskSecrets((res.stdout || '') + (res.stderr || ''));
           return truncate(`⏱ 命令执行超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n${partial || '(无输出)'}`);
         }
         if (res.code !== 0) {
-          const so = (res.stdout || '') + (res.stderr || '');
+          const so = maskSecrets((res.stdout || '') + (res.stderr || ''));
           return truncate(`命令退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}\n${so || res.error || ''}`);
         }
-        return truncate((res.stdout || '') + (res.stderr || '') || '(无输出)');
+        return truncate(maskSecrets((res.stdout || '') + (res.stderr || '')) || '(无输出)');
       }
       case 'run_build': {
         const cwd = args.cwd ? resolve(args.cwd) : rootDir;
         const det = detectProjectCommands(cwd);
         const cmd = args.command ? String(args.command) : det.build;
         if (!cmd) return `❌ 未在 ${cwd} 的 package.json 中识别到 build / compile / typecheck 脚本，也未传入 command。请用 run_shell 执行具体构建命令，或传入 command 参数。`;
-        const res = await runShellAsync(cmd, cwd, { timeoutMs: 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal });
-        return formatRunResult('编译/构建', cmd, res);
+        const sbBlock = checkSandboxCommand(cmd, ctx);
+        if (sbBlock) return sbBlock;
+        const res = await runShellAsync(cmd, cwd, { timeoutMs: 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
+        return maskSecrets(formatRunResult('编译/构建', cmd, res));
       }
       case 'run_tests': {
         const cwd = args.cwd ? resolve(args.cwd) : rootDir;
@@ -747,8 +802,10 @@ async function executeTool(name, args, ctx = {}) {
         const full = !!args.full;
         const cmd = args.command ? String(args.command) : buildTestCommand(det, { target: args.target, full });
         if (!cmd) return `❌ 未在 ${cwd} 的 package.json 中识别到测试脚本，也未传入 command。请用 run_shell 执行测试命令，或传入 command 参数。`;
-        const res = await runShellAsync(cmd, cwd, { timeoutMs: 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal });
-        return formatRunResult(full ? '全量测试' : '测试', cmd, res);
+        const sbBlock = checkSandboxCommand(cmd, ctx);
+        if (sbBlock) return sbBlock;
+        const res = await runShellAsync(cmd, cwd, { timeoutMs: 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
+        return maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
       }
       case 'read_image': {
         const p = resolve(args.path);
@@ -779,6 +836,10 @@ async function executeTool(name, args, ctx = {}) {
         return truncate(head + body);
       }
       default: {
+        if (Array.isArray(ctx.customTools) && ctx.customTools.length) {
+          const ct = await runCustomTool(ctx.customTools, name, args, ctx);
+          if (ct != null) return ct;
+        }
         const extra = await runExtraTool(name, args, ctx);
         return extra != null ? extra : `未知工具: ${name}`;
       }
@@ -786,6 +847,13 @@ async function executeTool(name, args, ctx = {}) {
     })();
   } catch (err) {
     resultText = `❌ 执行 ${name} 出错: ${err && err.message ? err.message : err}`;
+  }
+  // 编辑后自动收集诊断（LSP）并回灌给模型
+  if (typeof ctx.diagnostics === 'function' && ['write_file', 'edit_file', 'batch_edit', 'ast_edit', 'apply_patch', 'notebook_edit'].includes(name) && !/^[❌⛔]/.test(String(resultText))) {
+    try {
+      const diag = await ctx.diagnostics({ name, args, result: String(resultText) });
+      if (diag) resultText = String(resultText) + '\n\n' + diag;
+    } catch (e) { /* 诊断失败不影响主流程 */ }
   }
   // ── Hooks：PostToolUse（可附带 additionalContext） ──
   if (ctx.hooks && typeof ctx.hooks === 'object') {
@@ -795,6 +863,14 @@ async function executeTool(name, args, ctx = {}) {
     } catch (e) { /* ignore */ }
   }
   return resultText;
+}
+
+/** 软沙箱 / 沙箱模式下的危险命令拦截；返回拒绝文本或 null */
+function checkSandboxCommand(command, ctx) {
+  if (!ctx || !ctx.sandbox || ctx.sandbox.mode === 'off') return null;
+  const r = isDangerousCommand(command);
+  if (!r.dangerous) return null;
+  return `⛔ 沙箱拦截：命令匹配危险模式（${r.pattern}），已拒绝执行。如确需执行，请让用户设置 sandbox 为 "off"。`;
 }
 
 /** 统一格式化构建 / 测试命令的结果（给模型看：明确通过与否 + 命令 + 输出） */
@@ -817,5 +893,7 @@ module.exports = {
   previewFor,
   detectProjectCommands,
   buildTestCommand,
-  formatRunResult
+  formatRunResult,
+  runShellAsync,
+  checkSandboxCommand
 };

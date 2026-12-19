@@ -430,6 +430,10 @@ class REPLDockUI {
   print(text) {
     this.endReasoning();
     this._closeStream();
+    // 含代码围栏的正文按 Markdown 渲染（语法高亮 / 彩色 diff）
+    try {
+      if (typeof text === 'string' && text.includes('```')) text = require('./tui/markdown').renderMarkdown(text);
+    } catch (e) { /* 渲染失败保持原文 */ }
     this._splitPush(text);
     this._afterAppend();
     this._dirty = true;

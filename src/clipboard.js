@@ -49,9 +49,58 @@ function parseClipboardOutput(stdout) {
   return { type: 'empty' };
 }
 
-/** 读取系统剪贴板：优先文件列表（CF_HDROP），其次文本 */
+/** 解析 text/uri-list（Linux xclip 的文件列表格式） */
+function parseUriList(text) {
+  const files = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s || s.startsWith('#')) continue;
+    if (s.startsWith('file://')) {
+      try { files.push(decodeURIComponent(s.replace(/^file:\/\//, ''))); } catch (e) { files.push(s.replace(/^file:\/\//, '')); }
+    }
+  }
+  return files;
+}
+
+/** macOS / Linux 剪贴板读取（优先文件列表，其次文本） */
+function readClipboardUnix(opts = {}) {
+  const platform = opts.platform || process.platform;
+  const timeout = opts.timeout > 0 ? opts.timeout : 4000;
+  const run = (cmd, args) => {
+    try { return spawnSync(cmd, args, { encoding: 'utf8', timeout, windowsHide: true }); }
+    catch (e) { return { error: e }; }
+  };
+  if (platform === 'darwin') {
+    const files = run('osascript', ['-e', 'clipboard info']);
+    if (files && !files.error && /class furl/.test(String(files.stdout || ''))) {
+      const r = run('osascript', ['-e', 'POSIX path of (the clipboard as list)']);
+      const list = String((r && r.stdout) || '').split(/\r?\n|,\s*/).map(s => s.trim()).filter(Boolean);
+      if (list.length) return { type: 'files', files: list };
+    }
+    const r = run('pbpaste', []);
+    if (!r || r.error) return { type: 'error', message: (r && r.error && r.error.message) || 'pbpaste 不可用' };
+    const text = String(r.stdout || '').replace(/\n+$/, '');
+    return text ? { type: 'text', text } : { type: 'empty' };
+  }
+  if (platform === 'linux') {
+    const targets = run('xclip', ['-selection', 'clipboard', '-t', 'TARGETS', '-o']);
+    if (targets && !targets.error && /text\/uri-list/.test(String(targets.stdout || ''))) {
+      const r = run('xclip', ['-selection', 'clipboard', '-t', 'text/uri-list', '-o']);
+      const files = parseUriList(r && r.stdout);
+      if (files.length) return { type: 'files', files };
+    }
+    const r = run('xclip', ['-selection', 'clipboard', '-o']);
+    if (!r || r.error) return { type: 'error', message: (r && r.error && r.error.message) || 'xclip 不可用' };
+    const text = String(r.stdout || '').replace(/\n+$/, '');
+    return text ? { type: 'text', text } : { type: 'empty' };
+  }
+  return { type: 'unsupported' };
+}
+
+/** 读取系统剪贴板：优先文件列表，其次文本 */
 function readClipboard(opts = {}) {
-  if (process.platform !== 'win32') return { type: 'unsupported' };
+  const platform = opts.platform || process.platform;
+  if (platform !== 'win32') return readClipboardUnix(opts);
   const timeout = opts.timeout > 0 ? opts.timeout : 4000;
   let r;
   try {
@@ -104,7 +153,8 @@ function parseClipboardImageOutput(stdout) {
  * 仅 Windows 支持；非 Windows 返回 unsupported。
  */
 function readClipboardImage(opts = {}) {
-  if (process.platform !== 'win32') return { type: 'unsupported' };
+  const platform = opts.platform || process.platform;
+  if (platform !== 'win32') return readClipboardImageUnix(opts, platform);
   const timeout = opts.timeout > 0 ? opts.timeout : 6000;
   let r;
   try {
@@ -128,4 +178,43 @@ function readClipboardImage(opts = {}) {
   }
 }
 
-module.exports = { readClipboard, parseClipboardOutput, readClipboardImage, parseClipboardImageOutput };
+/** macOS / Linux 读取剪贴板图片：保存临时 PNG 后返回 base64 */
+function readClipboardImageUnix(opts = {}, platform) {
+  const os = require('os');
+  const path = require('path');
+  const timeout = opts.timeout > 0 ? opts.timeout : 6000;
+  const file = path.join(os.tmpdir(), 'apicode-clip-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.png');
+  let r;
+  if (platform === 'darwin') {
+    // 优先 pngpaste，否则用 osascript 把剪贴板的 PNGf 写入临时文件
+    r = spawnSync('pngpaste', [file], { encoding: 'utf8', timeout, windowsHide: true });
+    if (r.error || r.status !== 0) {
+      const script = `set f to (POSIX file "${file}") as string
+set fh to (open for access f with write permission)
+try
+  write (the clipboard as «class PNGf») to fh
+on error
+  close access fh
+  return "EMPTY"
+end try
+close access fh
+return "OK"`;
+      r = spawnSync('osascript', ['-e', script], { encoding: 'utf8', timeout, windowsHide: true });
+      if (r && !r.error && !/OK/.test(String(r.stdout || ''))) return { type: 'empty' };
+    }
+  } else if (platform === 'linux') {
+    const out = spawnSync('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o'], { timeout, maxBuffer: 20 * 1024 * 1024 });
+    if (out.error || out.status !== 0 || !out.stdout || !out.stdout.length) return { type: 'empty' };
+    try { require('fs').writeFileSync(file, out.stdout); } catch (e) { return { type: 'error', message: '写入临时文件失败: ' + e.message }; }
+  } else return { type: 'unsupported' };
+  if (r && r.error && !require('fs').existsSync(file)) return { type: 'error', message: r.error.message || String(r.error) };
+  try {
+    const data = require('fs').readFileSync(file);
+    if (!data.length) return { type: 'empty' };
+    return { type: 'image', file, mime: 'image/png', bytes: data.length, data: data.toString('base64') };
+  } catch (e) {
+    return { type: 'empty' };
+  }
+}
+
+module.exports = { readClipboard, readClipboardUnix, parseClipboardOutput, parseUriList, readClipboardImage, parseClipboardImageOutput };

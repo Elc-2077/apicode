@@ -99,4 +99,28 @@ function buildMemoryPrompt(mem) {
   return `\n\n【长期记忆】以下是跨会话保存的用户偏好、约定与历史结论，回答与操作时应遵循；需要新增或更正时调用 remember 工具（scope=project 仅当前项目，scope=global 所有项目共享）：\n${text}`;
 }
 
-module.exports = { memoryPaths, loadMemories, appendMemory, searchMemories, buildMemoryPrompt, MAX_PROMPT_CHARS };
+/**
+ * 从文本中启发式提取「值得记住」的句子（自动记忆候选）：
+ * 含「记住 / 以后都 / 永远 / 不要 / 必须 / 偏好 / 习惯 / remember / always / never」等指令性措辞的行。
+ */
+function extractMemoryCandidates(text) {
+  const re = /(记住|以后都|以后请|永远|始终|不要|别再|必须|一律|偏好|习惯|默认用|remember|always|never|prefer|from now on)/i;
+  const out = [];
+  for (const raw of String(text == null ? '' : text).replace(/\r/g, '').split('\n')) {
+    const line = raw.trim().replace(/^[-*•]\s*/, '');
+    if (!line || line.length < 4 || line.length > 300) continue;
+    if (!re.test(line)) continue;
+    if (!out.includes(line)) out.push(line);
+  }
+  return out.slice(0, 5);
+}
+
+/** 处理输入框的 `# 记忆内容` 快捷写入：返回去掉前缀的文本；不是记忆输入时返回 null */
+function parseHashMemory(input) {
+  const s = String(input == null ? '' : input);
+  const m = /^\s*#\s+(.+)$/s.exec(s);
+  if (!m) return null;
+  return m[1].trim();
+}
+
+module.exports = { memoryPaths, loadMemories, appendMemory, searchMemories, buildMemoryPrompt, extractMemoryCandidates, parseHashMemory, MAX_PROMPT_CHARS };

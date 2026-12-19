@@ -136,6 +136,58 @@ function pruneSessions() {
   } catch (e) { /* ignore */ }
 }
 
+/** 按 id / id 前缀 / 'last' 查找会话（找不到返回 null） */
+function findSession(query) {
+  const q = String(query == null ? '' : query).trim();
+  if (!q || q === 'last' || q === 'latest') {
+    const list = listSessions(1);
+    return list.length ? loadSession(list[0].id) : null;
+  }
+  const direct = loadSession(q);
+  if (direct) return direct;
+  const list = listSessions(200);
+  const hit = list.find(s => String(s.id).startsWith(q));
+  return hit ? loadSession(hit.id) : null;
+}
+
+/** 最近一次会话（可按 cwd 过滤） */
+function latestSession(cwd) {
+  const list = listSessions(50);
+  if (!cwd) return list.length ? loadSession(list[0].id) : null;
+  const want = path.resolve(cwd);
+  const hit = list.find(s => s.cwd && path.resolve(s.cwd) === want) || list[0];
+  return hit ? loadSession(hit.id) : null;
+}
+
+/** 导出会话为 JSON 字符串（用于迁移 / 备份） */
+function exportSession(id) {
+  const s = loadSession(id);
+  if (!s) return null;
+  return JSON.stringify({ format: 'apicode-session', version: 1, session: s }, null, 2);
+}
+
+/** 导入会话：接受 JSON 字符串或对象；id 冲突时生成新 id。返回保存后的会话或 null */
+function importSession(input, opts = {}) {
+  let obj = input;
+  if (typeof input === 'string') {
+    try { obj = JSON.parse(input); } catch (e) { return null; }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const s = obj.session && typeof obj.session === 'object' ? obj.session : obj;
+  if (!Array.isArray(s.messages) && !Array.isArray(s.display)) return null;
+  const session = {
+    id: s.id && !loadSession(s.id) ? String(s.id) : newSessionId(),
+    title: s.title || makeTitle((s.display && s.display[0] && s.display[0].text) || ''),
+    model: s.model || '',
+    cwd: opts.cwd || s.cwd || '',
+    createdAt: s.createdAt || Date.now(),
+    updatedAt: Date.now(),
+    messages: Array.isArray(s.messages) ? s.messages : [],
+    display: Array.isArray(s.display) ? s.display : []
+  };
+  return saveSession(session) ? session : null;
+}
+
 function formatTime(ts) {
   const d = new Date(ts || Date.now());
   const p = (n) => String(n).padStart(2, '0');
@@ -149,5 +201,9 @@ module.exports = {
   saveSession,
   loadSession,
   listSessions,
+  findSession,
+  latestSession,
+  exportSession,
+  importSession,
   formatTime
 };

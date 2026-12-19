@@ -8,6 +8,7 @@
 
 const DEFAULT_COMPACT_THRESHOLD = 726000;
 const { countTokens } = require('./tokenizer');
+const { getModelLimits } = require('./model-limits');
 
 const SUMMARY_PREFIX = '【上下文压缩摘要】此前的对话因上下文过长已被压缩为以下摘要，请基于摘要与后续消息继续工作（不要重复已完成的操作，也不要向用户索要已列在摘要里的信息）：\n\n';
 const SUMMARY_SUFFIX = '\n\n（以上是压缩前的对话历史摘要，原始消息已从上下文中移除。）';
@@ -24,11 +25,23 @@ const SUMMARY_INSTRUCTIONS = `请把下面的对话历史压缩成结构化摘�
 6. 重要的工具结果、数据、接口/配置细节（只保留结论，不复述大段原文）。
 要求：用 Markdown 分节（## 用户需求 / ## 已完成工作 / ## 关键决策与发现 / ## 测试与构建 / ## 待办与下一步），简洁但不要遗漏关键路径和标识符。`;
 
-function resolveCompactThreshold(value) {
+/**
+ * 解析自动压缩阈值（token 数）：
+ *   1. 显式 config.compactThreshold 优先；
+ *   2. 环境变量 APICODE_COMPACT_AT；
+ *   3. 否则按模型真实上下文窗口自适应：取 min(726K, 窗口 × 0.8)，避免小窗口模型还没触发压缩就爆上下文。
+ */
+function resolveCompactThreshold(value, model) {
   const n = Number(value);
   if (Number.isFinite(n) && n > 0) return Math.floor(n);
   const env = Number(process.env.APICODE_COMPACT_AT);
   if (Number.isFinite(env) && env > 0) return Math.floor(env);
+  if (model) {
+    try {
+      const win = getModelLimits(model).context;
+      if (win > 0) return Math.max(4096, Math.min(DEFAULT_COMPACT_THRESHOLD, Math.floor(win * 0.8)));
+    } catch (e) { /* ignore */ }
+  }
   return DEFAULT_COMPACT_THRESHOLD;
 }
 
@@ -131,9 +144,9 @@ function partialCompactMessages(messages, opts = {}) {
   return { messages: out, changed, savedChars, beforeTokens, afterTokens };
 }
 
-function shouldCompact(messages, systemPrompt, threshold) {
-  const limit = resolveCompactThreshold(threshold);
-  return estimateTokens(messages, systemPrompt) >= limit;
+function shouldCompact(messages, systemPrompt, threshold, model) {
+  const limit = resolveCompactThreshold(threshold, model);
+  return estimateTokens(messages, systemPrompt, model) >= limit;
 }
 
 function clip(s, n) {

@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.12.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.13.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -394,6 +394,21 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - 技能正文一旦进入对话历史，之后**每轮都会重发**（单个技能约 5–20K 字符），这是「加载进上下文」的固有代价；不需要时用 `/clear` 清掉
 - 技能自带的脚本由 AI 通过 `run_shell` 在技能目录内执行（同样走危险操作确认）
 
+## v1.13.0 新增能力（安全 / 会话 / 子 Agent / 协议 / 可观测性）
+
+- **沙箱执行**：`--sandbox soft|on|auto`（配置 `sandbox`），Linux 使用 bubblewrap、macOS 使用 seatbelt 隔离 shell 命令，自动剥离含密钥的环境变量，并拦截 `rm -rf /` 等危险命令
+- **密钥保护**：配置文件中的 API Key 以 AES-256-GCM（`enc:v1:`）加密存储，读取时透明解密；日志、trace、工具输出自动脱敏
+- **会话恢复与导出**：`apicode -p --resume <id|last>`、`--continue`、`--save-session`、`--session-id`；`/export` / `/import` 导出导入会话
+- **步骤检查点**：每步编辑前自动快照，`/checkpoints` 查看，`/rollback step-N` 回滚到任意步骤；`git worktree` 隔离工作区
+- **权限分级**：`--permission-mode default|acceptEdits|plan|bypassPermissions`，`acceptEdits` 自动放行文件编辑，shell 仍需确认
+- **类型化子 Agent**：`.apicode/agents/*.md`（frontmatter：name / description / model / tools / reasoning / background）；`task` 支持 `subagent_type` 与 `background`，配合 `parallel_tasks`、`task_status`、`task_cancel`
+- **编辑与代码智能**：`apply_patch`（unified diff）、`notebook_edit`（.ipynb）、编辑后 LSP 诊断回灌、确认框内 diff 预览
+- **模型与协议**：OpenAI Responses API（`--protocol responses`）、429/5xx 指数退避并遵守 Retry-After、费用预算（`--max-cost`）
+- **工具生态**：`apicode mcp-serve` 将 apicode 作为 MCP Server 暴露；自定义斜杠命令 `.apicode/commands/*.md`；自定义工具 `.apicode/tools/*.js`
+- **CI 与非交互**：`--json-schema` 结构化输出校验；`/cost` 与成本明细；OpenTelemetry OTLP span 导出（`OTEL_EXPORTER_OTLP_ENDPOINT`）
+- **TUI**：Markdown 代码高亮、彩色 diff、可点击文件链接（OSC 8）、`#` 快速写入记忆
+- **SDK 与类型**：`exports` 入口与 `index.d.ts` / `sdk.d.ts` 类型声明
+
 ##  配置
 
 配置文件存储在 `~/.api-usage-tracker/config.json`
@@ -438,6 +453,7 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **路径边界校验**：默认禁止读写项目根目录以外的路径（`allowOutsideProject: true` 或权限规则 `allow:write_file(../*)` 可放行）。
 - **强制先读后写**：修改已存在文件前必须先 `read_file`（新文件可直接写）；`requireReadBeforeWrite: false` 可关闭。
 - **Hooks 系统**：在 `config.json` 的 `hooks`、`~/.api-usage-tracker/hooks.json` 或 `<项目>/.apicode/hooks.json` 配置 PreToolUse / PostToolUse / UserPromptSubmit / Stop 命令；退出码 2 或输出 `{"decision":"deny","reason":"..."}` 可拦截，`{"additionalContext":"..."}` 可向对话注入上下文。`--no-hooks` 或 `/hooks off` 可禁用。
+- **npm provenance**：自动更新时校验 npm attestations 证明与 tarball 摘要，不一致则拒绝安装（`requireProvenance` 可强制要求）。
 - **自动更新校验**：启动时自动更新会先从 npm registry 下载 tarball 并做 SRI（sha512/sha256/sha1）完整性校验，校验失败绝不安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭。
 
 ## Contributors / 共创者

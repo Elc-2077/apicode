@@ -22,6 +22,24 @@ const { loadHookConfig, runHooks } = require('./hooks');
 const { loadMemories, buildMemoryPrompt } = require('./memory');
 const { defaultLogger } = require('./logger');
 const media = require('./media');
+const path = require('path');
+const { createSandbox } = require('./sandbox');
+const { createCheckpointStore } = require('./checkpoints');
+const { getSubagent, buildSubagentPrompt } = require('./subagents');
+const { loadCustomTools, customToolSchemas } = require('./custom-tools');
+const { collectDiagnostics } = require('./lsp-client');
+const { withRetry } = require('./retry');
+const { CostTracker } = require('./cost');
+const { streamResponses } = require('./responses-api');
+
+/** 权限模式归一化：default / acceptEdits（自动批准编辑类工具） / plan / bypassPermissions（全部自动批准） */
+function normalizePermissionMode(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase().replace(/[_-]/g, '');
+  if (s === 'acceptedits' || s === 'accept') return 'acceptEdits';
+  if (s === 'bypasspermissions' || s === 'bypass' || s === 'yolo') return 'bypassPermissions';
+  if (s === 'plan' || s === 'planmode') return 'plan';
+  return 'default';
+}
 
 // 单轮工具循环的默认步数上限（可用 config.maxSteps 或环境变量 APICODE_MAX_STEPS 覆盖）
 const DEFAULT_MAX_STEPS = 100;
@@ -194,6 +212,22 @@ class Agent {
     this.promptCaching = config.promptCaching !== false;
     this.partialCompactions = 0;
 
+    // 沙箱 / 权限模式 / 步骤 checkpoint / 自定义工具 / 后台子 Agent / 成本追踪 / 协议
+    this.permissionMode = normalizePermissionMode(config.permissionMode || (this.mode === 'auto' ? 'bypassPermissions' : 'default'));
+    if (this.permissionMode === 'bypassPermissions') this.mode = 'auto';
+    else if (this.permissionMode === 'plan') this.mode = 'plan';
+    this.sandboxMode = config.sandbox !== undefined ? config.sandbox : 'auto';
+    this._sandbox = null;
+    this.checkpoints = config.checkpoints || createCheckpointStore({ rootDir: this.rootDir });
+    this.customTools = config.customTools !== undefined ? config.customTools : loadCustomTools(this.rootDir);
+    this.subagentJobs = this.sessionState.subagentJobs instanceof Map ? this.sessionState.subagentJobs : new Map();
+    this.sessionState.subagentJobs = this.subagentJobs;
+    this.lspConfig = config.lsp !== undefined ? config.lsp : null;
+    this.allowedTools = Array.isArray(config.allowedTools) ? config.allowedTools : null;
+    this.cost = config.cost || new CostTracker({ budgetUSD: config.budgetUSD || config.maxCostUSD || 0, pricing: config.pricing });
+    this.retry = Object.assign({ retries: 3, baseDelayMs: 500 }, config.retry || {});
+    this.protocol = String(config.protocol || config.apiFormat || '').toLowerCase();
+
     // 动态生成系统提示（模型名 + AGENTS.md 规范 + 运行模式 + 本机技能索引 + 长期记忆 + 表达风格）
     this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId, { mode: this.mode, agentsMd: this.agentsMd, memory: this.memoryEnabled ? this.memory : null });
 
@@ -238,11 +272,59 @@ class Agent {
     return computeMaxTokens({ model: this.model, inputTokens, override: this.maxOutputTokens, reasoningBudget: budget });
   }
 
+  /** 取（惰性创建）命令沙箱 */
+  _getSandbox() {
+    if (!this._sandbox) {
+      try { this._sandbox = createSandbox({ mode: this.sandboxMode, rootDir: this.rootDir }); } catch (e) { this._sandbox = null; }
+    }
+    return this._sandbox;
+  }
+
+  /** 后台子 Agent：启动并立即返回任务 id */
+  _startBackgroundSubagent(task, def, desc, parentHooks) {
+    const id = 'bg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    const controller = new AbortController();
+    const job = { id, description: desc, subagent_type: task && task.subagent_type || null, status: 'running', startedAt: Date.now(), finishedAt: null, result: '', error: '', controller };
+    this.subagentJobs.set(id, job);
+    if (parentHooks.signal) {
+      if (parentHooks.signal.aborted) controller.abort();
+      else if (typeof parentHooks.signal.addEventListener === 'function') parentHooks.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+    Promise.resolve()
+      .then(() => this._execSubagent(task, def, desc, Object.assign({}, parentHooks, { signal: controller.signal })))
+      .then((r) => { job.status = 'done'; job.result = r; job.finishedAt = Date.now(); })
+      .catch((e) => { job.status = controller.signal.aborted ? 'cancelled' : 'error'; job.error = String(e && e.message || e); job.finishedAt = Date.now(); });
+    return `已启动后台子 Agent：${id}（${desc}）。可用 task_status 查询进度与结果，或 task_cancel 取消。`;
+  }
+
+  _cancelSubagent(id) {
+    const job = this.subagentJobs && this.subagentJobs.get(String(id || ''));
+    if (!job) return `未找到后台任务：${id}`;
+    if (job.status !== 'running') return `后台任务 ${id} 已结束（状态：${job.status}）。`;
+    try { job.controller.abort(); } catch (e) { /* ignore */ }
+    job.status = 'cancelled';
+    job.finishedAt = Date.now();
+    return `已取消后台任务 ${id}（${job.description}）。`;
+  }
+
   /** 子 Agent：上下文隔离地运行一个独立任务（最多嵌套 2 层），token 消耗计入父 Agent */
   async _runSubagent(task, parentHooks = {}) {
     if (this.depth >= 2) return '❌ 子 Agent 嵌套层级已达上限（最多 2 层），无法继续创建子 Agent。';
     const desc = (task && task.description) || '子任务';
-    if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 启动：${desc}\n`);
+    let def = null;
+    if (task && task.subagent_type) {
+      def = getSubagent(task.subagent_type, this.rootDir);
+      if (!def) {
+        const names = require('./subagents').listSubagents(this.rootDir).map(a => a.name);
+        return `❌ 未找到子 Agent 类型「${task.subagent_type}」。${names.length ? '可用类型：' + names.join(', ') : '项目里还没有 .apicode/agents/*.md 定义。'}`;
+      }
+    }
+    if (task && task.background) return this._startBackgroundSubagent(task, def, desc, parentHooks);
+    return this._execSubagent(task, def, desc, parentHooks);
+  }
+
+  async _execSubagent(task, def, desc, parentHooks = {}) {
+    if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 启动：${desc}${def ? ' [' + def.name + ']' : ''}\n`);
     const subConfig = Object.assign({}, this.config, {
       depth: this.depth + 1,
       backupSession: this.backupSession,
@@ -252,20 +334,33 @@ class Agent {
       memory: this.memory,
       mcp: null,
       logger: this.logger,
-      trace: this.trace
+      trace: this.trace,
+      cost: this.cost
     });
+    if (def && def.model) subConfig.model = def.model;
     delete subConfig.messages;
+    delete subConfig.client;
     const sub = new Agent(subConfig);
     sub.skills = this.skills;
     sub.styleId = this.styleId;
     sub.mode = this.mode;
+    sub.permissionMode = this.permissionMode;
     sub.agentsMd = this.agentsMd;
-    sub.reasoningEffort = this.reasoningEffort;
+    sub.reasoningEffort = def && def.reasoning ? def.reasoning : this.reasoningEffort;
+    sub.allowedTools = def && def.tools ? def.tools : (this.allowedTools ? this.allowedTools.slice() : null);
     sub._syncSystemPrompt();
+    if (def) {
+      const extra = buildSubagentPrompt(def);
+      if (extra) {
+        sub.systemPrompt += extra;
+        if (sub.type !== 'anthropic' && sub.messages.length && sub.messages[0].role === 'system') sub.messages[0].content = sub.systemPrompt;
+      }
+    }
     const res = await sub.run(String((task && task.prompt) || ''), {
       signal: parentHooks.signal,
       confirm: parentHooks.confirm,
       onNotice: parentHooks.onNotice,
+      onText: parentHooks.onText ? (t) => parentHooks.onText(t, { subagent: desc }) : undefined,
       onToolStart: parentHooks.onToolStart ? (e) => parentHooks.onToolStart(Object.assign({ subagent: desc }, e)) : undefined,
       onToolResult: parentHooks.onToolResult ? (e) => parentHooks.onToolResult(Object.assign({ subagent: desc }, e)) : undefined
     });
@@ -274,6 +369,33 @@ class Agent {
     this.usage.totalTokens += sub.usage.totalTokens || 0;
     if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 完成：${desc}\n`);
     return (res && res.content) || '';
+  }
+
+  /** 编辑后自动收集 LSP 诊断 */
+  async _collectDiagnosticsForTool(name, args) {
+    const cfg = this.lspConfig;
+    if (!cfg || cfg.enabled === false || !Array.isArray(cfg.servers) || !cfg.servers.length) return '';
+    const files = [];
+    if (name === 'batch_edit') {
+      for (const e of Array.isArray(args.edits) ? args.edits : []) if (e && e.path) files.push(e.path);
+      for (const w of Array.isArray(args.writes) ? args.writes : []) if (w && w.path) files.push(w.path);
+    } else if (args && args.path) files.push(args.path);
+    const out = [];
+    for (const f of Array.from(new Set(files)).slice(0, 5)) {
+      const r = await collectDiagnostics({ file: path.resolve(this.rootDir, f), rootDir: this.rootDir, config: cfg, timeoutMs: cfg.timeoutMs });
+      if (r && r.text) out.push(r.text);
+    }
+    return out.join('\n');
+  }
+
+  /** 记录一次模型调用的费用；返回 CostTracker.add 的结果 */
+  _trackCost(usage) {
+    if (!this.cost || !usage) return { exceeded: false };
+    try {
+      const r = this.cost.add(this.model, usage);
+      if (r.exceeded) this.logger.warn('cost.budget_exceeded', { totalUSD: r.totalUSD, budgetUSD: r.budgetUSD, model: this.model });
+      return r;
+    } catch (e) { return { exceeded: false }; }
   }
 
   _ctx(hooks) {
@@ -296,18 +418,39 @@ class Agent {
       requireReadBeforeWrite: this.requireReadBeforeWrite,
       onRemember: (rule) => { if (hooks.onNotice) hooks.onNotice(`\n📌 已记住权限规则：${rule}\n`); },
       runSubagent: (t) => this._runSubagent(t, hooks),
+      permissionMode: this.permissionMode,
+      sandbox: this._getSandbox(),
+      checkpoints: this.checkpoints,
+      customTools: this.customTools,
+      allowedTools: this.allowedTools,
+      lspConfig: this.lspConfig,
+      diagnostics: (this.lspConfig && this.lspConfig.enabled !== false && Array.isArray(this.lspConfig.servers) && this.lspConfig.servers.length)
+        ? (info) => this._collectDiagnosticsForTool(info.name, info.args)
+        : undefined,
+      subagentJobs: this.subagentJobs,
+      cancelSubagent: (id) => this._cancelSubagent(id),
       logger: this.logger,
       trace: this.trace
     };
   }
 
-  /** 当前 MCP 工具 schema（服务未连接时为空数组） */
+  /** 当前 MCP 工具 schema（服务未连接时为空数组）+ 用户自定义工具 */
   _mcpSchemas() {
+    let list = [];
     try {
-      if (this.mcp && typeof this.mcp.toolSchemas === 'function') return this.mcp.toolSchemas();
-      if (typeof this.mcp === 'function') return this.mcp() || [];
+      if (this.mcp && typeof this.mcp.toolSchemas === 'function') list = this.mcp.toolSchemas() || [];
+      else if (typeof this.mcp === 'function') list = this.mcp() || [];
     } catch (e) { /* ignore */ }
-    return [];
+    if (Array.isArray(this.customTools) && this.customTools.length) list = list.concat(customToolSchemas(this.customTools));
+    return this._filterTools(list);
+  }
+
+  /** 按子 Agent 工具集限制过滤 schema */
+  _filterTools(list) {
+    const arr = Array.isArray(list) ? list : [];
+    if (!Array.isArray(this.allowedTools) || !this.allowedTools.length) return arr;
+    const allow = new Set(this.allowedTools);
+    return arr.filter(t => t && allow.has(t.name));
   }
 
   setMcp(mcp) {
@@ -353,7 +496,9 @@ class Agent {
     }
     await this._ensureClient();
     if (!this.trace) { try { this.trace = this.logger.startTrace('run'); } catch (e) { /* ignore */ } }
-    const res = this.type === 'anthropic' ? await this._runAnthropic(userMessage, hooks) : await this._runOpenAI(userMessage, hooks);
+    const res = this.type === 'anthropic'
+      ? await this._runAnthropic(userMessage, hooks)
+      : (this.protocol === 'responses' ? await this._runResponses(userMessage, hooks) : await this._runOpenAI(userMessage, hooks));
     if (this.hooksEnabled) {
       try {
         const stop = await runHooks(this.hooksConfig, 'Stop', { event: 'Stop', response: String((res && res.content) || '').slice(0, 4000), cwd: this.rootDir });
@@ -414,12 +559,16 @@ class Agent {
 
   async _runOpenAI(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toOpenAITools(this._mcpSchemas());
+    const tools = toOpenAITools(this._mcpSchemas()).filter(t => !this.allowedTools || !this.allowedTools.length || this.allowedTools.includes(t.function.name));
     let combinedText = '';       // 自动续写累计的正文
     let autoContinues = 0;
     let emptyRetries = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
+      if (this.cost && this.cost.exceeded()) {
+        if (hooks.onNotice) hooks.onNotice('\n💰 已达到费用预算上限，本轮停止。\n');
+        return { content: combinedText || '（已达到费用预算上限，停止）', usage: this.usage, budgetExceeded: true };
+      }
       // 发送前清洗历史，剔除可能残留的空助手消息（及其失去归属的 tool 消息），
       // 避免历史一旦被污染就每轮 400。
       this._sanitizeOpenAIMessages();
@@ -445,9 +594,13 @@ class Agent {
       let stream;
       const endModelSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'model.openai', { model: this.model, step }) : null;
       try {
-        stream = await this._createWithReasoningFallback(
-          (opts) => this.client.chat.completions.create(opts),
-          requestOptions
+        stream = await withRetry(
+          () => this._createWithReasoningFallback((opts) => this.client.chat.completions.create(opts), requestOptions),
+          {
+            retries: this.retry.retries, baseDelayMs: this.retry.baseDelayMs, maxDelayMs: this.retry.maxDelayMs,
+            signal: reqSig.signal,
+            onRetry: (info) => { if (hooks.onNotice) hooks.onNotice(`\n↻ 请求失败（${info.error && info.error.status || info.error && info.error.message || '网络错误'}），${Math.round(info.delay / 1000)} 秒后重试（第 ${info.attempt}/${this.retry.retries} 次）…\n`); }
+          }
         );
       } catch (error) {
         reqSig.dispose();
@@ -538,6 +691,8 @@ class Agent {
         this.usage.inputTokens += usageData.prompt_tokens || 0;
         this.usage.outputTokens += usageData.completion_tokens || 0;
         this.usage.totalTokens += usageData.total_tokens || 0;
+        const costRes = this._trackCost({ inputTokens: usageData.prompt_tokens || 0, outputTokens: usageData.completion_tokens || 0, cachedTokens: usageData.prompt_tokens_details && usageData.prompt_tokens_details.cached_tokens || 0 });
+        if (costRes.exceeded && hooks.onNotice) hooks.onNotice(`\n💰 已达到费用预算上限（${costRes.totalUSD.toFixed(2)} / ${costRes.budgetUSD.toFixed(2)} USD），本轮将停止。\n`);
       }
       if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: usageData && usageData.prompt_tokens || 0, outputTokens: usageData && usageData.completion_tokens || 0, maxTokens: requestOptions.max_tokens, cachedTokens: usageData && usageData.prompt_tokens_details && usageData.prompt_tokens_details.cached_tokens || 0 });
 
@@ -695,7 +850,7 @@ class Agent {
 
   async _runAnthropic(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toAnthropicTools(this._mcpSchemas());
+    const tools = toAnthropicTools(this._mcpSchemas()).filter(t => !this.allowedTools || !this.allowedTools.length || this.allowedTools.includes(t.name));
     let combinedText = '';
     let autoContinues = 0;
     let emptyRetries = 0;
@@ -728,9 +883,13 @@ class Agent {
       let resp;
       const endModelSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'model.anthropic', { model: this.model, step }) : null;
       try {
-        resp = await this._createWithReasoningFallback(
-          (opts) => this.client.messages.create(opts),
-          requestOptions
+        resp = await withRetry(
+          () => this._createWithReasoningFallback((opts) => this.client.messages.create(opts), requestOptions),
+          {
+            retries: this.retry.retries, baseDelayMs: this.retry.baseDelayMs, maxDelayMs: this.retry.maxDelayMs,
+            signal: reqSig.signal,
+            onRetry: (info) => { if (hooks.onNotice) hooks.onNotice(`\n↻ 请求失败（${info.error && info.error.status || info.error && info.error.message || '网络错误'}），${Math.round(info.delay / 1000)} 秒后重试（第 ${info.attempt}/${this.retry.retries} 次）…\n`); }
+          }
         );
       } catch (error) {
         reqSig.dispose();
@@ -748,6 +907,8 @@ class Agent {
         this.usage.inputTokens += resp.usage.input_tokens || 0;
         this.usage.outputTokens += resp.usage.output_tokens || 0;
         this.usage.totalTokens += (resp.usage.input_tokens || 0) + (resp.usage.output_tokens || 0);
+        const costRes = this._trackCost({ inputTokens: resp.usage.input_tokens || 0, outputTokens: resp.usage.output_tokens || 0, cachedTokens: resp.usage.cache_read_input_tokens || 0 });
+        if (costRes.exceeded && hooks.onNotice) hooks.onNotice(`\n💰 已达到费用预算上限（${costRes.totalUSD.toFixed(2)} / ${costRes.budgetUSD.toFixed(2)} USD），本轮将停止。\n`);
       }
       if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: resp.usage && resp.usage.input_tokens || 0, outputTokens: resp.usage && resp.usage.output_tokens || 0, cacheReadTokens: resp.usage && resp.usage.cache_read_input_tokens || 0, cacheWriteTokens: resp.usage && resp.usage.cache_creation_input_tokens || 0, maxTokens: requestOptions.max_tokens });
 
@@ -880,6 +1041,105 @@ class Agent {
       this.messages.push({ role: 'user', content: toolResults });
     }
     if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。输入「继续」可接着执行剩余任务。`);
+    return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
+  }
+
+
+  /** OpenAI Responses API（/responses）主循环：config.protocol = 'responses' 时启用 */
+  async _runResponses(userMessage, hooks) {
+    this.messages.push({ role: 'user', content: userMessage });
+    const tools = toOpenAITools(this._mcpSchemas()).filter(t => !this.allowedTools || !this.allowedTools.length || this.allowedTools.includes(t.function.name));
+    let combinedText = '';
+    for (let step = 0; step < this.maxSteps; step++) {
+      if (this.cost && this.cost.exceeded()) {
+        if (hooks.onNotice) hooks.onNotice('\n💰 已达到费用预算上限，本轮停止。\n');
+        return { content: combinedText || '（已达到费用预算上限，停止）', usage: this.usage, budgetExceeded: true };
+      }
+      this._sanitizeOpenAIMessages();
+      const reqSig = this._makeRequestSignal(hooks);
+      const endModelSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'model.responses', { model: this.model, step }) : null;
+      let r;
+      try {
+        const baseUrl = normalizeBaseUrl(this.config.baseUrl, 'openai') || 'https://api.openai.com/v1';
+        r = await withRetry(() => streamResponses({
+          apiKey: this.config.apiKey,
+          baseUrl,
+          model: this.model,
+          messages: this.messages,
+          tools,
+          max_tokens: this._maxTokensFor(0),
+          reasoning_effort: this.reasoningEffort,
+          stream: true,
+          signal: reqSig.signal,
+          onEvent: (inc) => {
+            reqSig.touch();
+            if (inc.type === 'text' && hooks.onText) hooks.onText(inc.delta);
+            if (inc.type === 'reasoning' && hooks.onReasoning) hooks.onReasoning(inc.delta);
+          }
+        }), { retries: this.retry.retries, baseDelayMs: this.retry.baseDelayMs, maxDelayMs: this.retry.maxDelayMs, signal: reqSig.signal });
+      } catch (error) {
+        reqSig.dispose();
+        if (endModelSpan) endModelSpan({ status: 'error', error: String(error && error.message || error) });
+        if (reqSig.isTimedOut()) throw new Error(`模型响应超时（${Math.round(this.streamIdleMs / 1000)} 秒无数据），已中止本次请求。`);
+        if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || reqSig.isUserAborted()) return { content: combinedText + '（请求已中断）', usage: this.usage };
+        throw error;
+      }
+      reqSig.dispose();
+      if (r.usage) {
+        this.usage.inputTokens += r.usage.inputTokens || 0;
+        this.usage.outputTokens += r.usage.outputTokens || 0;
+        this.usage.totalTokens += r.usage.totalTokens || 0;
+        const costRes = this._trackCost(r.usage);
+        if (costRes.exceeded && hooks.onNotice) hooks.onNotice(`\n💰 已达到费用预算上限（${costRes.totalUSD.toFixed(2)} / ${costRes.budgetUSD.toFixed(2)} USD）。\n`);
+      }
+      if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: r.usage && r.usage.inputTokens || 0, outputTokens: r.usage && r.usage.outputTokens || 0, cachedTokens: r.usage && r.usage.cachedTokens || 0 });
+      const toolCalls = r.toolCalls || [];
+      if (r.text) combinedText += r.text;
+      const msg = { role: 'assistant', content: toolCalls.length ? null : (r.text || null) };
+      if (toolCalls.length) msg.tool_calls = toolCalls;
+      const hasText = typeof msg.content === 'string' && msg.content.trim() !== '';
+      if (hasText || toolCalls.length) this.messages.push(msg);
+      if (!toolCalls.length) {
+        if (!String(r.text || '').trim() && hooks.onNotice) hooks.onNotice('\n⚠️ 模型未返回内容。\n');
+        return { content: combinedText || '（模型本轮未返回任何内容）', usage: this.usage };
+      }
+      const toolMessages = [];
+      const imageParts = [];
+      const confirmSerial = serializeConfirm(hooks.confirm);
+      const toolCtx = Object.assign({}, this._ctx(hooks), { confirm: confirmSerial });
+      const outcomes = await mapWithConcurrency(toolCalls, this.maxParallelTools, async (call) => {
+        let args = {};
+        try { args = JSON.parse(call.function.arguments || '{}'); } catch (e) { args = {}; }
+        if (hooks.onToolStart) hooks.onToolStart({ id: call.id, name: call.function.name, args });
+        const endSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'tool.' + call.function.name, { tool: call.function.name }) : null;
+        let result;
+        try {
+          result = await executeTool(call.function.name, args, toolCtx);
+          if (endSpan) endSpan({ status: String(result).startsWith('❌') || String(result).startsWith('⛔') ? 'error' : 'ok' });
+        } catch (e) {
+          if (endSpan) endSpan({ status: 'error', error: String(e && e.message || e) });
+          throw e;
+        }
+        if (hooks.onToolResult) hooks.onToolResult({ id: call.id, name: call.function.name, result });
+        return { call, result };
+      });
+      for (const { call, result } of outcomes) {
+        if (call.function.name === 'read_image') {
+          try {
+            const d = JSON.parse(result);
+            if ((d.type === 'image' || d.type === 'media') && d.source && d.source.data) {
+              imageParts.push({ type: 'image_url', image_url: { url: `data:${d.source.media_type};base64,${d.source.data}` } });
+              toolMessages.push({ role: 'tool', tool_call_id: call.id, content: `已读取图像: ${d.path}` });
+              continue;
+            }
+          } catch (e) { /* 非图像结果 */ }
+        }
+        toolMessages.push({ role: 'tool', tool_call_id: call.id, content: result });
+      }
+      this.messages.push(...toolMessages);
+      if (imageParts.length) this.messages.push({ role: 'user', content: [{ type: 'text', text: '这是你请求读取的图像：' }, ...imageParts] });
+    }
+    if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。\n`);
     return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
   }
 

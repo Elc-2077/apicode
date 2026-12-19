@@ -15,6 +15,8 @@ const git = require('./git-tools');
 const { appendMemory, searchMemories } = require('./memory');
 const astEdit = require('./ast-edit');
 const { ensureBackup } = require('./backups');
+const { applyUnifiedDiff, unifiedDiff } = require('./diff');
+const { collectDiagnostics } = require('./lsp-client');
 
 const EXTRA_SCHEMAS = [
   {
@@ -108,10 +110,77 @@ const EXTRA_SCHEMAS = [
       type: 'object',
       properties: {
         description: { type: 'string', description: '子任务的一句话描述' },
-        prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' }
+        prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' },
+        subagent_type: { type: 'string', description: '类型化子 Agent 名称（对应 .apicode/agents/<name>.md，可选）' },
+        background: { type: 'boolean', description: '是否后台运行（默认 false，同步等待结果）' }
       },
       required: ['description', 'prompt']
     }
+  },
+  {
+    name: 'parallel_tasks',
+    description: '并行启动多个子 Agent 处理互不依赖的子任务，全部完成后汇总各自结论。适合「计划 → 并行扇出 → 汇总」的编排场景。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          description: '子任务列表',
+          items: {
+            type: 'object',
+            properties: {
+              description: { type: 'string', description: '子任务的一句话描述' },
+              prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' },
+              subagent_type: { type: 'string', description: '类型化子 Agent 名称（可选）' }
+            },
+            required: ['description', 'prompt']
+          }
+        }
+      },
+      required: ['tasks']
+    }
+  },
+  {
+    name: 'task_status',
+    description: '查询后台子 Agent（task 工具 background=true 启动）的运行状态与结果；不传 id 时列出全部。',
+    parameters: { type: 'object', properties: { id: { type: 'string', description: '后台任务 id（可选）' } }, required: [] }
+  },
+  {
+    name: 'task_cancel',
+    description: '取消一个正在运行的后台子 Agent。',
+    parameters: { type: 'object', properties: { id: { type: 'string', description: '后台任务 id' } }, required: ['id'] }
+  },
+  {
+    name: 'apply_patch',
+    description: '把标准 unified diff 补丁（--- / +++ / @@ 格式）应用到指定文件。适合多处小改动一次落盘。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目标文件路径' },
+        patch: { type: 'string', description: 'unified diff 文本（可包含 @@ 块，不含文件名时使用 path）' }
+      },
+      required: ['path', 'patch']
+    }
+  },
+  {
+    name: 'notebook_edit',
+    description: '编辑 Jupyter Notebook（.ipynb）的单元格：mode=replace 替换源码、insert_after 在指定单元格后插入、append 追加到末尾、delete 删除。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '.ipynb 文件路径' },
+        cell: { type: 'integer', description: '单元格下标（从 0 开始；append 可省略）' },
+        mode: { type: 'string', enum: ['replace', 'insert_after', 'append', 'delete'], description: '操作类型（默认 replace）' },
+        source: { type: 'string', description: '新源码（replace / insert_after / append 必填）' },
+        cell_type: { type: 'string', enum: ['code', 'markdown', 'raw'], description: '新单元格类型（默认 code）' }
+      },
+      required: ['path']
+    }
+  },
+  {
+    name: 'diagnostics',
+    description: '对指定文件运行 LSP 诊断（语法/类型错误），返回错误与警告列表。需要 config.json 配置 lsp.servers。',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径' } }, required: ['path'] }
   },
   {
     name: 'todo_write',
@@ -180,7 +249,7 @@ const EXTRA_SCHEMAS = [
   }
 ];
 
-const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit']);
+const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit']);
 
 function formatTodos(todos) {
   if (!todos.length) return '(任务清单为空)';
@@ -248,11 +317,95 @@ async function runExtraTool(name, args, ctx = {}) {
     case 'task': {
       if (typeof ctx.runSubagent !== 'function') return '❌ 当前环境不支持子 Agent（task 工具不可用）。';
       try {
-        const out = await ctx.runSubagent({ description: args.description || '子任务', prompt: String(args.prompt || '') });
+        const taskReq = { description: args.description || '子任务', prompt: String(args.prompt || '') };
+        if (args.subagent_type) taskReq.subagent_type = args.subagent_type;
+        if (args.background === true) taskReq.background = true;
+        const out = await ctx.runSubagent(taskReq);
         return out == null ? '（子 Agent 未返回内容）' : String(out);
       } catch (e) {
         return `❌ 子 Agent 执行失败：${e && e.message ? e.message : e}`;
       }
+    }
+    case 'parallel_tasks': {
+      if (typeof ctx.runSubagent !== 'function') return '❌ 当前环境不支持子 Agent（parallel_tasks 工具不可用）。';
+      const list = Array.isArray(args.tasks) ? args.tasks : [];
+      if (!list.length) return '❌ tasks 不能为空。';
+      const results = await Promise.all(list.map(async (t, i) => {
+        const desc = (t && t.description) || `子任务 ${i + 1}`;
+        try {
+          const out = await ctx.runSubagent({ description: desc, prompt: String((t && t.prompt) || ''), subagent_type: t && t.subagent_type });
+          return `### ${i + 1}. ${desc}\n${out == null ? '（未返回内容）' : out}`;
+        } catch (e) {
+          return `### ${i + 1}. ${desc}\n❌ 失败：${e && e.message ? e.message : e}`;
+        }
+      }));
+      return `并行子 Agent 全部完成（${list.length} 个）：\n\n` + results.join('\n\n');
+    }
+    case 'task_status': {
+      const jobs = ctx.subagentJobs;
+      if (!jobs || typeof jobs.values !== 'function') return '没有后台子 Agent 任务。';
+      const fmt = (j) => `${j.id} [${j.status}] ${j.description}（启动于 ${new Date(j.startedAt).toISOString()}）${j.error ? ' 错误: ' + j.error : ''}\n${j.result ? String(j.result).slice(0, 4000) : ''}`.trim();
+      if (args.id) {
+        const j = jobs.get(String(args.id));
+        return j ? fmt(j) : `未找到后台任务：${args.id}`;
+      }
+      const all = Array.from(jobs.values());
+      return all.length ? all.map(fmt).join('\n\n') : '没有后台子 Agent 任务。';
+    }
+    case 'task_cancel': {
+      if (typeof ctx.cancelSubagent !== 'function') return '❌ 当前环境不支持取消后台子 Agent。';
+      return ctx.cancelSubagent(String(args.id || ''));
+    }
+    case 'apply_patch': {
+      const p = resolve(args.path);
+      let old;
+      try { old = fs.readFileSync(p, 'utf-8'); } catch (e) { return `❌ 读取文件失败：${e.message}`; }
+      const r = applyUnifiedDiff(old, args.patch);
+      if (!r.ok) return `❌ 补丁应用失败：${r.error}（文件未改动）`;
+      if (r.content === old.replace(/\r\n/g, '\n')) return '（补丁无实际改动）';
+      if (ctx.checkpoints && typeof ctx.checkpoints.snapshotFile === 'function') { try { ctx.checkpoints.snapshotFile(p); } catch (e) { /* ignore */ } }
+      if (ctx.backupSession) { try { ensureBackup(ctx.backupSession, p); } catch (e) { /* ignore */ } }
+      fs.writeFileSync(p, r.content, 'utf-8');
+      if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
+      return `✅ 已应用补丁到 ${p}（原文件已备份，/rollback 可回滚）\n${unifiedDiff(old, r.content, { label: path.basename(p), maxLines: 80 })}`;
+    }
+    case 'notebook_edit': {
+      const p = resolve(args.path);
+      let nb;
+      try { nb = JSON.parse(fs.readFileSync(p, 'utf-8')); } catch (e) { return `❌ 读取或解析 Notebook 失败：${e.message}`; }
+      if (!Array.isArray(nb.cells)) nb.cells = [];
+      const mode = String(args.mode || 'replace');
+      const toSource = (text) => { const lines = String(text == null ? '' : text).split('\n'); return lines.map((l, i) => i < lines.length - 1 ? l + '\n' : l); };
+      const idx = Number.isInteger(args.cell) ? args.cell : -1;
+      const needIdx = mode === 'replace' || mode === 'insert_after' || mode === 'delete';
+      if (needIdx && (idx < 0 || idx >= nb.cells.length)) return `❌ 单元格下标越界：${args.cell}（共 ${nb.cells.length} 个单元格）`;
+      let summary = '';
+      if (mode === 'delete') {
+        nb.cells.splice(idx, 1);
+        summary = `已删除单元格 #${idx}（剩余 ${nb.cells.length} 个）`;
+      } else {
+        if (args.source === undefined) return '❌ 缺少 source 参数。';
+        const src = toSource(args.source);
+        const newCell = (type) => ({ cell_type: type || args.cell_type || 'code', metadata: {}, source: src, ...(String(type || args.cell_type || 'code') === 'code' ? { outputs: [], execution_count: null } : {}) });
+        if (mode === 'replace') { nb.cells[idx].source = src; summary = `已替换单元格 #${idx} 的源码`; }
+        else if (mode === 'insert_after') { nb.cells.splice(idx + 1, 0, newCell()); summary = `已在单元格 #${idx} 后插入新单元格（共 ${nb.cells.length} 个）`; }
+        else if (mode === 'append') { nb.cells.push(newCell()); summary = `已追加新单元格（共 ${nb.cells.length} 个）`; }
+        else return `❌ 未知 mode：${mode}`;
+      }
+      if (ctx.checkpoints && typeof ctx.checkpoints.snapshotFile === 'function') { try { ctx.checkpoints.snapshotFile(p); } catch (e) { /* ignore */ } }
+      if (ctx.backupSession) { try { ensureBackup(ctx.backupSession, p); } catch (e) { /* ignore */ } }
+      fs.writeFileSync(p, JSON.stringify(nb, null, 1) + '\n', 'utf-8');
+      if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
+      return `✅ ${summary}（原文件已备份，/rollback 可回滚）`;
+    }
+    case 'diagnostics': {
+      const p = resolve(args.path);
+      if (typeof ctx.runDiagnostics === 'function') return await ctx.runDiagnostics(p);
+      const cfg = ctx.lspConfig || (ctx.config && ctx.config.lsp) || {};
+      const r = await collectDiagnostics({ file: p, rootDir, config: cfg });
+      if (r.skipped) return '未配置 LSP 语言服务器（config.json 的 lsp.servers），无法收集诊断。';
+      if (!r.ok) return `❌ 诊断失败：${r.error}`;
+      return r.text || `✅ ${p} 无诊断问题。`;
     }
     case 'todo_write': {
       const todos = normalizeTodos(args.todos);

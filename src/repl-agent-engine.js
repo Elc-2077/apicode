@@ -86,7 +86,18 @@ class REPLAgentEngine {
       region: c.region,
       projectId: c.projectId,
       headers: c.headers,
-      query: c.query
+      query: c.query,
+      // v1.13：沙箱 / 权限模式 / LSP 诊断 / 协议 / 预算与重试 / 子 Agent 定义
+      sandbox: c.sandbox,
+      permissionMode: c.permissionMode || (c.mode === 'auto' ? 'bypassPermissions' : undefined),
+      lsp: c.lsp,
+      protocol: c.protocol,
+      apiFormat: c.apiFormat,
+      budgetUSD: c.budgetUSD,
+      maxCostUSD: c.maxCostUSD,
+      pricing: c.pricing,
+      retry: c.retry,
+      customTools: c.customTools
     };
   }
 
@@ -141,7 +152,7 @@ class REPLAgentEngine {
    * 上下文压缩阈值（默认 726K tokens，可用 config.compactThreshold 或环境变量 APICODE_COMPACT_AT 覆盖）
    */
   getCompactThreshold() {
-    return resolveCompactThreshold(this.config && this.config.compactThreshold);
+    return resolveCompactThreshold(this.config && this.config.compactThreshold, this.agent && this.agent.model);
   }
 
   /** 估算当前上下文 token 数 */

@@ -40,6 +40,7 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode                     交互模式（全屏对话界面）
   apicode -p "<提示词>"        非交互模式：不开界面运行一次并退出（apicode -p --help 查看全部选项）
   apicode lsp                 启动 LSP 服务（stdio，供 IDE 插件对接）
+  apicode mcp-serve           把 apicode 作为 MCP Server 暴露（stdio；--read-only 只读 / --auto 自动批准）
   apicode update              检查并更新
   apicode serve [--port N]    启动代理服务器
   apicode monitor             监控模式
@@ -55,6 +56,14 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
 if (args[0] === 'lsp') {
   const { startLspServer } = require('../src/lsp-server');
   startLspServer({});
+  return;
+}
+
+// MCP Server（stdio）：把 apicode 工具暴露给其他 MCP 客户端
+if (args[0] === 'mcp-serve') {
+  const { createMcpServer } = require('../src/mcp-server');
+  const server = createMcpServer({ readOnly: args.includes('--read-only'), auto: args.includes('--auto'), rootDir: process.cwd() });
+  server.serve(process.stdin, process.stdout);
   return;
 }
 
@@ -1435,6 +1444,11 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /memory - 查看长期记忆（/memory reload 重新读取；/memory add <内容> 写入项目记忆）'));
       ui.print(chalk.gray('  /trace  - 查看最近一次运行的耗时 trace（模型与工具调用）'));
       ui.print(chalk.gray('  /log    - 查看/设置日志级别（silent/error/warn/info/debug）'));
+      ui.print(chalk.gray('  /cost   - 费用统计（按模型 / 工具拆分；/cost 查看，config.budgetUSD 可设预算）'));
+      ui.print(chalk.gray('  /agents - 子 Agent 类型（.apicode/agents/*.md）与后台任务'));
+      ui.print(chalk.gray('  /checkpoints - 查看步骤 checkpoint（/rollback <step-N> 回退到该步之前）'));
+      ui.print(chalk.gray('  自定义命令：.apicode/commands/<名称>.md → /<名称>（支持 $ARGUMENTS / $1..$9）'));
+      ui.print(chalk.gray('  # 记忆内容 → 快速写入项目长期记忆'));
       ui.print(chalk.gray('  确认框：y 允许 · n 拒绝 · a 本次全部同意 · s 始终允许并记住（写入 config.json 的 permissions.allow）'));
       ui.print(chalk.gray('  /exit   - 返回对话界面（不清空会话，可继续聊）'));
       ui.print(chalk.gray('  /quit   - 退出 apicode（同 Ctrl+C）'));
@@ -1565,6 +1579,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
     }
 
     case '/rollback': {
+      if (parts[1] && /^(step-)?\d+$/.test(parts[1]) && engine.agent && engine.agent.checkpoints) {
+        const r = engine.agent.checkpoints.rollbackTo(parts[1]);
+        if (!r.ok) { ui.showError(r.error); break; }
+        ui.showInfo(`已回退到 ${parts[1]} 之前：恢复 ${r.restored.filter(x => x.action === 'restored').length} 个文件，删除 ${r.restored.filter(x => x.action === 'deleted').length} 个新建文件`);
+        break;
+      }
       const backups = typeof engine.listBackups === 'function' ? engine.listBackups() : [];
       if (!backups.length) {
         ui.showInfo('本会话还没有修改过文件，没有可回滚的备份（每次写入/编辑前会自动备份原始版本）');
@@ -1575,6 +1595,43 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       for (const p of res.removed) ui.print(chalk.gray('  ✖ 已删除新建文件: ' + p));
       for (const f of res.failed) ui.print(chalk.red('  ✗ 回滚失败: ' + f.path + ' — ' + f.error));
       ui.showInfo(`回滚完成：恢复 ${res.restored.length} 个文件，删除 ${res.removed.length} 个新建文件${res.failed.length ? '，失败 ' + res.failed.length + ' 个' : ''}`);
+      break;
+    }
+
+    case '/cost': {
+      const ag = engine.agent;
+      const summary = ag && ag.cost && typeof ag.cost.summary === 'function' ? ag.cost.summary() : null;
+      if (!summary) { ui.showInfo('当前没有费用统计'); break; }
+      let trace = null;
+      try { trace = typeof engine.getTrace === 'function' ? engine.getTrace() : null; } catch (e) { trace = null; }
+      const { formatCostReport } = require('../src/cost');
+      ui.print(chalk.cyan('\n费用统计:'));
+      ui.print(formatCostReport(summary, { trace }));
+      break;
+    }
+
+    case '/agents': {
+      const { listSubagents } = require('../src/subagents');
+      const defs = listSubagents(process.cwd());
+      ui.print(chalk.cyan('\n子 Agent 类型（.apicode/agents/*.md）:'));
+      if (!defs.length) ui.print(chalk.gray('  （无）在 .apicode/agents/<名称>.md 定义，模型可用 task 工具指定 subagent_type'));
+      for (const d of defs) ui.print(chalk.white('  ' + d.name + ' — ' + d.description) + chalk.gray((d.model ? ' · model=' + d.model : '') + (d.tools ? ' · tools=' + d.tools.join(',') : '')));
+      const jobs = engine.agent && engine.agent.subagentJobs ? Array.from(engine.agent.subagentJobs.values()) : [];
+      if (jobs.length) {
+        ui.print(chalk.cyan('后台子 Agent 任务:'));
+        for (const j of jobs) ui.print(chalk.gray(`  ${j.id} [${j.status}] ${j.description}`));
+      }
+      break;
+    }
+
+    case '/checkpoints': {
+      const cp = engine.agent && engine.agent.checkpoints;
+      if (!cp || typeof cp.list !== 'function') { ui.showInfo('当前没有 checkpoint 记录'); break; }
+      const list = cp.list();
+      if (!list.length) { ui.showInfo('还没有步骤 checkpoint（每次写文件/编辑会自动记录）'); break; }
+      ui.print(chalk.cyan('\n步骤 checkpoint:'));
+      for (const st of list) ui.print(chalk.gray(`  ${st.id} ${st.label} — ${st.files.length} 个文件${st.commands ? '，' + st.commands + ' 条命令' : ''}`));
+      ui.print(chalk.gray('  用 /rollback <step-N> 回退到该步骤开始前'));
       break;
     }
 
@@ -1954,6 +2011,9 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/memory', desc: '查看长期记忆（/memory reload | /memory add <内容>）' },
   { cmd: '/trace', desc: '查看最近一次运行的耗时 trace' },
   { cmd: '/log', desc: '日志级别（/log silent|error|warn|info|debug）' },
+  { cmd: '/cost', desc: '费用统计（按模型 / 工具拆分）' },
+  { cmd: '/agents', desc: '子 Agent 类型与后台任务' },
+  { cmd: '/checkpoints', desc: '步骤 checkpoint（/rollback step-N 回退）' },
   { cmd: '/paste', desc: '从剪贴板粘贴文件 / 文本 / 图片（Ctrl+V）' },
   { cmd: '/attach', desc: '从剪贴板挂入文件（Ctrl+V）' },
   { cmd: '/exit', desc: '返回对话界面（会话保留）' },
@@ -2013,8 +2073,10 @@ async function startDockREPL(config, engine) {
     return saveSession(s);
   }
 
+  let customCommands = [];
+  try { customCommands = require('../src/commands').loadCustomCommands(process.cwd()).map(c => ({ cmd: c.command, desc: c.description })); } catch (e) { customCommands = []; }
   const ui = new REPLDockUI(config, {
-    commands: DOCK_SLASH_COMMANDS,
+    commands: DOCK_SLASH_COMMANDS.concat(customCommands),
     skills: () => engine.getSkills(),
     pendingNames: () => engine.getPendingSkills().map(s => s.name),
     loadedNames: () => engine.getLoadedSkills(),
@@ -2246,16 +2308,45 @@ async function startDockREPL(config, engine) {
   };
 
   async function handleDockSubmit(rawText) {
-    const userMessage = String(rawText || '').trim();
+    let userMessage = String(rawText || '').trim();
     if (!userMessage) return;
+
+    // # 快捷记忆：写入项目长期记忆并刷新系统提示
+    {
+      const { parseHashMemory, appendMemory } = require('../src/memory');
+      const memText = parseHashMemory(userMessage);
+      if (memText) {
+        try {
+          appendMemory(memText, { scope: 'project', rootDir: process.cwd() });
+          if (typeof engine.refreshMemory === 'function') engine.refreshMemory();
+          ui.showInfo('已写入项目记忆：' + memText);
+        } catch (e) { ui.showError('写入记忆失败: ' + (e && e.message ? e.message : e)); }
+        ui.drawInputLine();
+        return;
+      }
+    }
 
     // 输入框已经清空，正文区回显用户消息
     ui.print(chalk.green('❯ ') + chalk.white(userMessage));
 
     if (userMessage.startsWith('/')) {
-      await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
-      ui.drawInputLine();
-      return;
+      // 自定义斜杠命令（.apicode/commands/*.md）：展开模板后作为普通消息发送
+      try {
+        const { isCustomCommand, expandCommand } = require('../src/commands');
+        const builtin = DOCK_SLASH_COMMANDS.map(c => c.cmd.slice(1));
+        const custom = isCustomCommand(userMessage, process.cwd(), builtin);
+        if (custom) {
+          userMessage = expandCommand(custom, userMessage.slice(custom.command.length).trim()) || custom.body;
+        } else {
+          await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
+          ui.drawInputLine();
+          return;
+        }
+      } catch (e) {
+        await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
+        ui.drawInputLine();
+        return;
+      }
     }
 
     ui.setBusy(true, '思考中');

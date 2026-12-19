@@ -17,6 +17,8 @@ const { discoverSkills } = require('./skills');
 const { normalizeMode, isValidMode } = require('./modes');
 const { normalizeReasoningEffort } = require('./reasoning');
 const { isValidStyle, DEFAULT_STYLE } = require('./styles');
+const sessions = require('./sessions');
+const { extractJson, validate: validateSchema } = require('./json-schema');
 
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
@@ -46,6 +48,14 @@ const PRINT_HELP = `apicode 非交互模式（-p / --print）
   --no-mcp                   不启动 MCP 服务
   --cwd <目录>               工作目录（默认当前目录）
   --timeout <秒>             超时后自动中断
+  --resume [id]              续跑指定会话（缺省或 last = 最近一次）
+  --continue, -c             续跑当前目录最近一次会话
+  --save-session             运行后保存会话（供 --resume / --continue 续跑）
+  --json-schema <文件|JSON>  校验最终输出为符合该 JSON Schema 的 JSON
+  --max-cost <USD>           费用预算上限（美元），超过后停止
+  --permission-mode <mode>   default / acceptEdits / plan / bypassPermissions
+  --sandbox <mode>           命令沙箱：auto（默认）/ on / off / soft
+  --protocol <chat|responses> 模型协议：chat（默认）或 OpenAI Responses API
   --help, -h                 显示本帮助
   --version, -v              显示版本号
 
@@ -57,7 +67,9 @@ function parsePrintArgs(argv) {
   const out = {
     print: false, promptParts: [], outputFormat: 'text', api: '', model: '', mode: '', auto: false,
     style: '', think: '', maxSteps: 0, maxTokens: 0, allowOutside: false, noHooks: false, noMemory: false,
-    noMcp: false, cwd: '', timeout: 0, help: false, version: false, error: ''
+    noMcp: false, cwd: '', timeout: 0, help: false, version: false, error: '',
+    resume: '', continue: false, saveSession: false, sessionId: '', jsonSchema: '', maxCost: 0,
+    permissionMode: '', sandbox: '', protocol: ''
   };
   const list = Array.isArray(argv) ? argv : [];
   const need = (i, name) => {
@@ -86,11 +98,28 @@ function parsePrintArgs(argv) {
     if (a === '--max-tokens') { const v = need(i, a); if (v == null) return out; i++; out.maxTokens = parseInt(v, 10) || 0; continue; }
     if (a === '--cwd') { const v = need(i, a); if (v == null) return out; i++; out.cwd = v; continue; }
     if (a === '--timeout') { const v = need(i, a); if (v == null) return out; i++; out.timeout = Number(v) || 0; continue; }
+    if (a === '--resume') {
+      const next = list[i + 1];
+      if (next !== undefined && !next.startsWith('-')) { out.resume = next; i++; } else out.resume = 'last';
+      continue;
+    }
+    if (a.startsWith('--resume=')) { out.resume = a.slice(9) || 'last'; continue; }
+    if (a === '--continue' || a === '-c') { out.continue = true; continue; }
+    if (a === '--save-session') { out.saveSession = true; continue; }
+    if (a === '--session-id') { const v = need(i, a); if (v == null) return out; i++; out.sessionId = v; continue; }
+    if (a === '--json-schema') { const v = need(i, a); if (v == null) return out; i++; out.jsonSchema = v; continue; }
+    if (a === '--max-cost') { const v = need(i, a); if (v == null) return out; i++; out.maxCost = Number(v) || 0; continue; }
+    if (a === '--permission-mode') { const v = need(i, a); if (v == null) return out; i++; out.permissionMode = v; continue; }
+    if (a === '--sandbox') { const v = need(i, a); if (v == null) return out; i++; out.sandbox = v; continue; }
+    if (a === '--protocol') { const v = need(i, a); if (v == null) return out; i++; out.protocol = v; continue; }
     if (a.startsWith('-') && a !== '-') { out.error = `未知选项: ${a}`; return out; }
     out.promptParts.push(a);
   }
   if (!['text', 'json', 'stream-json'].includes(out.outputFormat)) out.error = `不支持的输出格式: ${out.outputFormat}（可选 text / json / stream-json）`;
   if (out.mode && !isValidMode(out.mode)) out.error = `不支持的运行模式: ${out.mode}`;
+  if (out.permissionMode && !['default', 'acceptedits', 'accept-edits', 'plan', 'bypasspermissions', 'bypass-permissions', 'acceptEdits', 'bypassPermissions'].map(x => x.toLowerCase()).includes(out.permissionMode.toLowerCase())) out.error = `不支持的权限模式: ${out.permissionMode}（可选 default / acceptEdits / plan / bypassPermissions）`;
+  if (out.sandbox && !['auto', 'on', 'off', 'soft'].includes(out.sandbox.toLowerCase())) out.error = `不支持的沙箱模式: ${out.sandbox}（可选 auto / on / off / soft）`;
+  if (out.protocol && !['chat', 'responses'].includes(out.protocol.toLowerCase())) out.error = `不支持的协议: ${out.protocol}（可选 chat / responses）`;
   return out;
 }
 
@@ -169,6 +198,15 @@ async function resolvePrintConfig(opts = {}) {
     memoryEnabled: opts.noMemory ? false : undefined,
     maxSteps: opts.maxSteps > 0 ? opts.maxSteps : undefined,
     maxOutputTokens: opts.maxTokens > 0 ? opts.maxTokens : undefined,
+    // v1.13：沙箱 / 权限模式 / 协议 / 预算 / 重试 / LSP / 定价
+    permissionMode: opts.permissionMode || undefined,
+    sandbox: opts.sandbox ? String(opts.sandbox).toLowerCase() : (saved.sandbox !== undefined ? saved.sandbox : undefined),
+    protocol: opts.protocol ? String(opts.protocol).toLowerCase() : saved.protocol,
+    budgetUSD: opts.maxCost > 0 ? opts.maxCost : (saved.budgetUSD || saved.maxCostUSD || undefined),
+    pricing: saved.pricing,
+    retry: saved.retry,
+    lsp: saved.lsp,
+    customTools: saved.customTools,
     // 托管通道字段
     deployment: api.deployment || saved.deployment,
     apiVersion: api.apiVersion || saved.apiVersion,
@@ -229,6 +267,40 @@ async function runPrint(opts = {}) {
       try { await engine.startMcp(); } catch (e) { /* MCP 失败不影响非交互任务 */ }
     }
 
+    // 会话续跑：--resume <id|last> / --continue 把历史消息装回 Agent
+    let resumedSession = null;
+    if (opts.resume || opts.continue) {
+      const sess = opts.resume && opts.resume !== 'last'
+        ? sessions.findSession(opts.resume)
+        : sessions.latestSession(resolved.cwd || opts.cwd);
+      if (!sess) {
+        const msg = opts.resume && opts.resume !== 'last' ? `未找到会话：${opts.resume}` : '没有可续跑的会话';
+        writeErr(`apicode: ${msg}\n`);
+        return { code: EXIT_USAGE, error: msg };
+      }
+      resumedSession = sess;
+      const ag = engine && engine.agent;
+      if (ag && Array.isArray(ag.messages)) {
+        const hist = (sess.messages || []).filter(m => m && m.role !== 'system');
+        if (ag.type === 'anthropic') ag.messages = hist;
+        else ag.messages = [ag.messages[0], ...hist];
+      }
+    }
+
+    // JSON Schema 校验器（--json-schema <文件|内联 JSON>）
+    let outputSchema = null;
+    if (opts.jsonSchema) {
+      try {
+        const raw = String(opts.jsonSchema).trim();
+        const looksFile = !raw.startsWith('{') && !raw.startsWith('[') && fs.existsSync(raw);
+        outputSchema = JSON.parse(looksFile ? fs.readFileSync(raw, 'utf-8') : raw);
+      } catch (e) {
+        const msg = `--json-schema 解析失败：${e.message}`;
+        writeErr(`apicode: ${msg}\n`);
+        return { code: EXIT_USAGE, error: msg };
+      }
+    }
+
     const abort = new AbortController();
     let timedOut = false;
     let timer = null;
@@ -281,6 +353,49 @@ async function runPrint(opts = {}) {
 
     const content = typeof res.content === 'string' ? res.content : String(res.content == null ? '' : res.content);
     const durationMs = Date.now() - startedAt;
+
+    // 结构化输出校验
+    let structured = null;
+    if (outputSchema) {
+      const ext = extractJson(content);
+      if (!ext.ok) {
+        const msg = '输出校验失败：' + ext.error;
+        if (fmt === 'json') writeOut(JSON.stringify({ ok: false, error: msg, validationErrors: [ext.error] }) + '\n');
+        else if (fmt === 'stream-json') emit({ type: 'error', error: msg });
+        else writeErr(`\napicode: ${msg}\n`);
+        return { code: EXIT_ERROR, error: msg };
+      }
+      const errs = validateSchema(ext.value, outputSchema);
+      if (errs.length) {
+        const msg = '输出不符合 --json-schema：' + errs.slice(0, 10).join('; ');
+        if (fmt === 'json') writeOut(JSON.stringify({ ok: false, error: msg, validationErrors: errs, result: content }) + '\n');
+        else if (fmt === 'stream-json') emit({ type: 'error', error: msg, validationErrors: errs });
+        else writeErr(`\napicode: ${msg}\n`);
+        return { code: EXIT_ERROR, error: msg, validationErrors: errs };
+      }
+      structured = ext.value;
+    }
+
+    // 保存会话（--resume / --continue / --save-session 时）
+    let sessionId = resumedSession ? resumedSession.id : (opts.sessionId || '');
+    if (opts.saveSession || opts.resume || opts.continue || opts.sessionId) {
+      try {
+        const ag = engine && engine.agent;
+        const prevDisplay = resumedSession && Array.isArray(resumedSession.display) ? resumedSession.display.slice() : [];
+        const display = prevDisplay.concat([{ role: 'user', text: prompt }, { role: 'assistant', text: content }]).slice(-400);
+        if (!sessionId) sessionId = sessions.newSessionId();
+        sessions.saveSession({
+          id: sessionId,
+          title: (resumedSession && resumedSession.title) || sessions.makeTitle(prompt),
+          model: config.model,
+          cwd: resolved.cwd || opts.cwd || process.cwd(),
+          createdAt: (resumedSession && resumedSession.createdAt) || Date.now(),
+          updatedAt: Date.now(),
+          messages: ag && Array.isArray(ag.messages) ? ag.messages : [],
+          display
+        });
+      } catch (e) { /* 保存会话失败不影响结果 */ }
+    }
     const todos = typeof engine.getTodos === 'function' ? engine.getTodos() : [];
     const summary = {
       ok: true,
@@ -291,7 +406,9 @@ async function runPrint(opts = {}) {
       sessionStats: res.sessionStats || null,
       todos,
       durationMs,
-      exitCode: EXIT_OK
+      exitCode: EXIT_OK,
+      sessionId: sessionId || undefined,
+      structured: structured || undefined
     };
     if (fmt === 'json') writeOut(JSON.stringify(summary) + '\n');
     else if (fmt === 'stream-json') emit({ type: 'result', ...summary });

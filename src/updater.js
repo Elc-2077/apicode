@@ -123,6 +123,50 @@ function shasumToSri(hex) {
   return 'sha1-' + Buffer.from(h, 'hex').toString('base64');
 }
 
+/**
+ * 校验 npm provenance（构建来源证明）：
+ *   查询 registry 的 attestations 接口，若存在 SLSA provenance 证明则检查其 subject 中记录的
+ *   产物摘要是否与 tarball 的 SRI 一致。返回 { verified, hasAttestation, reason }。
+ *   证明缺失（旧包/私有源）不算失败，只标记为未验证。
+ */
+async function verifyProvenance(version, integrity, opts = {}) {
+  const registry = String(opts.registry || defaultRegistry()).replace(/\/+$/, '');
+  const timeout = Number(opts.timeout) > 0 ? Number(opts.timeout) : 10000;
+  const url = `${registry}/-/npm/v1/attestations/${PACKAGE_NAME}@${encodeURIComponent(String(version))}`;
+  let data;
+  try {
+    if (typeof opts.fetchImpl === 'function') {
+      const res = await opts.fetchImpl(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout ? AbortSignal.timeout(timeout) : undefined });
+      if (!res.ok) return { verified: false, hasAttestation: false, reason: `HTTP ${res.status}` };
+      data = await res.json();
+    } else {
+      const axiosImpl = opts.axiosImpl || axios;
+      const res = await axiosImpl.get(url, { timeout, headers: { Accept: 'application/json' } });
+      data = res && res.data;
+    }
+  } catch (e) {
+    return { verified: false, hasAttestation: false, reason: String((e && e.message) || e) };
+  }
+  const list = data && Array.isArray(data.attestations) ? data.attestations : [];
+  if (!list.length) return { verified: false, hasAttestation: false, reason: '该版本没有 provenance 证明' };
+  const prov = list.find(a => a && /provenance|slsa/i.test(String(a.predicateType || ''))) || list[0];
+  const wantHex = String(integrity || '').replace(/^sha(512|256|1)-/, '');
+  let wantDigest = '';
+  try { wantDigest = Buffer.from(wantHex, 'base64').toString('hex'); } catch (e) { wantDigest = ''; }
+  // 从 DSSE 信封 payload 中找 subject.digest.sha512 是否匹配
+  let matched = false;
+  try {
+    const bundle = prov && prov.bundle;
+    const payloadB64 = bundle && bundle.dsseEnvelope && bundle.dsseEnvelope.payload;
+    if (payloadB64 && wantDigest) {
+      const stmt = JSON.parse(Buffer.from(payloadB64, 'base64').toString('utf8'));
+      const subjects = Array.isArray(stmt.subject) ? stmt.subject : [];
+      matched = subjects.some(sub => sub && sub.digest && Object.values(sub.digest).some(v => String(v).toLowerCase() === wantDigest.toLowerCase()));
+    }
+  } catch (e) { matched = false; }
+  return { verified: matched, hasAttestation: true, predicateType: prov && prov.predicateType || '', reason: matched ? 'ok' : '证明摘要与 tarball 不一致或无法解析' };
+}
+
 /** 获取指定版本的 registry 元数据（dist.tarball / dist.integrity） */
 async function fetchVersionMeta(version, opts = {}) {
   const registry = String(opts.registry || defaultRegistry()).replace(/\/+$/, '');
@@ -260,6 +304,14 @@ async function checkAndAutoUpdate(opts = {}) {
     } else {
       // 先下载 tarball 并校验 SRI 完整性，通过后再安装（安装函数可注入，但校验不可跳过）
       const dl = await downloadVerifiedTarball(latest, { registry: opts.registry, axiosImpl: opts.axiosImpl, downloadTarball: opts.downloadTarball, tmpDir: opts.tmpDir, timeout: opts.downloadTimeout });
+      // provenance 校验（尽力而为：缺失不阻断安装，但记录在 state 中；显式要求时可用 opts.requireProvenance 强制）
+      let prov = { verified: false, hasAttestation: false, reason: '未检查' };
+      if (opts.verifyProvenance !== false) {
+        try { prov = await verifyProvenance(latest, dl.integrity, { registry: opts.registry, fetchImpl: opts.provenanceFetch, axiosImpl: opts.axiosImpl, timeout: opts.provenanceTimeout }); } catch (e) { prov = { verified: false, hasAttestation: false, reason: String(e && e.message || e) }; }
+        state.provenanceVerified = !!prov.verified;
+        state.provenanceReason = prov.reason || '';
+        if (opts.requireProvenance && !prov.verified) throw new Error(`provenance 校验失败：${prov.reason}`);
+      }
       res = opts.install ? await opts.install(latest) : await installLatest({ verifiedFile: dl.file, npmCommand: opts.npmCommand });
     }
   } catch (e) {
@@ -296,6 +348,7 @@ function startAutoUpdate(opts = {}) {
 }
 
 module.exports = {
+  verifyProvenance,
   PACKAGE_NAME,
   DEFAULT_REGISTRY,
   CHECK_INTERVAL_MS,

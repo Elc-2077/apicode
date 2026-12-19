@@ -101,3 +101,12 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 
 - `PLAN.md` — REPL 改造的完整设计文档（架构图、分层、状态栏设计）
 - `src/repl-agent-engine.js` + `src/agent.js` — 理解一次对话从输入到统计落盘的完整链路
+
+## v1.13.0 新增模块（差距补齐）
+
+- 安全：`src/sandbox.js`（bwrap / sandbox-exec / 危险命令）、`src/secrets.js`（脱敏 + AES-256-GCM 配置加密）、`src/updater.js#verifyProvenance`
+- 会话：`src/sessions.js`（find / latest / export / import）、`src/checkpoints.js`（步骤快照 / rollback / worktree）、`src/context-compact.js`（按模型窗口自适应阈值）
+- 子 Agent 与扩展：`src/subagents.js`（.apicode/agents/*.md）、`src/commands.js`（.apicode/commands/*.md）、`src/custom-tools.js`（.apicode/tools/*.js）、`src/mcp-server.js`（`apicode mcp-serve`）
+- 编辑与协议：`src/diff.js`（unified diff / apply_patch）、`src/lsp-client.js`（诊断回灌）、`src/responses-api.js`（Responses API）、`src/retry.js`（429/5xx 退避 + Retry-After）
+- 可观测性与输出：`src/cost.js`（预算 / 明细）、`src/otel.js`（OTLP 导出）、`src/json-schema.js`（结构化输出校验）、`src/tui/markdown.js`（高亮 / diff / OSC 8）
+- 类型：`index.d.ts`、`sdk.d.ts`；测试：`test/v113-core.test.js`、`test/v113-integration.test.js`

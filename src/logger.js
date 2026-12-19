@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { maskSecrets, maskFields } = require('./secrets');
 
 const LEVELS = { silent: 0, error: 1, warn: 2, info: 3, debug: 4 };
 
@@ -47,7 +48,10 @@ class Logger {
 
   _emit(level, msg, fields) {
     if (LEVELS[level] > LEVELS[this.level]) return;
-    const entry = Object.assign({ ts: new Date().toISOString(), level, msg: String(msg == null ? '' : msg) }, fields || {});
+    // 日志脱敏：消息与字段中的 API Key / Bearer 令牌等一律替换为 ***
+    const safeMsg = maskSecrets(String(msg == null ? '' : msg));
+    const safeFields = fields ? maskFields(fields) : {};
+    const entry = Object.assign({ ts: new Date().toISOString(), level, msg: safeMsg }, safeFields);
     if (this.stderr && LEVELS[level] >= LEVELS.warn) {
       try { process.stderr.write(`[apicode:${level}] ${entry.msg}\n`); } catch (e) { /* ignore */ }
     }
@@ -101,6 +105,11 @@ class Logger {
       if (extra && typeof extra === 'object') Object.assign(span, extra);
       this.debug('span.end', { span: span.name, traceId: span.traceId, durationMs: span.durationMs, status: span.status || 'ok' });
       this._appendTraceFile(span);
+      // OpenTelemetry 导出（仅在配置了 OTEL_EXPORTER_OTLP_ENDPOINT 时生效，失败静默忽略）
+      try {
+        const otel = require('./otel');
+        if (otel.endpoint()) otel.exportSpan(span).catch(() => {});
+      } catch (e) { /* ignore */ }
       return span;
     };
     return end;
@@ -111,7 +120,7 @@ class Logger {
     if (!file) return;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.appendFileSync(file, JSON.stringify(span) + '\n', 'utf8');
+      fs.appendFileSync(file, JSON.stringify(maskFields(span)) + '\n', 'utf8');
     } catch (e) { /* ignore */ }
   }
 
