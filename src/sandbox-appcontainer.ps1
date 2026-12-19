@@ -271,9 +271,9 @@ function Grant-Icacls([string]$path, [string]$perm) {
 }
 
 # 1) 项目根（含子目录 / 文件继承）：读 + 写
-Grant-Icacls $root '(OI)(CI)M'
+Grant-Icacls $root '(OI)(CI)M' | Out-Null
 # 2) 临时目录：读 + 写
-Grant-Icacls $TempDir '(OI)(CI)M'
+Grant-Icacls $TempDir '(OI)(CI)M' | Out-Null
 # 3) 祖先目录不授予任何权限：AppContainer 令牌带 SeChangeNotifyPrivilege（绕过遍历检查），
 #    只要目标目录本身授权即可；这样不会触碰用户主目录等大目录的 ACL（否则一次授权要几十秒）。
 
@@ -281,14 +281,8 @@ Grant-Icacls $TempDir '(OI)(CI)M'
 #    若 node 安装在用户目录下（如 nvm），由上层 Node 进程通过 -NodeDir 传入，补授予只读 + 执行。
 if ($NodeDir -and (Test-Path -LiteralPath $NodeDir)) {
   $nd = (Resolve-Path -LiteralPath $NodeDir).Path
-  # 祖先目录补非继承的遍历权限 (X)：AppContainer 令牌不保证能穿越所有宿主目录（如 CI 的 hostedtoolcache）
-  $p = Split-Path -Parent $nd
-  while ($p -and $p -ne (Split-Path -Parent $p) -and $p -notmatch '^[A-Za-z]:\\?$') {
-    try { & $icacls $p /grant "*${sid}:(X)" /Q /C *> $null } catch { }
-    $p = Split-Path -Parent $p
-  }
   Grant-Icacls $nd '(OI)(CI)RX' | Out-Null
-  # 确保 node 目录在 PATH 中，沙箱内直接调用 node 也能找到
+  # 确保 node 目录在 PATH 中，沙箱内直接调用 node 也能找到（CI runner 的 PATH 可能未包含）
   if ($env:PATH -notlike "*$nd*") { $env:PATH = "$nd;$env:PATH" }
 }
 
