@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.17.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.18.0**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -96,7 +96,7 @@ git diff | apicode -p "Review these changes" --output-format json
 apicode -p "Fix the failing tests" --auto --max-steps 30
 ```
 
-Options: `--output-format text|json|stream-json`, `--api`, `--model`, `--auto`/`--yolo`, `--mode default|auto|plan`, `--style`, `--think`, `--max-steps`, `--max-tokens`, `--allow-outside`, `--no-hooks`, `--no-memory`, `--no-mcp`, `--cwd`, `--timeout`.
+Options: `--output-format text|json|stream-json`, `--api`, `--model`, `--auto`/`--yolo`, `--mode default|auto|plan`, `--style`, `--think`, `--max-steps`, `--max-tokens <n|max>`, `--allow-outside`, `--no-hooks`, `--no-memory`, `--no-mcp`, `--cwd`, `--timeout`.
 Exit codes: `0` success, `1` runtime error, `2` usage/config error, `130` interrupted.
 
 ### LSP server

@@ -16,7 +16,7 @@ const { createBackupSession } = require('./backups');
 const {
   estimateTokens, buildSummaryPrompt, buildCompactedMessages, SUMMARIZER_SYSTEM, partialCompactMessages
 } = require('./context-compact');
-const { computeMaxTokens } = require('./model-limits');
+const { computeMaxTokens, normalizeOutputOverride, isMaxTokensError, getModelLimits, MIN_OUTPUT } = require('./model-limits');
 const { resolveProvider } = require('./providers');
 const { loadHookConfig, runHooks, fireHooks } = require('./hooks');
 const { routeModel, applyOpenAIPromptCache } = require('./model-router');
@@ -178,8 +178,17 @@ class Agent {
     this.maxEmptyRetries = Number.isFinite(Number(config.maxEmptyRetries)) ? Math.max(0, Number(config.maxEmptyRetries)) : Infinity;
     // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
     this.streamIdleMs = Number(config.streamIdleMs) > 0 ? Number(config.streamIdleMs) : 120000;
-    // 输出被 max_tokens 截断时自动续写的次数
-    this.maxAutoContinue = Number.isFinite(Number(config.maxAutoContinue)) ? Math.max(0, Number(config.maxAutoContinue)) : 3;
+    // 输出被 max_tokens 截断时自动续写的次数：默认不限，直到模型完整输出完毕才停止；
+    // 可用 config.maxAutoContinue 或环境变量 APICODE_MAX_AUTO_CONTINUE 设为有限值
+    this.maxAutoContinue = (() => {
+      const raw = config.maxAutoContinue;
+      if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) return Math.max(0, Math.floor(Number(raw)));
+      const envRaw = process.env.APICODE_MAX_AUTO_CONTINUE;
+      if (envRaw !== undefined && envRaw !== '' && Number.isFinite(Number(envRaw))) return Math.max(0, Math.floor(Number(envRaw)));
+      return Infinity;
+    })();
+    // 服务商拒绝 max_tokens 大小时自动调低后的上限（null = 未触发）
+    this._autoMaxTokensCap = null;
     this.skills = Array.isArray(config.skills) ? config.skills : [];
     this.styleId = config.style || DEFAULT_STYLE;
     this.reasoningEffort = normalizeReasoningEffort(config.reasoningEffort);
@@ -207,7 +216,7 @@ class Agent {
     if (!Array.isArray(this.sessionState.todos)) this.sessionState.todos = this.todos;
     this.allowOutside = config.allowOutsideProject === true || config.allowOutside === true;
     this.requireReadBeforeWrite = config.requireReadBeforeWrite !== false;
-    this.maxOutputTokens = Number(config.maxOutputTokens) > 0 ? Number(config.maxOutputTokens) : 0;
+    this.maxOutputTokens = normalizeOutputOverride(config.maxOutputTokens);
     this.logger = config.logger || defaultLogger;
     this.trace = config.trace || null;
     this.depth = Number(config.depth) > 0 ? Number(config.depth) : 0;
@@ -289,7 +298,23 @@ class Agent {
     }
     let inputTokens = 0;
     try { inputTokens = this.contextTokens(); } catch (e) { inputTokens = 0; }
-    return computeMaxTokens({ model: this.model, inputTokens, override: this.maxOutputTokens, reasoningBudget: budget });
+    return computeMaxTokens({ model: this.model, inputTokens, override: this.maxOutputTokens, reasoningBudget: budget, hardCap: this._autoMaxTokensCap || undefined });
+  }
+
+  /** 自动续写进度文案：有限次数显示 n/max，不限次数显示「第 n 次」 */
+  _autoContinueProgress(n) {
+    return Number.isFinite(this.maxAutoContinue) ? `${n}/${this.maxAutoContinue}` : `第 ${n} 次`;
+  }
+
+  /** 服务商拒绝当前 max_tokens 时，计算下一个更小的尝试值；无法再降返回 0 */
+  _shrinkMaxTokens(attempted) {
+    const cur = Number(attempted) > 0 ? Math.floor(Number(attempted)) : 0;
+    if (cur <= MIN_OUTPUT) return 0;
+    const tableCap = getModelLimits(this.model).maxOutput;
+    let next = cur > tableCap ? tableCap : Math.floor(cur / 2);
+    if (next >= cur) next = Math.floor(cur / 2);
+    if (next < MIN_OUTPUT) next = MIN_OUTPUT;
+    return next >= cur ? 0 : next;
   }
 
   /** 取（惰性创建）命令沙箱 */
@@ -680,6 +705,15 @@ class Agent {
         if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || reqSig.isUserAborted()) {
           return { content: '（请求已中断）', usage: this.usage };
         }
+        if (isMaxTokensError(error)) {
+          const next = this._shrinkMaxTokens(requestOptions.max_tokens);
+          if (next > 0) {
+            this._autoMaxTokensCap = next;
+            if (hooks.onNotice) hooks.onNotice(`\n↪ 服务商不接受 max_tokens=${requestOptions.max_tokens}，自动调低为 ${next} 后重试…\n`);
+            step--;
+            continue;
+          }
+        }
         throw error;
       }
 
@@ -766,9 +800,11 @@ class Agent {
       if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: usageData && usageData.prompt_tokens || 0, outputTokens: usageData && usageData.completion_tokens || 0, maxTokens: requestOptions.max_tokens, cachedTokens: usageData && usageData.prompt_tokens_details && usageData.prompt_tokens_details.cached_tokens || 0 });
 
       const truncated = finishReason === 'length';
+      let droppedToolCalls = false;
       // 截断时工具调用参数可能不完整，丢弃这次调用让模型在续写里重新输出
       if (truncated && toolCalls.length > 0) {
         toolCalls = [];
+        droppedToolCalls = true;
         if (hooks.onNotice) hooks.onNotice('\n⚠️ 工具调用参数被 max_tokens 截断，已丢弃不完整的调用并继续。');
       }
 
@@ -806,8 +842,11 @@ class Agent {
         combinedText += finalText;
         if (autoContinues < this.maxAutoContinue) {
           autoContinues++;
-          if (hooks.onNotice) hooks.onNotice(`\n↪ 输出达到 max_tokens 上限，正在自动继续（${autoContinues}/${this.maxAutoContinue}）…\n`);
-          this.messages.push({ role: 'user', content: '上一条回复因长度限制被截断。请从中断处直接继续输出剩余内容，不要重复已经输出的部分。' });
+          if (hooks.onNotice) hooks.onNotice(`\n↪ 输出达到 max_tokens 上限，正在自动继续（${this._autoContinueProgress(autoContinues)}）…\n`);
+          this.messages.push({ role: 'user', content: droppedToolCalls
+            ? '上一条回复因长度限制被截断，工具调用参数不完整已被丢弃。请重新发起该工具调用；如果内容过大，请拆分成多次较小的调用（例如分段写入文件），不要重复已经输出的部分。'
+            : '上一条回复因长度限制被截断。请从中断处直接继续输出剩余内容，不要重复已经输出的部分。' });
+          step--;   // 自动续写不占用工具步数，直到模型完整输出
           continue;
         }
         if (hooks.onNotice) hooks.onNotice(`\n⚠️ 输出被 max_tokens 截断，已连续自动续写 ${this.maxAutoContinue} 次，本轮到此为止。可输入「继续」接着输出。`);
@@ -972,6 +1011,15 @@ class Agent {
         if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || reqSig.isUserAborted()) {
           return { content: combinedText + '（请求已中断）', usage: this.usage };
         }
+        if (isMaxTokensError(error)) {
+          const next = this._shrinkMaxTokens(requestOptions.max_tokens);
+          if (next > 0) {
+            this._autoMaxTokensCap = next;
+            if (hooks.onNotice) hooks.onNotice(`\n↪ 服务商不接受 max_tokens=${requestOptions.max_tokens}，自动调低为 ${next} 后重试…\n`);
+            step--;
+            continue;
+          }
+        }
         throw error;
       }
       reqSig.dispose();
@@ -1001,8 +1049,10 @@ class Agent {
       let contentToPush = Array.isArray(resp.content) ? resp.content : [];
       // 推理续传：保留 thinking 块（含 signature）供工具回合回传；显式关闭时剔除以节省上下文
       if (this.preserveReasoning === false) contentToPush = contentToPush.filter(b => b && b.type !== 'thinking' && b.type !== 'redacted_thinking');
+      let droppedToolCalls = false;
       if (truncated && toolUses.length > 0) {
         toolUses.length = 0;
+        droppedToolCalls = true;
         contentToPush = contentToPush.filter(b => b && b.type !== 'tool_use');
         if (hooks.onNotice) hooks.onNotice('\n⚠️ 工具调用参数被 max_tokens 截断，已丢弃不完整的调用并继续。');
       }
@@ -1027,8 +1077,11 @@ class Agent {
         combinedText += textOut;
         if (autoContinues < this.maxAutoContinue) {
           autoContinues++;
-          if (hooks.onNotice) hooks.onNotice(`\n↪ 输出达到 max_tokens 上限，正在自动继续（${autoContinues}/${this.maxAutoContinue}）…\n`);
-          this.messages.push({ role: 'user', content: '上一条回复因长度限制被截断。请从中断处直接继续输出剩余内容，不要重复已经输出的部分。' });
+          if (hooks.onNotice) hooks.onNotice(`\n↪ 输出达到 max_tokens 上限，正在自动继续（${this._autoContinueProgress(autoContinues)}）…\n`);
+          this.messages.push({ role: 'user', content: droppedToolCalls
+            ? '上一条回复因长度限制被截断，工具调用参数不完整已被丢弃。请重新发起该工具调用；如果内容过大，请拆分成多次较小的调用（例如分段写入文件），不要重复已经输出的部分。'
+            : '上一条回复因长度限制被截断。请从中断处直接继续输出剩余内容，不要重复已经输出的部分。' });
+          step--;   // 自动续写不占用工具步数，直到模型完整输出
           continue;
         }
         if (hooks.onNotice) hooks.onNotice(`\n⚠️ 输出被 max_tokens 截断，已连续自动续写 ${this.maxAutoContinue} 次，本轮到此为止。可输入「继续」接着输出。`);
@@ -1275,7 +1328,7 @@ class Agent {
     if (this.type === 'anthropic') {
       const resp = await this.client.messages.create({
         model: this.model,
-        max_tokens: 4096,
+        max_tokens: this._maxTokensFor(0),
         system: SUMMARIZER_SYSTEM,
         messages: [{ role: 'user', content: prompt }]
       }, signal ? { signal } : undefined);
@@ -1294,7 +1347,7 @@ class Agent {
           { role: 'system', content: SUMMARIZER_SYSTEM },
           { role: 'user', content: prompt }
         ],
-        max_tokens: 4096,
+        max_tokens: this._maxTokensFor(0),
         stream: false
       }, signal ? { signal } : undefined);
       const msg = resp && resp.choices && resp.choices[0] && resp.choices[0].message;

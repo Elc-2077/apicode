@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.17.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.18.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -201,7 +201,7 @@ apicode -p "解释这个仓库的结构"
 git diff | apicode -p "审查这些改动" --output-format json
 apicode -p "修复测试" --auto --max-steps 30
 # 选项：--output-format text|json|stream-json  --api  --model  --auto/--yolo  --mode  --style  --think
-#       --max-steps  --max-tokens  --allow-outside  --no-hooks  --no-memory  --no-mcp  --cwd  --timeout
+#       --max-steps  --max-tokens <n|max>  --allow-outside  --no-hooks  --no-memory  --no-mcp  --cwd  --timeout
 #       --resume [id|last]  --continue/-c  --save-session  --session-id <id>
 #       --json-schema <file|json>  --max-cost <usd>  --permission-mode default|acceptEdits|plan|bypassPermissions
 #       --sandbox off|soft|on|auto  --protocol chat|responses  --no-anim  --no-splash  --no-whats-new
@@ -488,6 +488,14 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.18.0 新增能力（输出不再半途而废：自动续写不限次数 · max_tokens 更高 / 可设不限）
+
+- **自动续写不限次数**：输出被 max_tokens 截断后默认一直自动续写，直到模型完整输出、任务完成才停；续写不占用 maxSteps 工具步数。需要限制时可用 `config.maxAutoContinue` 或环境变量 `APICODE_MAX_AUTO_CONTINUE`
+- **单次输出上限更高**：模型表细分 DeepSeek（reasoner/r1 与 chat/v3/flash 最高 65536），Qwen / GLM / Moonshot / Kimi / Yi 提升到 32768；显式设置的 `maxOutputTokens`（含 `--max-tokens <n>`）不再被模型表截断
+- **可设为不限**：`maxOutputTokens: "max"` / `-1` / `Infinity`、环境变量 `APICODE_MAX_OUTPUT_TOKENS=max`、或 `apicode -p --max-tokens max`，用尽上下文窗口余量（窗口 − 输入 − 安全余量 − 思考预算）
+- **服务商上限自适应**：若服务商拒绝过大的 max_tokens（400），自动逐步调低（先降到模型表上限，再减半）并重试同一轮，无需手动改配置
+- **截断提示改进**：工具调用参数被截断丢弃时，续写提示改为要求模型重新发起该调用或拆分成多次较小的调用（如分段写入文件）；上下文压缩请求的 max_tokens 也改为按模型窗口自适应
 
 ## v1.17.0 新增能力（AST 语义理解 · Windows 文件系统级隔离 · GitHub 插件市场 Hub）
 

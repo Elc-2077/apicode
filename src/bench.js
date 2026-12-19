@@ -56,6 +56,14 @@ async function runOfflineBench(opts = {}) {
       const k2 = mr.promptCacheKey({ systemPrompt: 'x', tools: [], rootDir: tmp });
       return a.tier === 'complex' && a.model === 'c' && b.model === 's' && k1 === k2;
     });
+    await add('model-limits: 不限覆盖 + 服务商拒绝自动调低判定', () => {
+      const ml = require('./model-limits');
+      const room = ml.computeMaxTokens({ model: 'claude-sonnet-5-5', inputTokens: 1000, override: 'max' });
+      const capped = ml.computeMaxTokens({ model: 'claude-sonnet-5-5', inputTokens: 1000, override: 'max', hardCap: 4096 });
+      const err = Object.assign(new Error('invalid max_tokens value, the valid range of max_tokens is [1, 8192]'), { status: 400 });
+      const ctxErr = Object.assign(new Error("This model's maximum context length is 128000 tokens"), { status: 400 });
+      return room === 200000 - 1000 - ml.SAFETY_MARGIN && capped === 4096 && ml.isMaxTokensError(err) && !ml.isMaxTokensError(ctxErr);
+    });
     await add('memory-vector: 语义检索排序', () => {
       const mv = require('./memory-vector');
       const r = mv.rankBySimilarity(['偏好使用 pnpm', '部署前跑测试', '使用 TypeScript'], '包管理器 pnpm');

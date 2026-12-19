@@ -36,6 +36,18 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.18.0',
+    title: '输出不再半途而废：自动续写不限次数 · max_tokens 更高 / 可设为不限',
+    items: [
+      { tag: '输出', text: '被 max_tokens 截断后的自动续写默认不限次数（config.maxAutoContinue / APICODE_MAX_AUTO_CONTINUE 可设有限值），并且不占用 maxSteps 工具步数，直到模型完整输出、任务完成才停' },
+      { tag: '输出', text: '单次输出上限更高：DeepSeek 细分（reasoner/r1 与 chat/v3/flash 最高 65536），Qwen / GLM / Kimi 等提升到 32768；显式 maxOutputTokens 不再被模型表截断' },
+      { tag: '输出', text: '可设为不限：config.maxOutputTokens = "max" / -1 / Infinity，或环境变量 APICODE_MAX_OUTPUT_TOKENS=max，或 apicode -p --max-tokens max，用尽上下文窗口余量' },
+      { tag: '兼容', text: '服务商若拒绝过大的 max_tokens（400），自动逐步调低（先降到模型表上限，再减半）并重试同一轮，无需手动改配置' },
+      { tag: '续写', text: '工具调用参数被截断丢弃时，续写提示改为要求模型重新发起该调用或拆分成多次较小的调用（如分段写入文件）' },
+      { tag: '修复', text: '上下文压缩请求的 max_tokens 由写死的 4096 改为按模型窗口自适应，避免长对话摘要被截断' }
+    ]
+  },
+  {
     version: '1.17.0',
     title: 'AST 语义代码理解 · Windows 文件系统级隔离 · GitHub 插件市场 Hub',
     items: [

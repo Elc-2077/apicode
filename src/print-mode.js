@@ -16,6 +16,7 @@ const { loadConfig, listApis } = require('./config');
 const { discoverSkills } = require('./skills');
 const { normalizeMode, isValidMode } = require('./modes');
 const { normalizeReasoningEffort } = require('./reasoning');
+const { normalizeOutputOverride } = require('./model-limits');
 const { isValidStyle, DEFAULT_STYLE } = require('./styles');
 const sessions = require('./sessions');
 const { extractJson, validate: validateSchema } = require('./json-schema');
@@ -41,7 +42,7 @@ const PRINT_HELP = `apicode 非交互模式（-p / --print）
   --style <id>               表达风格（code / ...）
   --think <级别>             思考强度（off/low/medium/high/xhigh）
   --max-steps <n>            单轮工具循环步数上限（默认 100）
-  --max-tokens <n>           覆盖单次输出 max_tokens 上限
+  --max-tokens <n|max>       单次输出 max_tokens 上限（max = 不限，用尽上下文窗口余量）
   --allow-outside            允许访问项目根目录以外的路径
   --no-hooks                 禁用 hooks
   --no-memory                不加载长期记忆
@@ -95,7 +96,7 @@ function parsePrintArgs(argv) {
     if (a === '--style') { const v = need(i, a); if (v == null) return out; i++; out.style = v; continue; }
     if (a === '--think') { const v = need(i, a); if (v == null) return out; i++; out.think = v; continue; }
     if (a === '--max-steps') { const v = need(i, a); if (v == null) return out; i++; out.maxSteps = parseInt(v, 10) || 0; continue; }
-    if (a === '--max-tokens') { const v = need(i, a); if (v == null) return out; i++; out.maxTokens = parseInt(v, 10) || 0; continue; }
+    if (a === '--max-tokens') { const v = need(i, a); if (v == null) return out; i++; out.maxTokens = normalizeOutputOverride(v); continue; }
     if (a === '--cwd') { const v = need(i, a); if (v == null) return out; i++; out.cwd = v; continue; }
     if (a === '--timeout') { const v = need(i, a); if (v == null) return out; i++; out.timeout = Number(v) || 0; continue; }
     if (a === '--resume') {
