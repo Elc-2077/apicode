@@ -592,6 +592,17 @@ class REPLDockUI {
     }
     if (!blk || blk.done) return;
     blk.resultText = String(ev && ev.result != null ? ev.result : '');
+    blk.diffs = Array.isArray(ev && ev.diffs) ? ev.diffs : null;
+    if (blk.diffs && blk.diffs.length) {
+      let add = 0, del = 0;
+      for (const d of blk.diffs) {
+        for (const l of String((d && d.diff) || '').split('\n')) {
+          if (l.startsWith('+') && !l.startsWith('+++')) add++;
+          else if (l.startsWith('-') && !l.startsWith('---')) del++;
+        }
+      }
+      blk.diffStat = { add, del };
+    }
     blk.done = true;
     if (this._tool === blk) this._tool = null;
     for (const [k, b] of this._activeTools) if (b === blk) this._activeTools.delete(k);
@@ -604,10 +615,48 @@ class REPLDockUI {
     const arrow = blk.expanded ? '▾' : '▸';
     const status = blk.done ? '' : ' · 执行中…';
     const act = blk.expanded ? '点击收起' : '点击展开';
-    const sum = styleText(arrow + ' ', { fg: PAL.accent, bold: true }) +
-      styleText(`工具调用 · ${blk.name}${status}`, { fg: PAL.dim }) +
-      styleText(' · ' + act, { fg: PAL.faint });
+    let sum = styleText(arrow + ' ', { fg: PAL.accent, bold: true }) +
+      styleText(`工具调用 · ${blk.name}${status}`, { fg: PAL.dim });
+    if (blk.diffStat && (blk.diffStat.add || blk.diffStat.del)) {
+      sum += styleText(' · ', { fg: PAL.faint }) +
+        styleText(`+${blk.diffStat.add}`, { fg: PAL.green }) +
+        styleText(' ', { fg: PAL.faint }) +
+        styleText(`-${blk.diffStat.del}`, { fg: PAL.red });
+    }
+    sum += styleText(' · ' + act, { fg: PAL.faint });
     const out = [sum];
+    // 内联 diff：文件改动直接显示在对话里（不折叠），红删绿增
+    if (blk.diffs && blk.diffs.length) {
+      const bodyW = Math.max(4, W - 2);
+      const prefix = styleText('│ ', { fg: PAL.faint });
+      let rowsLeft = 80;
+      let truncated = false;
+      for (const d of blk.diffs) {
+        if (truncated || rowsLeft <= 0) { truncated = true; break; }
+        const lines = String((d && d.diff) || '').split('\n').filter(l => !l.startsWith('--- ') && !l.startsWith('+++ '));
+        let add = 0, del = 0;
+        for (const l of lines) {
+          if (l.startsWith('+')) add++;
+          else if (l.startsWith('-')) del++;
+        }
+        out.push(prefix + styleText(`✎ ${(d && d.path) || 'file'} `, { fg: PAL.text, bold: true }) +
+          styleText(`+${add}`, { fg: PAL.green }) + styleText(' ', { fg: PAL.faint }) + styleText(`-${del}`, { fg: PAL.red }));
+        for (const raw of lines) {
+          if (rowsLeft <= 0) { truncated = true; break; }
+          const styled = raw.startsWith('@@') ? styleText(raw, { fg: PAL.cyan })
+            : raw.startsWith('+') ? styleText(raw, { fg: PAL.green })
+              : raw.startsWith('-') ? styleText(raw, { fg: PAL.red })
+                : styleText(raw, { fg: PAL.dim });
+          const wrapped = wrapAnsi(styled, bodyW);
+          for (const l of wrapped) {
+            if (rowsLeft <= 0) { truncated = true; break; }
+            out.push(prefix + l);
+            rowsLeft--;
+          }
+        }
+      }
+      if (truncated) out.push(prefix + styleText('… 改动较长，已折叠（点击展开查看结果）', { fg: PAL.faint }));
+    }
     if (blk.expanded) {
       const bodyW = Math.max(4, W - 2);
       const prefix = styleText('│ ', { fg: PAL.faint });

@@ -889,15 +889,16 @@ class Agent {
         const callId = call.id || call.function.name;
         if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: call.function.name, args });
         const endSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'tool.' + call.function.name, { tool: call.function.name }) : null;
+        const callCtx = Object.assign({}, toolCtx, { _diffs: [] });
         let result;
         try {
-          result = await executeTool(call.function.name, args, toolCtx);
+          result = await executeTool(call.function.name, args, callCtx);
           if (endSpan) endSpan({ status: String(result).startsWith('❌') || String(result).startsWith('⛔') ? 'error' : 'ok' });
         } catch (e) {
           if (endSpan) endSpan({ status: 'error', error: String(e && e.message || e) });
           throw e;
         }
-        if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: call.function.name, result });
+        if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: call.function.name, result, diffs: callCtx._diffs.length ? callCtx._diffs : undefined });
         return { call, result };
       });
 
@@ -1119,15 +1120,16 @@ class Agent {
         const callId = tu.id || tu.name;
         if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: tu.name, args: tu.input });
         const endSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'tool.' + tu.name, { tool: tu.name }) : null;
+        const callCtx = Object.assign({}, toolCtx, { _diffs: [] });
         let result;
         try {
-          result = await executeTool(tu.name, tu.input || {}, toolCtx);
+          result = await executeTool(tu.name, tu.input || {}, callCtx);
           if (endSpan) endSpan({ status: String(result).startsWith('❌') || String(result).startsWith('⛔') ? 'error' : 'ok' });
         } catch (e) {
           if (endSpan) endSpan({ status: 'error', error: String(e && e.message || e) });
           throw e;
         }
-        if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: tu.name, result });
+        if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: tu.name, result, diffs: callCtx._diffs.length ? callCtx._diffs : undefined });
         return { tu, result };
       });
 
@@ -1240,15 +1242,16 @@ class Agent {
         try { args = JSON.parse(call.function.arguments || '{}'); } catch (e) { args = {}; }
         if (hooks.onToolStart) hooks.onToolStart({ id: call.id, name: call.function.name, args });
         const endSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'tool.' + call.function.name, { tool: call.function.name }) : null;
+        const callCtx = Object.assign({}, toolCtx, { _diffs: [] });
         let result;
         try {
-          result = await executeTool(call.function.name, args, toolCtx);
+          result = await executeTool(call.function.name, args, callCtx);
           if (endSpan) endSpan({ status: String(result).startsWith('❌') || String(result).startsWith('⛔') ? 'error' : 'ok' });
         } catch (e) {
           if (endSpan) endSpan({ status: 'error', error: String(e && e.message || e) });
           throw e;
         }
-        if (hooks.onToolResult) hooks.onToolResult({ id: call.id, name: call.function.name, result });
+        if (hooks.onToolResult) hooks.onToolResult({ id: call.id, name: call.function.name, result, diffs: callCtx._diffs.length ? callCtx._diffs : undefined });
         return { call, result };
       });
       for (const { call, result } of outcomes) {

@@ -705,12 +705,14 @@ async function runExtraTool(name, args, ctx = {}) {
       if (ctx.backupSession) { try { ensureBackup(ctx.backupSession, p); } catch (e) { /* ignore */ } }
       fs.writeFileSync(p, r.content, 'utf-8');
       if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
+      if (Array.isArray(ctx._diffs)) { try { const d = unifiedDiff(old.replace(/\r\n/g, '\n'), r.content, { label: path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p), maxLines: 400 }); if (d) ctx._diffs.push({ path: path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p), diff: d }); } catch (e) { /* ignore */ } }
       return `✅ 已应用补丁到 ${p}（原文件已备份，/rollback 可回滚）\n${unifiedDiff(old, r.content, { label: path.basename(p), maxLines: 80 })}`;
     }
     case 'notebook_edit': {
       const p = resolve(args.path);
+      const oldRaw = (() => { try { return fs.readFileSync(p, 'utf-8'); } catch (e) { return ''; } })();
       let nb;
-      try { nb = JSON.parse(fs.readFileSync(p, 'utf-8')); } catch (e) { return `❌ 读取或解析 Notebook 失败：${e.message}`; }
+      try { nb = JSON.parse(oldRaw); } catch (e) { return `❌ 读取或解析 Notebook 失败：${e.message}`; }
       if (!Array.isArray(nb.cells)) nb.cells = [];
       const mode = String(args.mode || 'replace');
       const toSource = (text) => { const lines = String(text == null ? '' : text).split('\n'); return lines.map((l, i) => i < lines.length - 1 ? l + '\n' : l); };
@@ -732,8 +734,10 @@ async function runExtraTool(name, args, ctx = {}) {
       }
       if (ctx.checkpoints && typeof ctx.checkpoints.snapshotFile === 'function') { try { ctx.checkpoints.snapshotFile(p); } catch (e) { /* ignore */ } }
       if (ctx.backupSession) { try { ensureBackup(ctx.backupSession, p); } catch (e) { /* ignore */ } }
-      fs.writeFileSync(p, JSON.stringify(nb, null, 1) + '\n', 'utf-8');
+      const nbText = JSON.stringify(nb, null, 1) + '\n';
+      fs.writeFileSync(p, nbText, 'utf-8');
       if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
+      if (Array.isArray(ctx._diffs)) { try { const label = path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p); const d = unifiedDiff(oldRaw.replace(/\r\n/g, '\n'), nbText, { label, maxLines: 400 }); if (d) ctx._diffs.push({ path: label, diff: d }); } catch (e) { /* ignore */ } }
       return `✅ ${summary}（原文件已备份，/rollback 可回滚）`;
     }
     case 'diagnostics': {
@@ -941,6 +945,7 @@ async function runExtraTool(name, args, ctx = {}) {
         if (ctx.backupSession) { try { ensureBackup(ctx.backupSession, p); } catch (e) { /* ignore */ } }
         fs.writeFileSync(p, res.code, 'utf-8');
         if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
+        if (Array.isArray(ctx._diffs)) { try { const label = path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p); const d = unifiedDiff(code.replace(/\r\n/g, '\n'), res.code, { label, maxLines: 400 }); if (d) ctx._diffs.push({ path: label, diff: d }); } catch (e) { /* ignore */ } }
       }
       return `✅ ${res.message}${res.code !== code ? '（原文件已备份，/rollback 可回滚）' : ''}`;
     }

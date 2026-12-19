@@ -700,7 +700,21 @@ async function startREPL() {
           onToolStart: ({ name, args }) => {
             ui.print(chalk.yellow(`\n🔧 调用工具: ${chalk.bold(name)}`));
           },
-          onToolResult: ({ name, result }) => {
+          onToolResult: ({ name, result, diffs }) => {
+            // 文件改动：直接内联打印彩色 diff（红删绿增）
+            if (Array.isArray(diffs) && diffs.length) {
+              for (const d of diffs) {
+                const rows = String((d && d.diff) || '').split('\n').filter(l => !l.startsWith('--- ') && !l.startsWith('+++ '));
+                ui.print(chalk.gray(`  ✎ ${(d && d.path) || 'file'}`));
+                for (const l of rows) {
+                  if (l.startsWith('@@')) ui.print(chalk.cyan('  ' + l));
+                  else if (l.startsWith('+')) ui.print(chalk.green('  ' + l));
+                  else if (l.startsWith('-')) ui.print(chalk.red('  ' + l));
+                  else ui.print(chalk.gray('  ' + l));
+                }
+              }
+              return;
+            }
             // 技能正文很长且已喂给模型，终端只报一行，避免刷屏；错误文本走通用显示
             if (name === 'load_skill' && result.startsWith('【技能')) {
               ui.print(chalk.gray(`  ↳ 已加载技能指令（${result.length} 字符，正文已喂给模型）`));

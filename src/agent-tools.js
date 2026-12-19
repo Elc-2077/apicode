@@ -601,6 +601,20 @@ async function executeTool(name, args, ctx = {}) {
     } catch (e) { return ''; }
   };
 
+  // 记录文件改动 diff（供会话界面内联显示）
+  const recordDiff = (p, oldText, newText) => {
+    if (!ctx || !Array.isArray(ctx._diffs)) return;
+    try {
+      const oldS = String(oldText == null ? '' : oldText).replace(/\r\n/g, '\n');
+      const newS = String(newText == null ? '' : newText).replace(/\r\n/g, '\n');
+      if (oldS === newS) return;
+      const label = path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p);
+      const diff = unifiedDiff(oldS, newS, { label, maxLines: 400 });
+      if (diff) ctx._diffs.push({ path: label, diff });
+    } catch (e) { /* 记录 diff 失败不影响主流程 */ }
+  };
+  const readOld = (p) => { try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''; } catch (e) { return ''; } };
+
   let resultText;
   try {
     resultText = await (async () => {
@@ -657,10 +671,12 @@ async function executeTool(name, args, ctx = {}) {
       }
       case 'write_file': {
         const p = resolve(args.path);
+        const oldContent = readOld(p);
         const note = backup(p);
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, String(args.content ?? ''), 'utf-8');
         if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
+        recordDiff(p, oldContent, String(args.content ?? ''));
         return `✅ 已写入 ${p}（${String(args.content ?? '').length} 字符）${note}`;
       }
       case 'edit_file': {
@@ -701,6 +717,7 @@ async function executeTool(name, args, ctx = {}) {
         const note = backup(p);
         fs.writeFileSync(p, next, 'utf-8');
         if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
+        recordDiff(p, content, next);
         return `✅ 已编辑 ${p}${how}${note}`;
       }
       case 'batch_edit': {
@@ -755,11 +772,14 @@ async function executeTool(name, args, ctx = {}) {
           mem.set(p, next);
         }
         // 2) 全部校验通过：备份原文件后统一写盘
+        const oldContents = new Map();
         for (const p of order) {
+          oldContents.set(p, readOld(p));
           backup(p);
           fs.mkdirSync(path.dirname(p), { recursive: true });
           fs.writeFileSync(p, mem.get(p), 'utf-8');
           if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
+          recordDiff(p, oldContents.get(p), mem.get(p));
         }
         return `✅ 批量编辑完成：${edits.length} 处替换、${writes.length} 次写入，涉及 ${order.length} 个文件（原文件已自动备份，/rollback 可回滚）：\n` +
           order.map(p => '  - ' + p).join('\n');
