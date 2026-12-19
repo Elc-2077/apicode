@@ -21,9 +21,12 @@ test('clipboard: parseClipboardImageOutput 解析截屏路径 / 空 / 错误', (
   assert.deepStrictEqual(clip.parseClipboardImageOutput(''), { type: 'empty' });
 });
 
-test('clipboard: 非 Windows 平台返回 unsupported', { skip: process.platform === 'win32' ? 'Windows 上走真实剪贴板' : false }, () => {
-  assert.deepStrictEqual(clip.readClipboard(), { type: 'unsupported' });
-  assert.deepStrictEqual(clip.readClipboardImage(), { type: 'unsupported' });
+test('clipboard: 非 Windows 平台返回合法结果（macOS/Linux 有实现，无工具时 unsupported）', { skip: process.platform === 'win32' ? 'Windows 上走真实剪贴板' : false }, () => {
+  // Linux 无 xclip / 无显示时返回 unsupported；macOS runner 的 pbpaste 可用但剪贴板为空，返回 empty
+  const r = clip.readClipboard();
+  assert.ok(['unsupported', 'empty', 'text', 'files'].includes(r.type), 'readClipboard: ' + JSON.stringify(r));
+  const img = clip.readClipboardImage();
+  assert.ok(['unsupported', 'empty', 'image', 'error'].includes(img.type), 'readClipboardImage: ' + JSON.stringify(img));
 });
 
 test('clipboard: 导出函数齐全', () => {
