@@ -129,14 +129,14 @@
 - **CI & docs**: `--json-schema` structured output validation, stream-json format docs (`docs/stream-json.md`), GitHub Action PR review workflow (`.github/workflows/pr-review.yml`)
 - **SDK & types**: package `exports` map, `index.d.ts` and `sdk.d.ts`
 
-## Multi-dimensional comparison with mainstream agents (v1.20.5)
+## Multi-dimensional comparison with mainstream agents (v1.20.6)
 
-A 0–10 score across 17 dimensions (total out of 170). Scores are subjective estimates for seeing coverage and gaps — not public benchmark results. v1.20.5 focuses on code quality and test engineering, so the dimension scores are unchanged from v1.20.4.
+A 0–10 score across 17 dimensions (total out of 170). Scores are subjective estimates for seeing coverage and gaps — not public benchmark results. v1.20.5 focused on code quality and test engineering; v1.20.6 adds the semantic vector index and cross-file import relations, raising `Code understanding & retrieval` from 7 to 8 (total 117 → 118).
 
-| Dimension | apicode 1.20.5 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
+| Dimension | apicode 1.20.6 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
 |---|---:|---:|---:|---:|---:|---:|
 | Model capability / model–agent co-tuning | 6 | 10 | 10 | 9 | 8 | 7 |
-| Code understanding & retrieval (AST / semantic / large repos) | 7 | 9 | 8 | 10 | 8 | 7 |
+| Code understanding & retrieval (AST / semantic / large repos) | **8** | 9 | 8 | 10 | 8 | 7 |
 | Editing experience & inline diff visibility | 9 | 8 | 8 | 10 | 7 | 6 |
 | Sub-agents / task orchestration (DAG, parallelism, worktrees) | 10 | 8 | 7 | 6 | 7 | 6 |
 | Background jobs / long-task auto-continuation | 10 | 7 | 8 | 5 | 10 | 8 |
@@ -152,7 +152,12 @@ A 0–10 score across 17 dimensions (total out of 170). Scores are subjective es
 | Model neutrality / cost flexibility | 10 | 3 | 3 | 5 | 4 | 8 |
 | Maturity / community / public benchmarks | 4 | 9 | 8 | 9 | 7 | 6 |
 | Chinese support / localization | 9 | 8 | 7 | 8 | 7 | 6 |
-| **Total (out of 170)** | **117** | **135** | **130** | **129** | **123** | **111** |
+| **Total (out of 170)** | **118** | **135** | **130** | **129** | **123** | **111** |
+
+**What v1.20.5 / v1.20.6 improved (117 → 118):**
+
+- **Code understanding & retrieval 7 → 8**: a real semantic vector index (chunk by function / class / method → OpenAI-compatible embeddings → compact Float32 base64 persistent incremental cache → cosine similarity search); `search_code` results now include cross-file `related files` along import edges, plus a `vector_index` management tool; falls back to TF-IDF when no embedding is configured
+- **Engineering safeguards (no dimension change)**: v1.20.5 added automatic lint / format checks after edits, test / build failure summaries, read-only `code_review` and quality rules; tests are committed and run on the three-platform CI
 
 **What v1.20.3 / v1.20.4 improved (111 → 117):**
 
@@ -164,7 +169,7 @@ A 0–10 score across 17 dimensions (total out of 170). Scores are subjective es
 
 **Strengths and gaps:**
 
-- Strengths: model neutrality (10), sub-agent orchestration and long-task continuation (10), editing and inline diff (9), PR loop (9), Chinese support (9)
+- Strengths: model neutrality (10), sub-agent orchestration and long-task continuation (10), editing and inline diff (9), PR loop (9), Chinese support (9), code understanding & retrieval (8)
 - Gaps: IDE / desktop / web integration (2), cloud async execution (2), team and enterprise features (3), maturity and public benchmarks (4)
 - Against Claude Code / Codex CLI the gap is mainly model co-tuning, ecosystem and enterprise features, and cloud execution; feature-wise apicode is broader on orchestration, long tasks, the PR loop and model neutrality
 
