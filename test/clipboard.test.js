@@ -31,3 +31,29 @@ test('clipboard: 导出函数齐全', () => {
     assert.strictEqual(typeof clip[k], 'function', k);
   }
 });
+
+test('clipboard: Unix 下剪贴板工具未安装（ENOENT）时返回 unsupported 而不是 error', () => {
+  const enoent = (cmd) => ({ error: Object.assign(new Error(`spawnSync ${cmd} ENOENT`), { code: 'ENOENT' }) });
+  const runLinux = (cmd) => enoent(cmd);
+  assert.deepStrictEqual(clip.readClipboard({ platform: 'linux', run: runLinux }), { type: 'unsupported' });
+  const saved = process.env.DISPLAY;
+  try {
+    // 图片读取在 Linux 无 xclip 时同样返回 unsupported
+    assert.deepStrictEqual(clip.readClipboardImage({ platform: 'linux', run: runLinux }), { type: 'unsupported' });
+  } finally { if (saved == null) delete process.env.DISPLAY; }
+  assert.deepStrictEqual(clip.readClipboard({ platform: 'darwin', run: runLinux }), { type: 'unsupported' });
+  // 工具存在但执行失败仍返回 error
+  const errRun = () => ({ error: new Error('xclip: cannot open display') });
+  assert.strictEqual(clip.readClipboard({ platform: 'linux', run: errRun }).type, 'error');
+});
+
+test('clipboard: Unix 下 xclip 正常返回文本 / 文件列表', () => {
+  const run = (cmd, args) => {
+    if (args.includes('TARGETS')) return { status: 0, stdout: 'text/plain\ntext/uri-list\n' };
+    if (args.includes('text/uri-list')) return { status: 0, stdout: 'file:///tmp/a.txt\nfile:///tmp/b%20c.txt\n' };
+    return { status: 0, stdout: 'hello\n' };
+  };
+  assert.deepStrictEqual(clip.readClipboard({ platform: 'linux', run }), { type: 'files', files: ['/tmp/a.txt', '/tmp/b c.txt'] });
+  const runText = (cmd, args) => args.includes('TARGETS') ? { status: 0, stdout: 'text/plain\n' } : { status: 0, stdout: 'hello\n' };
+  assert.deepStrictEqual(clip.readClipboard({ platform: 'linux', run: runText }), { type: 'text', text: 'hello' });
+});

@@ -117,7 +117,9 @@ function runOne(hook, event, payload, opts = {}) {
     child.stderr.on('data', (c) => { if (stderr.length < MAX_OUTPUT) stderr += c.toString('utf8'); });
     child.on('error', (e) => finish({ exitCode: null, extra: { error: e.message } }));
     child.on('close', (code) => finish({ exitCode: code }));
-    try { child.stdin.end(JSON.stringify(payload || {})); } catch (e) { /* ignore */ }
+    // 子进程可能不读 stdin 就退出（如 `exit 1`）：吞掉 EPIPE，避免未处理的 error 事件让测试/主进程崩溃
+    if (child.stdin) child.stdin.on('error', () => { /* ignore EPIPE */ });
+    try { if (child.stdin && !child.stdin.destroyed) child.stdin.end(JSON.stringify(payload || {})); } catch (e) { /* ignore */ }
   });
 }
 

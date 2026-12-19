@@ -62,11 +62,16 @@ function parseUriList(text) {
   return files;
 }
 
-/** macOS / Linux 剪贴板读取（优先文件列表，其次文本） */
+/** spawnSync 失败是否只是「系统里没装这个命令行工具」（ENOENT） */
+function isMissingTool(r) {
+  return !!(r && r.error && (r.error.code === 'ENOENT' || /ENOENT/.test(String(r.error.message || ''))));
+}
+
+/** macOS / Linux 剪贴板读取（优先文件列表，其次文本）；工具不存在时返回 unsupported */
 function readClipboardUnix(opts = {}) {
   const platform = opts.platform || process.platform;
   const timeout = opts.timeout > 0 ? opts.timeout : 4000;
-  const run = (cmd, args) => {
+  const run = typeof opts.run === 'function' ? opts.run : (cmd, args) => {
     try { return spawnSync(cmd, args, { encoding: 'utf8', timeout, windowsHide: true }); }
     catch (e) { return { error: e }; }
   };
@@ -78,7 +83,11 @@ function readClipboardUnix(opts = {}) {
       if (list.length) return { type: 'files', files: list };
     }
     const r = run('pbpaste', []);
-    if (!r || r.error) return { type: 'error', message: (r && r.error && r.error.message) || 'pbpaste 不可用' };
+    if (isMissingTool(r) || !r || r.error) {
+      const missing = isMissingTool(r) || isMissingTool(files);
+      if (missing) return { type: 'unsupported' };
+      return { type: 'error', message: (r && r.error && r.error.message) || 'pbpaste 不可用' };
+    }
     const text = String(r.stdout || '').replace(/\n+$/, '');
     return text ? { type: 'text', text } : { type: 'empty' };
   }
@@ -90,6 +99,7 @@ function readClipboardUnix(opts = {}) {
       if (files.length) return { type: 'files', files };
     }
     const r = run('xclip', ['-selection', 'clipboard', '-o']);
+    if (isMissingTool(r) || isMissingTool(targets)) return { type: 'unsupported' };
     if (!r || r.error) return { type: 'error', message: (r && r.error && r.error.message) || 'xclip 不可用' };
     const text = String(r.stdout || '').replace(/\n+$/, '');
     return text ? { type: 'text', text } : { type: 'empty' };
@@ -184,10 +194,13 @@ function readClipboardImageUnix(opts = {}, platform) {
   const path = require('path');
   const timeout = opts.timeout > 0 ? opts.timeout : 6000;
   const file = path.join(os.tmpdir(), 'apicode-clip-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.png');
+  const run = typeof opts.run === 'function' ? opts.run : (cmd, args, o) => {
+    try { return spawnSync(cmd, args, o); } catch (e) { return { error: e }; }
+  };
   let r;
   if (platform === 'darwin') {
     // 优先 pngpaste，否则用 osascript 把剪贴板的 PNGf 写入临时文件
-    r = spawnSync('pngpaste', [file], { encoding: 'utf8', timeout, windowsHide: true });
+    r = run('pngpaste', [file], { encoding: 'utf8', timeout, windowsHide: true });
     if (r.error || r.status !== 0) {
       const script = `set f to (POSIX file "${file}") as string
 set fh to (open for access f with write permission)
@@ -199,11 +212,13 @@ on error
 end try
 close access fh
 return "OK"`;
-      r = spawnSync('osascript', ['-e', script], { encoding: 'utf8', timeout, windowsHide: true });
+      r = run('osascript', ['-e', script], { encoding: 'utf8', timeout, windowsHide: true });
+      if (isMissingTool(r)) return { type: 'unsupported' };
       if (r && !r.error && !/OK/.test(String(r.stdout || ''))) return { type: 'empty' };
     }
   } else if (platform === 'linux') {
-    const out = spawnSync('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o'], { timeout, maxBuffer: 20 * 1024 * 1024 });
+    const out = run('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o'], { timeout, maxBuffer: 20 * 1024 * 1024 });
+    if (isMissingTool(out)) return { type: 'unsupported' };
     if (out.error || out.status !== 0 || !out.stdout || !out.stdout.length) return { type: 'empty' };
     try { require('fs').writeFileSync(file, out.stdout); } catch (e) { return { type: 'error', message: '写入临时文件失败: ' + e.message }; }
   } else return { type: 'unsupported' };
