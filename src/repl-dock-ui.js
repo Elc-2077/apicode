@@ -122,6 +122,7 @@ class REPLDockUI {
     this._vimPending = '';
     this._pickResolve = null;
 
+    this._suspended = false;  // 全屏子界面（如 /hub）占用屏幕时暂停渲染与按键处理
     this.effortState = null;  // { items, sel, hover, posAbs, gaugePos, reveal, resolve }
     this._effortResolve = null;
     this._pasteBuf = '';
@@ -227,9 +228,31 @@ class REPLDockUI {
     this._setFrameRate(FRAME_MS);
   }
 
+  /**
+   * 让出屏幕给全屏子界面（/hub、/plugin 全屏市场）：
+   * 停掉渲染定时器并忽略按键 / stdin / 鼠标；子界面结束后调用 resume() 重绘全部内容。
+   */
+  suspend() {
+    if (this._cleaned) return;
+    this._suspended = true;
+    if (this._timer) { clearInterval(this._timer); this._timer = null; this._timerMs = 0; }
+  }
+
+  /** 从全屏子界面返回：清屏并按当前状态重绘整个界面，恢复正常帧率 */
+  resume() {
+    if (this._cleaned) return;
+    this._suspended = false;
+    this._lastRows = null;
+    this._dirty = true;
+    try { this.out.write('\x1b[0m\x1b[2J\x1b[H\x1b[?25l'); } catch (e) { /* ignore */ }
+    this._setFrameRate(this.intro ? INTRO_FRAME_MS : FRAME_MS);
+    this._renderNow();
+  }
+
   cleanup() {
     if (this._cleaned) return;
     this._cleaned = true;
+    this._suspended = false;
     if (this._timer) { clearInterval(this._timer); this._timer = null; }
     try { this.term.removeListener('key', this._onKey); } catch (e) { /* ignore */ }
     try { this.term.removeListener('mouse', this._onMouse); } catch (e) { /* ignore */ }
@@ -276,6 +299,7 @@ class REPLDockUI {
    * 跨 chunk 被拆开的起始 / 结束标记都能拼接识别。
    */
   _interceptStdin(chunk) {
+    if (this._cleaned || this._suspended) return;
     // 排障开关：APICODE_INPUT_DEBUG=1 时把「非单字符」的原始 stdin 片段记到
     // ~/.api-usage-tracker/input-debug.log（拖拽时看有没有字节进来；普通单键输入不记录）
     if (process.env.APICODE_INPUT_DEBUG) {
@@ -1013,7 +1037,7 @@ class REPLDockUI {
   _dirtyNow() { this._dirty = true; }
 
   _tick() {
-    if (this._cleaned) return;
+    if (this._cleaned || this._suspended) return;
     const now = this.now();
     const dt = Math.max(0, Math.min(0.2, (now - (this._lastNow || now)) / 1000));
     this._lastNow = now;
@@ -1068,7 +1092,7 @@ class REPLDockUI {
   }
 
   _renderNow() {
-    if (this._cleaned) return;
+    if (this._cleaned || this._suspended) return;
     const W = this._termWidth();
     const H = this._termHeight();
     const now = this.now();
@@ -1233,7 +1257,7 @@ class REPLDockUI {
   // ─────────────────────────── 键盘 ───────────────────────────
 
   _handleKey(name, matches, data) {
-    if (this._cleaned) return;
+    if (this._cleaned || this._suspended) return;
     const now = this.now();
     this.lastKeyAt = now;
     this.activity = 1;
@@ -1703,7 +1727,7 @@ class REPLDockUI {
   }
 
   _handleMouse(name, data) {
-    if (this._cleaned || !data) return;
+    if (this._cleaned || this._suspended || !data) return;
     const x = data.x, y = data.y;
     if (name === 'MOUSE_WHEEL_UP' || name === 'MOUSE_WHEEL_DOWN') {
       const up = name === 'MOUSE_WHEEL_UP';
@@ -1826,6 +1850,7 @@ class REPLDockUI {
   }
 
   _handleResize() {
+    if (this._cleaned) return;
     // 尺寸变化：折行缓存全部失效（宽度变了），滚动位置在下一次 render 里重新夹紧
     this._wrapCache = [];
     this._wrapped = [];

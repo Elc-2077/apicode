@@ -7,6 +7,7 @@
       "version": "1.0.0",
       "description": "示例插件：提供一个 custom_hello 工具和一个 /hello 斜杠命令，演示插件市场的最小结构",
       "author": "apicode",
+      "updatedAt": "2026-12-19T00:00:00.000Z",
       "tags": [
         "example",
         "demo"
@@ -24,6 +25,7 @@
       "name": "release-notes",
       "description": "根据 git 提交历史生成面向用户的发布说明（按 新功能 / 修复 / 其他 分组，中文输出）",
       "author": "apicode",
+      "updatedAt": "2026-12-19T00:00:00.000Z",
       "tags": [
         "docs",
         "git"

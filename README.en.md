@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.18.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.19.0**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,13 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.19.0 (Full-screen Hub UI · contributor / commit time / summary)
+
+- **Dedicated full-screen UI**: `/hub` and `apicode -hub` now open a full-screen alternate-screen interface instead of squeezing into the chat area — dark background, drifting dot grid, animated HUB wordmark and accent line, in the spirit of lusion.co
+- **Contributor / commit time / summary**: each list item shows its contributor, relative commit time and short description; the detail panel fetches the latest GitHub commit (author, date, message) and falls back to the index `updatedAt`
+- **Controls**: ↑↓ / j k to move, Enter for the action menu (install to project / install globally / uninstall / full detail), `s` search, `t` cycle type, `r` refresh, `i` install, `u` uninstall, `d` detail, `q` quit; on wide terminals (≥112 cols) list and detail sit side by side
+- **Compatibility**: suspends / resumes the REPL bottom UI around the full-screen view; falls back to the previous picker on small, colorless or non-TTY terminals; `apicode hub --plain` forces plain output
 
 ## What's new in v1.17
 

@@ -160,7 +160,8 @@ async function hubPublish(dir, opts = {}) {
     const entry = {
       name, version: info.version, description: info.description,
       author: opts.author || info.author || '', tags: info.tags || [],
-      path: subdir, files: localFiles.map(f => f.rel)
+      path: subdir, files: localFiles.map(f => f.rel),
+      updatedAt: new Date().toISOString()
     };
     const key = type === 'plugin' ? 'plugins' : 'skills';
     const prevIdx = index[key].findIndex(it => it && String(it.name).toLowerCase() === name.toLowerCase());
@@ -212,7 +213,38 @@ async function loadCatalog(opts = {}) {
     const s = (r.index.skills || []).map(x => Object.assign({ type: 'skill' }, x));
     items = mk.searchCatalog({ items: p.concat(s) }, opts.query || '', {});
   }
+  // 每条附带提交时间（条目自己的 updatedAt，缺失时退回索引的 updatedAt）与来源信息
+  items = items.map((it) => Object.assign({}, it, {
+    updatedAt: it.updatedAt || (r.index && r.index.updatedAt) || ''
+  }));
   return { ok: true, index: r.index, items, fromCache: !!r.fromCache, stale: !!r.stale };
+}
+
+/** 查询某个条目在 marketplace/ 下的最近一次 GitHub 提交（贡献者 / 提交时间 / 提交说明），失败返回 null */
+async function fetchCommitInfo(item, opts = {}) {
+  try {
+    const repo = opts.repo || process.env.APICODE_MARKETPLACE_REPO || mk.DEFAULT_REPO;
+    const basePath = opts.basePath || mk.MARKETPLACE_BASE_PATH;
+    const rel = (item && item.path) || ((item && item.type === 'skill' ? 'skills/' : 'plugins/') + (item && item.name || ''));
+    const data = await gh('GET', `/repos/${repo}/commits?path=${encodeURIComponent(basePath + '/' + rel)}&per_page=1`, Object.assign({}, opts, { timeoutMs: opts.timeoutMs || 6000 }));
+    const c = Array.isArray(data) && data[0];
+    if (!c || !c.commit) return null;
+    const name = (c.commit.author && c.commit.author.name) || (c.author && c.author.login) || '';
+    const login = (c.author && c.author.login) || '';
+    const author = name && login && name !== login ? `${name} (@${login})` : (name || login);
+    return {
+      author,
+      date: (c.commit.author && c.commit.author.date) || (c.commit.committer && c.commit.committer.date) || '',
+      message: c.commit.message || '',
+      sha: c.sha || ''
+    };
+  } catch (e) { return null; }
+}
+
+/** 已安装的插件 / 技能名称集合（用于 Hub 全屏界面显示安装状态） */
+function installedNames(rootDir) {
+  const s = installedSummary(rootDir);
+  return s.plugins.map(p => p.name).concat(s.skills.map(k => k.name));
 }
 
 async function hubInstall(name, opts = {}) {
@@ -331,6 +363,21 @@ async function runHubCli(argv = [], opts = {}) {
     out('apicode Hub（非交互终端，仅列出目录；用 apicode hub install <名称> 安装）');
     r.items.forEach((it, i) => out(`  ${String(i + 1).padStart(2)}. ${itemLabel(it)}`));
     return 0;
+  }
+  // 全屏 Hub 界面（lusion 风格）：终端尺寸与色彩满足时优先使用；--plain 强制走极简文字模式
+  const hubUi = require('./hub-ui');
+  const cols = Number(io.stdout.columns) || 0;
+  const rowsN = Number(io.stdout.rows) || 0;
+  if (io.stdout.isTTY && cols >= hubUi.MIN_W && rowsN >= hubUi.MIN_H && !argv.includes('--plain') && !opts.plain) {
+    const res = await hubUi.playHub({
+      out: io.stdout, inp: io.stdin, altScreen: true, type: type || undefined,
+      loadCatalog: (o) => loadCatalog(Object.assign({}, baseOpts, { type: undefined, query: '', force: o && o.force === true })),
+      install: (it, o) => hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type, global: !!(o && o.global) })),
+      uninstall: (it) => hubUninstall(it.name, baseOpts),
+      getInstalled: () => installedNames(rootDir),
+      fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) })
+    });
+    return res && res.ok ? 0 : 1;
   }
   return hubInteractiveLoop(io, baseOpts, rootDir);
 }
@@ -491,6 +538,40 @@ async function runHubForUI(ui, opts = {}) {
 
 function chalkLine(s) { try { return require('chalk').gray(s); } catch (e) { return s; } }
 
+/**
+ * /hub：在 REPL 里打开全屏 Hub 界面（备用屏同屏，不挤在聊天区）。
+ * ui 支持 suspend/resume 且是 TTY 时用全屏界面，结束后恢复聊天界面；否则退回底部选择面板。
+ */
+async function runHubFullscreen(ui, opts = {}) {
+  const rootDir = opts.rootDir || process.cwd();
+  const out = opts.stdout || process.stdout;
+  const inp = opts.stdin || process.stdin;
+  const hubUi = require('./hub-ui');
+  const ansi = require('./tui/ansi');
+  const cols = out.columns || 0, rows = out.rows || 0;
+  const canFull = typeof ui.suspend === 'function' && typeof ui.resume === 'function' && out.isTTY && inp.isTTY &&
+    ansi.colorLevel() > 0 && cols >= hubUi.MIN_W && rows >= hubUi.MIN_H;
+  if (!canFull) return runHubForUI(ui, opts);
+  const baseOpts = { config: opts.config, indexUrl: opts.indexUrl, fetchImpl: opts.fetchImpl, cacheFile: opts.cacheFile, rootDir };
+  try { ui.suspend(); } catch (e) { /* ignore */ }
+  try {
+    return await hubUi.playHub({
+      out, inp, altScreen: false, type: opts.type || undefined,
+      loadCatalog: (o) => loadCatalog(Object.assign({}, baseOpts, { force: o && o.force === true })),
+      install: async (it, o) => {
+        const r = await hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type, global: !!(o && o.global) }));
+        if (r && r.ok && it.type !== 'skill') reloadEnginePlugins(opts.engine);
+        return r;
+      },
+      uninstall: (it) => hubUninstall(it.name, baseOpts),
+      getInstalled: () => installedNames(rootDir),
+      fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) })
+    });
+  } finally {
+    try { ui.resume(); } catch (e) { /* ignore */ }
+  }
+}
+
 /** /plugin：列出已安装插件，回车启用/停用（持久化），或打开 Hub 安装 */
 async function runPluginForUI(ui, opts = {}) {
   const rootDir = opts.rootDir || process.cwd();
@@ -517,7 +598,7 @@ async function runPluginForUI(ui, opts = {}) {
     if (!list.length) items.push({ type: 'choice', id: 'noop', label: '（还没有安装插件，先打开 Hub 安装）', desc: '' });
     const picked = await ui.pick(items, 'apicode 插件管理 · ↑↓ 选择 · 回车切换启用状态');
     if (!picked) return;
-    if (picked.id === 'action:hub') { await runHubForUI(ui, opts); continue; }
+    if (picked.id === 'action:hub') { await runHubFullscreen(ui, opts); continue; }
     if (picked.id === 'action:reload') {
       const n = reloadEnginePlugins(opts.engine);
       ui.showInfo(`已重新加载插件（当前启用 ${mk.loadPlugins(rootDir).length} 个，工具 / hooks 已更新${n ? '：' + n : ''}）`);
@@ -544,5 +625,6 @@ function reloadEnginePlugins(engine) {
 
 module.exports = {
   gh, resolveToken, inspectLocal, hubPublish, loadCatalog, hubInstall, hubUninstall, installedSummary,
-  runHubCli, runHubForUI, runPluginForUI, reloadEnginePlugins, formatItemDetail, itemLabel, validateName
+  runHubCli, runHubForUI, runHubFullscreen, runPluginForUI, reloadEnginePlugins, formatItemDetail, itemLabel, validateName,
+  fetchCommitInfo, installedNames
 };

@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.18.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.19.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -488,6 +488,13 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.19.0 新增能力（插件市场 Hub 全屏新界面 · 贡献者 / 提交时间 / 简要内容）
+
+- **独立全屏界面**：输入 `/hub` 或 `apicode -hub` 后进入独立全屏界面（备用屏），不再挤在聊天区；深色底 + 漂移点阵 + 动画 HUB 大字标题 + 橙色强调线，风格参考 lusion.co
+- **贡献者 / 提交时间 / 简要内容**：列表每项显示贡献者、提交时间（如 `12 小时前`）与简介；详情面板通过 GitHub API 读取该条目最近一次提交（作者、时间、提交说明），失败时回退到索引的 `updatedAt`
+- **操作**：↑↓ / j k 选择，Enter 打开操作菜单（安装到当前项目 / 安装到全局 / 卸载 / 完整详情），`s` 搜索，`t` 切换分类（全部 / 插件 / 技能），`r` 刷新，`i` 安装，`u` 卸载，`d` 详情，`q` 退出；宽屏（≥112 列）左右两栏同时显示列表与详情
+- **兼容**：REPL 内自动挂起 / 恢复底部 UI；终端过小、无颜色或非 TTY 时自动退回原交互；`apicode hub --plain` 强制纯文本列表
 
 ## v1.18.0 新增能力（输出不再半途而废：自动续写不限次数 · max_tokens 更高 / 可设不限）
 

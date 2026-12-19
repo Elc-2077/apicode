@@ -36,6 +36,16 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.19.0',
+    title: '插件市场 Hub 全屏新界面 · 贡献者 / 提交时间 / 简要内容',
+    items: [
+      { tag: '界面', text: '/hub 与 apicode -hub 进入独立全屏界面（备用屏，不再挤在聊天区或底部面板），深色背景 + 动态点阵 + HUB 大字动画标题 + 橙色强调线，风格参考 lusion.co' },
+      { tag: '信息', text: '每个条目展示贡献者、提交时间（相对时间 + 精确时间）与简要内容；详情实时读取 GitHub 最新提交（作者 / 时间 / 提交说明），失败时回退到索引里的 updatedAt' },
+      { tag: '交互', text: '↑↓ / j k 选择 · Enter 操作菜单（安装到当前项目 / 全局 / 卸载 / 完整详情）· s 搜索 · t 分类过滤 · r 刷新 · i 安装 · u 卸载 · d 详情 · q 退出；宽屏两栏同时显示列表与详情' },
+      { tag: '兼容', text: 'REPL 内进入全屏时自动挂起并恢复底部 UI（suspend / resume）；终端过小、无颜色或非 TTY 时自动退回原交互方式；apicode hub --plain 强制纯文本' }
+    ]
+  },
+  {
     version: '1.18.0',
     title: '输出不再半途而废：自动续写不限次数 · max_tokens 更高 / 可设为不限',
     items: [

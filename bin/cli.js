@@ -1906,7 +1906,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
 
     case '/hub': {
       const hub = require('../src/hub');
-      await hub.runHubForUI(ui, { config, rootDir: process.cwd(), engine, indexUrl: config.marketplaceIndex });
+      await hub.runHubFullscreen(ui, { config, rootDir: process.cwd(), engine, indexUrl: config.marketplaceIndex });
       break;
     }
 
@@ -1965,7 +1965,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
         ui.showInfo(`✅ 已提交 ${r.name}@${r.version}${r.prUrl ? ' · PR：' + r.prUrl : ' · 分支：' + r.branch}`);
         break;
       }
-      if (sub === 'hub') { await hub.runHubForUI(ui, { config, rootDir, engine, indexUrl: config.marketplaceIndex }); break; }
+      if (sub === 'hub') { await hub.runHubFullscreen(ui, { config, rootDir, engine, indexUrl: config.marketplaceIndex }); break; }
       ui.showError('用法：/plugin [list | enable <名称> | disable <名称> | install <名称|来源> | remove <名称> | publish <目录> | hub]');
       break;
     }
