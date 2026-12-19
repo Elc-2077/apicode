@@ -89,6 +89,8 @@ class REPLAgentEngine {
       query: c.query,
       // v1.13：沙箱 / 权限模式 / LSP 诊断 / 协议 / 预算与重试 / 子 Agent 定义
       sandbox: c.sandbox,
+      sandboxNetwork: c.sandboxNetwork === true,
+      sandboxFsIsolation: c.sandboxFsIsolation !== false,
       permissionMode: c.permissionMode || (c.mode === 'auto' ? 'bypassPermissions' : undefined),
       lsp: c.lsp,
       protocol: c.protocol,
@@ -215,6 +217,14 @@ class REPLAgentEngine {
     this.config.allowOutsideProject = on !== false;
     if (this.agent) this.agent.allowOutside = on !== false;
     return this.config.allowOutsideProject;
+  }
+
+  /** 热重载插件（/plugin 切换启用状态后调用）：重新加载插件工具与 hooks，返回启用插件摘要 */
+  reloadPlugins() {
+    let summary = '';
+    if (this.agent && typeof this.agent.reloadPlugins === 'function') summary = this.agent.reloadPlugins();
+    this.hooksConfig = this.agent ? this.agent.hooksConfig : loadHookConfig(this.config || {}, process.cwd());
+    return summary;
   }
 
   /** 热重载 hooks 配置 */

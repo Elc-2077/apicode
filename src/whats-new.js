@@ -36,6 +36,18 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.17.0',
+    title: 'AST 语义代码理解 · Windows 文件系统级隔离 · GitHub 插件市场 Hub',
+    items: [
+      { tag: '代码理解', text: 'AST 语义索引（TypeScript 编译器解析 JS/JSX/TS/TSX）：find_definition 跳转定义 · find_references 查找引用（区分调用/成员/读/写/new/类型/组件）· file_outline 文件大纲 · call_graph 调用图（入向/出向/双向）' },
+      { tag: '代码理解', text: 'repo_map 的 JS/TS 符号改用 AST 提取；其他语言保留结构化正则；索引按 mtime 增量缓存到 ~/.api-usage-tracker/cache/code-index' },
+      { tag: '安全', text: 'Windows AppContainer 沙箱（win-appcontainer）：文件系统级隔离——子进程只能读写项目根与专用临时目录，默认无网络（config.sandboxNetwork 可放开），并叠加 Job Object 进程/内存限制' },
+      { tag: '插件市场', text: '仓库内置 marketplace/ 目录（index.json + plugins/ + skills/）：社区开发者提交插件只落在 marketplace/，不碰 agent 本体；CI 自动校验并检查 PR 只改 marketplace/' },
+      { tag: '插件市场', text: 'apicode -hub / apicode hub 交互式 Hub：浏览 / 搜索 / 下载 / 安装 / 卸载 / 发布；/hub 在 REPL 里用底部选择面板浏览安装' },
+      { tag: '插件管理', text: '/plugin 选择启用哪些插件（持久化到 plugins-state.json，热重载工具与 hooks）· 插件导出的 commands 接入斜杠命令 · apicode hub publish / plugin publish 通过 GitHub API 自动开 PR 上架' }
+    ]
+  },
+  {
     version: '1.16.0',
     title: '补齐全部差距：路由 · 索引 · 沙箱 · 浏览器 · 语音 · 市场 · 基准',
     items: [

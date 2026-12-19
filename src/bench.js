@@ -124,6 +124,24 @@ async function runOfflineBench(opts = {}) {
       const idx = { skills: [{ name: 'pdf-tools', description: '处理 PDF' }, { name: 'git-helper', description: 'git 工作流' }] };
       return mk.searchCatalog(idx, 'pdf', { type: 'skill' })[0].name === 'pdf-tools' && mk.searchCatalog(idx, '不存在', { type: 'skill' }).length === 0;
     });
+    await add('code-index: AST 定义 / 引用 / 调用图', () => {
+      const ci = require('./code-index');
+      if (!ci.hasTypeScript()) return false;
+      const r = ci.parseFile('function a() { return b(1); }\nfunction b(x) { return x; }\nclass C { m() { return a(); } }', 'x.ts', 'ts');
+      const defs = r.defs.map(d => d.kind + ':' + d.name);
+      return r.parser === 'ast' && defs.includes('function:a') && defs.includes('function:b') && defs.includes('method:m')
+        && r.calls.some(c => c.caller === 'a' && c.callee === 'b') && r.calls.some(c => c.caller === 'C.m' && c.callee === 'a');
+    });
+    await add('sandbox: Windows AppContainer 参数', () => {
+      const sb = require('./sandbox');
+      const args = sb.winAppContainerArgs('echo hi', { rootDir: 'C:/p', cwd: 'C:/p', nodeDir: 'C:/node', timeoutSec: 10 });
+      return args.includes('-ProjectRoot') && args.includes('-Name') && !args.includes('-AllowNetwork') && sb.appContainerName('C:/p') === sb.appContainerName('C:/p');
+    });
+    await add('marketplace: 仓库内置目录校验', () => {
+      const { spawnSync } = require('child_process');
+      const r = spawnSync(process.execPath, [require('path').join(__dirname, '..', 'scripts', 'validate-marketplace.js')], { encoding: 'utf8' });
+      return r.status === 0;
+    });
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { /* ignore */ }
   }

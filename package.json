@@ -1,6 +1,6 @@
 {
   "name": "api-code-cli",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "AI 编码助手 CLI - 支持读写文件、搜索代码、执行命令、读取图像，类似 Claude Code",
   "main": "index.js",
   "bin": {
@@ -60,7 +60,8 @@
     "inquirer": "^8.2.5",
     "openai": "^7.4.0",
     "sql.js": "^1.8.0",
-    "terminal-kit": "^3.0.1"
+    "terminal-kit": "^3.0.1",
+    "typescript": "^5.9.3"
   },
   "types": "index.d.ts",
   "exports": {

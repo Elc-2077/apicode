@@ -1,0 +1,52 @@
+name: Marketplace
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'marketplace/**'
+      - 'scripts/validate-marketplace.js'
+      - '.github/workflows/marketplace.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'marketplace/**'
+      - 'scripts/validate-marketplace.js'
+      - '.github/workflows/marketplace.yml'
+
+jobs:
+  validate:
+    name: Validate marketplace submissions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Validate marketplace/index.json and plugin/skill directories
+        run: node scripts/validate-marketplace.js
+
+      - name: Check PR only touches marketplace/
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # 插件提交只应落在 marketplace/ 下（不碰 agent 本体）；由仓库维护者带 core 标签的 PR 除外
+          labels='${{ join(github.event.pull_request.labels.*.name, ',') }}'
+          if echo ",$labels," | grep -q ",core,"; then
+            echo "PR 带有 core 标签，允许修改 marketplace/ 以外的文件"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          bad=$(echo "$changed" | grep -v '^marketplace/' || true)
+          if [ -n "$bad" ]; then
+            echo "以下文件不在 marketplace/ 目录内，插件提交不允许修改："
+            echo "$bad"
+            echo "如果这是 agent 本体的改动，请由维护者加上 core 标签。"
+            exit 1
+          fi
+          echo "OK：只修改了 marketplace/ 下的文件"

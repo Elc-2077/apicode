@@ -43,7 +43,9 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode lsp-install         为当前项目语言自动安装 LSP 语言服务器
   apicode mcp-serve           把 apicode 作为 MCP Server 暴露（stdio；--read-only 只读 / --auto 自动批准）
   apicode skill <list|search|install|remove>    技能市场：从本地目录 / git / npm 安装技能
-  apicode plugin <list|search|install|remove>   插件市场：安装带工具 / hooks 的插件
+  apicode plugin <list|search|install|remove|enable|disable|publish>  插件：安装 / 启用停用 / 发布到市场
+  apicode hub [list|search|install|remove|publish|installed]  插件市场（GitHub marketplace/）：浏览 / 下载 / 上传
+  apicode -hub                直接进入交互式插件市场（浏览 / 搜索 / 下载 / 上传自己的插件）
   apicode bench [--live] [--json]              离线自检 / 在线模型评测
   apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
   apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）
@@ -70,6 +72,13 @@ if (args[0] === 'mcp-serve') {
   const { createMcpServer } = require('../src/mcp-server');
   const server = createMcpServer({ readOnly: args.includes('--read-only'), auto: args.includes('--auto'), rootDir: process.cwd() });
   server.serve(process.stdin, process.stdout);
+  return;
+}
+
+// apicode -hub / apicode hub：直接进入交互式插件市场
+if (args[0] === '-hub' || args[0] === '--hub' || args[0] === 'hub') {
+  const hub = require('../src/hub');
+  hub.runHubCli(args.slice(1), {}).then((code) => { process.exitCode = code || 0; }).catch((e) => { console.error('apicode hub: ' + ((e && e.message) || e)); process.exitCode = 1; });
   return;
 }
 
@@ -241,6 +250,8 @@ async function startREPL() {
   config.lsp = savedCfg.lsp;
   config.lspAutoInstall = savedCfg.lspAutoInstall === true;
   config.sandbox = savedCfg.sandbox;
+  config.sandboxNetwork = savedCfg.sandboxNetwork === true;
+  config.sandboxFsIsolation = savedCfg.sandboxFsIsolation !== false;
   config.permissionMode = savedCfg.permissionMode;
   config.protocol = savedCfg.protocol;
   config.budgetUSD = savedCfg.budgetUSD;
@@ -345,6 +356,8 @@ async function startREPL() {
     { cmd: '/model', desc: '查看/切换模型' },
     { cmd: '/style', desc: '切换 Agent 风格' },
     { cmd: '/skills', desc: '技能状态与搜索' },
+    { cmd: '/plugin', desc: '插件管理：选择启用的插件 / 安装 / 卸载' },
+    { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布）' },
     { cmd: '/exit', desc: '返回对话界面（会话保留）' },
     { cmd: '/quit', desc: '退出 apicode（同 Ctrl+C）' }
   ];
@@ -1466,6 +1479,8 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('            /style neko → 🐱 猫娘模式（只改说话语气，代码能力不变）'));
       ui.print(chalk.gray('            /style code → 切回默认技术风格'));
       ui.print(chalk.gray('  /skills - 技能状态（/skills <名称> 加载、/skills all 重扫列表）'));
+      ui.print(chalk.gray('  /plugin - 插件管理（选择启用的插件 / 启用停用 / 安装 / 卸载 / 发布：/plugin enable|disable|install|remove|publish）'));
+      ui.print(chalk.gray('  /hub    - 打开插件市场（GitHub marketplace/）：浏览 / 搜索 / 下载 / 安装；命令行 apicode -hub 进入交互式 Hub'));
       ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开；列表顶部可「回到会话」；/history back 返回上一个会话）'));
       ui.print(chalk.gray('  /attach - 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行，等同拖拽；也可直接在输入框按 Ctrl+V）'));
       ui.print(chalk.gray('  /paste  - 从剪贴板粘贴文件 / 文本 / 截图（图片会保存为临时 PNG 并提示用 read_image 查看）'));
@@ -1889,6 +1904,72 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/hub': {
+      const hub = require('../src/hub');
+      await hub.runHubForUI(ui, { config, rootDir: process.cwd(), engine, indexUrl: config.marketplaceIndex });
+      break;
+    }
+
+    case '/plugin':
+    case '/plugins': {
+      const mk = require('../src/marketplace');
+      const hub = require('../src/hub');
+      const sub = (parts[1] || '').toLowerCase();
+      const arg = parts.slice(2).join(' ').trim();
+      const rootDir = process.cwd();
+      if (!sub) {
+        await hub.runPluginForUI(ui, { config, rootDir, engine, indexUrl: config.marketplaceIndex });
+        break;
+      }
+      if (sub === 'list') {
+        const list = mk.loadPlugins(rootDir, { includeDisabled: true });
+        if (!list.length) { ui.showInfo('还没有安装任何插件。用 /hub 或 apicode hub 浏览市场，或 /plugin install <名称>'); break; }
+        for (const p of list) ui.print(chalk.gray(`  ${p.enabled ? '✓' : '✗'} ${p.name}${p.version ? '@' + p.version : ''} [${p.scope}] — ${p.description || ''} · 工具 ${p.tools.length} · 命令 ${p.commands.length}`));
+        break;
+      }
+      if (sub === 'enable' || sub === 'disable') {
+        if (!arg) { ui.showError('用法：/plugin ' + sub + ' <名称>'); break; }
+        mk.setPluginEnabled(arg, sub === 'enable');
+        const summary = hub.reloadEnginePlugins(engine);
+        ui.showInfo(`插件 ${arg} 已${sub === 'enable' ? '启用' : '停用'}${summary ? '（已热加载：' + summary + '）' : ''}；下次启动同样生效`);
+        break;
+      }
+      if (sub === 'install' || sub === 'add') {
+        if (!arg) { ui.showError('用法：/plugin install <市场名称 | 本地目录 | git地址 | npm包>'); break; }
+        ui.showInfo('正在安装 ' + arg + ' …');
+        let r;
+        if (mk.isMarketplaceRef(arg)) r = await mk.installFromMarketplace(arg.replace(/^(marketplace|hub|mp):/i, ''), { rootDir, config });
+        else if (/^[a-z0-9][a-z0-9._-]*$/i.test(arg) && !require('fs').existsSync(arg)) {
+          const hubRes = await mk.installFromMarketplace(arg, { rootDir, config });
+          r = hubRes.ok ? hubRes : await mk.installPlugin(arg, { rootDir });
+        } else r = await mk.installPlugin(arg, { rootDir });
+        if (!r.ok) { ui.showError('安装失败：' + r.error); break; }
+        mk.setPluginEnabled(r.name, true);
+        const summary = hub.reloadEnginePlugins(engine);
+        ui.showInfo(`✅ 已安装并启用插件 ${r.name}${summary ? '（已热加载）' : ''}`);
+        break;
+      }
+      if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
+        if (!arg) { ui.showError('用法：/plugin remove <名称>'); break; }
+        const r = mk.removePlugin(arg, { rootDir });
+        if (!r.ok) { ui.showError('卸载失败：' + r.error); break; }
+        hub.reloadEnginePlugins(engine);
+        ui.showInfo(`✅ 已卸载插件 ${r.removed}`);
+        break;
+      }
+      if (sub === 'publish' || sub === 'upload') {
+        if (!arg) { ui.showError('用法：/plugin publish <本地插件目录> [--direct]（需要 GITHUB_TOKEN）'); break; }
+        ui.showInfo('正在提交到 GitHub marketplace/ …');
+        const r = await hub.hubPublish(arg, { direct: parts.includes('--direct'), config });
+        if (!r.ok) { ui.showError('发布失败：' + r.error); break; }
+        ui.showInfo(`✅ 已提交 ${r.name}@${r.version}${r.prUrl ? ' · PR：' + r.prUrl : ' · 分支：' + r.branch}`);
+        break;
+      }
+      if (sub === 'hub') { await hub.runHubForUI(ui, { config, rootDir, engine, indexUrl: config.marketplaceIndex }); break; }
+      ui.showError('用法：/plugin [list | enable <名称> | disable <名称> | install <名称|来源> | remove <名称> | publish <目录> | hub]');
+      break;
+    }
+
     case '/exit':
       // 软返回：只收拾界面，不动会话。上下文、已加载技能、待发送队列原样保留。
       // 真正退出走 /quit 或 Ctrl+C —— 这里绝不 process.exit。
@@ -1904,8 +1985,26 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       process.exit(0);
       break;
 
-    default:
-      ui.showError('未知命令: ' + cmd);
+    default: {
+      // 插件导出的斜杠命令：commands: [{ name:'/hello' | 'hello', description, run(args, ctx) }]
+      let handled = false;
+      try {
+        const plugins = require('../src/marketplace').loadPlugins(process.cwd());
+        for (const p of plugins) {
+          for (const c of p.commands || []) {
+            const cname = String(c.name || c.command || '').replace(/^\//, '').toLowerCase();
+            if (!cname || cname !== cmd.slice(1)) continue;
+            const fn = c.run || c.execute || c.handler;
+            if (typeof fn !== 'function') continue;
+            const out = await fn(parts.slice(1).join(' '), { rootDir: process.cwd(), config, engine, ui, args: parts.slice(1), plugin: p.name });
+            if (out != null && out !== '') ui.print(typeof out === 'string' ? out : JSON.stringify(out, null, 2));
+            handled = true;
+          }
+        }
+      } catch (e) { ui.showError('插件命令执行失败: ' + ((e && e.message) || e)); handled = true; }
+      if (!handled) ui.showError('未知命令: ' + cmd);
+      break;
+    }
   }
 
   ui.drawInputLine();
@@ -2047,6 +2146,8 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/mcp', desc: 'MCP 外部服务（IDE/画图/剪辑/PCB 等）' },
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
+  { cmd: '/plugin', desc: '插件管理：选择启用的插件 / 安装 / 卸载' },
+  { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布）' },
   { cmd: '/history', desc: '历史对话：查看并恢复' },
   { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
   { cmd: '/vim', desc: '切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）' },

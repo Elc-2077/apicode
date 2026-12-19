@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.16.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.17.0**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,16 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.17
+
+- **AST / semantic code understanding** (`src/code-index.js`, powered by the TypeScript compiler API): real syntax trees for JS / JSX / TS / TSX via `ts.createSourceFile` — definitions (functions, classes, methods, properties, variables, interfaces, types, enums, namespaces with signatures and export flags), references classified as call / member / read / write / new / type / component / extends with receiver and local / import / member / global resolution, call edges (`fn()`, `obj.fn()`, `this.fn()`, `new Cls()`, JSX components) and ESM / CommonJS imports and exports; other languages fall back to structured regex parsing. Incremental cache keyed by mtime in `~/.api-usage-tracker/cache/code-index/`
+- **New tools**: `find_definition` (go to definition), `find_references` (find references), `file_outline` (file outline), `call_graph` (in / out / both call graph); `repo_map` now extracts JS/TS symbols from the AST as well
+- **Windows filesystem-level isolation** (`sandbox-appcontainer.ps1`, `win-appcontainer`): shell commands run inside an AppContainer that can only read and write the project root and a dedicated temp directory (ACLs granted to the AppContainer SID); files outside the project are denied for both reading and writing; no network by default (`sandboxNetwork: true` grants the internetClient capability); combined with Job Object process / memory limits. Set `sandboxFsIsolation: false` to fall back to Job Object only (`win-job`)
+- **GitHub-hosted plugin marketplace**: `marketplace/` directory in this repo (`index.json` + `plugins/<name>/` + `skills/<name>/` + README / CONTRIBUTING). Community submissions only touch `marketplace/` and never the agent core; the `Marketplace` workflow validates entries (`scripts/validate-marketplace.js`) and checks PRs only modify `marketplace/`
+- **Hub**: `apicode -hub` / `apicode hub` opens an interactive marketplace (browse / search / download / install / uninstall / upload); `/hub` in the REPL does the same with the bottom picker; `apicode hub publish <dir>` or `/plugin publish <dir>` commits files under `marketplace/`, updates `index.json` and opens a PR via the GitHub API
+- **Plugin management**: `/plugin` selects which plugins to load (enabled state persisted in `~/.api-usage-tracker/plugins-state.json` with hot reload of tools and hooks); plugin-exported `commands` are wired into slash commands (e.g. `/hello` from the sample plugin); `/plugin enable|disable|install|remove|publish` and `apicode plugin enable|disable|publish`
+- **Offline bench**: `apicode bench` now runs 17 checks (adds AST index, AppContainer args, marketplace validation)
 
 ## What's new in v1.16
 
@@ -135,7 +145,11 @@ for await (const ev of query('List all TODOs and fix them', { auto: true })) {
 | `todo_write` | Maintain the task list | No |
 | `remember` / `memory_search` | Write / search long-term memory | No |
 | `mcp__<server>__<tool>` | Tools from external MCP servers (stdio, Streamable HTTP, SSE; resources / prompts / sampling / OAuth) | Yes |
-| `repo_map` / `search_code` | Repository map (symbols, import edges, cache) / TF-IDF code search | No |
+| `repo_map` / `search_code` | Repository map (AST symbols, import edges, cache) / TF-IDF code search | No |
+| `find_definition` | AST go-to-definition by symbol name (function / class / method / property / type / variable) | No |
+| `find_references` | AST find-references across files, classified as call / member / read / write / new / type / component | No |
+| `file_outline` | AST file outline: imports, exports and symbol hierarchy | No |
+| `call_graph` | AST call graph (out / in / both, depth 1-4) | No |
 | `notebook_execute` | Execute a Jupyter notebook and write outputs back (requires jupyter) | Yes |
 | `transcribe_audio` | Transcribe an audio file (OpenAI-compatible /audio/transcriptions) | No |
 | `browser_click_text` / `browser_scroll` | Click an element by visible text / scroll the page | Yes / No |

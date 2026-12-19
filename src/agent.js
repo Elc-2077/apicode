@@ -295,7 +295,7 @@ class Agent {
   /** 取（惰性创建）命令沙箱 */
   _getSandbox() {
     if (!this._sandbox) {
-      try { this._sandbox = createSandbox({ mode: this.sandboxMode, rootDir: this.rootDir }); } catch (e) { this._sandbox = null; }
+      try { this._sandbox = createSandbox({ mode: this.sandboxMode, rootDir: this.rootDir, allowNetwork: this.config.sandboxNetwork === true, winFsIsolation: this.config.sandboxFsIsolation !== false }); } catch (e) { this._sandbox = null; }
     }
     return this._sandbox;
   }
@@ -1432,6 +1432,16 @@ class Agent {
   }
 
   /** 热更新 hooks 配置 */
+  /** 热重载插件：重新读取已启用插件导出的工具与 hooks（/plugin 切换启用状态后调用） */
+  reloadPlugins() {
+    this.customTools = loadCustomTools(this.rootDir);
+    this.hooksConfig = loadHookConfig(this.config, this.rootDir);
+    try {
+      const ps = require('./marketplace').loadPlugins(this.rootDir);
+      return ps.map(p => p.name + '（工具 ' + p.tools.length + '）').join('、');
+    } catch (e) { return ''; }
+  }
+
   setHooks(hooksConfig) {
     this.hooksConfig = hooksConfig || {};
     return this.hooksConfig;

@@ -5,9 +5,11 @@
  *   - Linux：bwrap（bubblewrap）存在时，只读绑定 /usr /bin /lib 等系统目录，可写绑定项目根与 /tmp，
  *     共享网络默认关闭（--unshare-net）；找不到 bwrap 时退化为「软沙箱」。
  *   - macOS：sandbox-exec 存在时，用 seatbelt profile 允许读全部、写仅限项目根与临时目录。
- *   - Windows：PowerShell 可用时使用「Job Object 沙箱」（win-job）：子进程放进 Job Object，
- *     限制进程数与单进程内存、关闭即杀掉整棵进程树，并配合环境变量清洗与危险命令检查；
- *     PowerShell 不可用时退化为软沙箱。
+ *   - Windows：PowerShell 可用时优先使用「AppContainer 沙箱」（win-appcontainer，文件系统级隔离）：
+ *     子进程运行在 AppContainer 里，对用户目录 / 其他进程文件没有任何访问权限，只有项目根与专用临时目录被
+ *     显式授予读写 ACL；默认没有网络能力（不授予 internetClient 能力 SID，config.sandboxNetwork=true 才放开）；
+ *     同时放进 Job Object 限制进程数 / 单进程内存。不支持 AppContainer 或显式关闭文件系统隔离时，
+ *     退化为「Job Object 沙箱」（win-job，只限制进程/内存，不做文件系统隔离）；PowerShell 不可用时退化为软沙箱。
  *
  * 软沙箱（所有平台均可通过 mode='soft' 启用）：不改变进程权限，只做环境变量清洗 + 危险命令模式检查。
  *
@@ -21,6 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
 const SECRET_ENV_RE = /(API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|COOKIE|SESSION)/i;
 
@@ -88,7 +91,10 @@ function detectSandboxTools(opts = {}) {
   }
   if (platform === 'win32') {
     const ps = which('powershell') || which('powershell.exe') || which('pwsh');
-    return { kind: ps ? 'win-job' : 'none', path: ps || '', platform };
+    if (!ps) return { kind: 'none', path: '', platform };
+    // Win10 1803+ / Win11 支持 AppContainer（userenv!CreateAppContainerProfile）；可用环境变量或 opts 强制退回 Job Object
+    const noFs = opts.winFsIsolation === false || process.env.APICODE_SANDBOX_WIN_FS === '0';
+    return { kind: noFs ? 'win-job' : 'win-appcontainer', path: ps, platform };
   }
   return { kind: 'none', path: '', platform };
 }
@@ -101,6 +107,34 @@ function winJobArgs(command, opts = {}) {
     '-CommandText', String(command),
     '-WorkingDirectory', opts.cwd || opts.rootDir || process.cwd()
   ];
+  if (Number(opts.memoryMB) > 0) args.push('-MemoryMB', String(Math.floor(Number(opts.memoryMB))));
+  if (Number(opts.processLimit) > 0) args.push('-ProcessLimit', String(Math.floor(Number(opts.processLimit))));
+  if (Number(opts.timeoutSec) > 0) args.push('-TimeoutSec', String(Math.floor(Number(opts.timeoutSec))));
+  return args;
+}
+
+/** AppContainer 名称：按项目根哈希隔离，每个项目一个独立 SID */
+function appContainerName(rootDir) {
+  const abs = path.resolve(rootDir || process.cwd());
+  const norm = process.platform === 'win32' ? abs.toLowerCase() : abs;
+  return 'apicode.sandbox.' + crypto.createHash('sha1').update(norm).digest('hex').slice(0, 10);
+}
+
+/** 构造 Windows AppContainer（文件系统级隔离）沙箱的 PowerShell 参数（纯函数，便于测试） */
+function winAppContainerArgs(command, opts = {}) {
+  const script = opts.scriptPath || path.join(__dirname, 'sandbox-appcontainer.ps1');
+  const root = path.resolve(opts.rootDir || opts.cwd || process.cwd());
+  const args = [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+    '-CommandText', String(command),
+    '-WorkingDirectory', opts.cwd || root,
+    '-ProjectRoot', root,
+    '-Name', opts.name || appContainerName(root)
+  ];
+  if (opts.allowNetwork === true) args.push('-AllowNetwork');
+  const nodeDir = opts.nodeDir !== undefined ? opts.nodeDir : (process.execPath ? path.dirname(process.execPath) : '');
+  if (nodeDir) args.push('-NodeDir', nodeDir);
+  if (opts.tempDir) args.push('-TempDir', opts.tempDir);
   if (Number(opts.memoryMB) > 0) args.push('-MemoryMB', String(Math.floor(Number(opts.memoryMB))));
   if (Number(opts.processLimit) > 0) args.push('-ProcessLimit', String(Math.floor(Number(opts.processLimit))));
   if (Number(opts.timeoutSec) > 0) args.push('-TimeoutSec', String(Math.floor(Number(opts.timeoutSec))));
@@ -146,11 +180,11 @@ function createSandbox(opts = {}) {
   if (mode !== 'off') {
     if (mode === 'soft') kind = 'soft';
     else {
-      const det = (opts.hasBwrap !== undefined || opts.hasSandboxExec !== undefined)
-        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : ((opts.hasWinJob && platform === 'win32') ? 'win-job' : 'none'), path: '' }
-        : detectSandboxTools({ platform, which: opts.which });
+      const det = (opts.hasBwrap !== undefined || opts.hasSandboxExec !== undefined || opts.hasWinJob !== undefined || opts.hasWinAppContainer !== undefined)
+        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : ((opts.hasWinAppContainer && platform === 'win32') ? 'win-appcontainer' : ((opts.hasWinJob && platform === 'win32') ? 'win-job' : 'none')), path: '' }
+        : detectSandboxTools({ platform, which: opts.which, winFsIsolation: opts.winFsIsolation });
       if (det.kind !== 'none') kind = det.kind;
-      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec / PowerShell Job Object），sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
+      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec / PowerShell AppContainer），sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
       else kind = 'soft';
     }
   }
@@ -159,7 +193,7 @@ function createSandbox(opts = {}) {
   return {
     mode,
     kind,
-    reason: kind === 'none' ? '沙箱已关闭' : kind === 'soft' ? '使用软沙箱（环境变量清洗 + 危险命令模式检查）' : '使用系统级沙箱 ' + kind + (kind === 'win-job' ? '（Job Object：进程数/内存限制 + 进程树终止）' : ''),
+    reason: kind === 'none' ? '沙箱已关闭' : kind === 'soft' ? '使用软沙箱（环境变量清洗 + 危险命令模式检查）' : '使用系统级沙箱 ' + kind + (kind === 'win-job' ? '（Job Object：进程数/内存限制 + 进程树终止）' : kind === 'win-appcontainer' ? '（AppContainer：文件系统白名单' + (opts.allowNetwork === true ? '，允许网络' : '，无网络') + ' + Job Object 限制）' : ''),
     wrap(command, cwd) {
       const cmd = String(command);
       const work = cwd || rootDir;
@@ -171,6 +205,14 @@ function createSandbox(opts = {}) {
       if (kind === 'sandbox-exec') {
         const profile = seatbeltProfile(rootDir);
         return { command: opts.sandboxExecPath || '/usr/bin/sandbox-exec', args: ['-p', profile, '/bin/sh', '-c', cmd], shell: false, env, sandboxed: true };
+      }
+      if (kind === 'win-appcontainer') {
+        const args = winAppContainerArgs(cmd, {
+          cwd: work, rootDir, scriptPath: opts.winAppContainerScript,
+          allowNetwork: opts.allowNetwork === true, nodeDir: opts.nodeDir, tempDir: opts.tempDir,
+          memoryMB: opts.memoryMB, processLimit: opts.processLimit, timeoutSec: opts.timeoutSec
+        });
+        return { command: opts.powershellPath || 'powershell.exe', args, shell: false, env, sandboxed: true };
       }
       if (kind === 'win-job') {
         const args = winJobArgs(cmd, {
@@ -185,4 +227,4 @@ function createSandbox(opts = {}) {
   };
 }
 
-module.exports = { createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, sanitizeEnv, isDangerousCommand, detectSandboxTools, SECRET_ENV_RE, DANGEROUS_PATTERNS };
+module.exports = { createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, winAppContainerArgs, appContainerName, sanitizeEnv, isDangerousCommand, detectSandboxTools, SECRET_ENV_RE, DANGEROUS_PATTERNS };

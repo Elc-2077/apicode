@@ -19,6 +19,7 @@ const { applyUnifiedDiff, unifiedDiff } = require('./diff');
 const { collectDiagnostics } = require('./lsp-client');
 const video = require('./video');
 const symbolIndex = require('./symbol-index');
+const codeIndex = require('./code-index');
 const browser = require('./browser');
 const computer = require('./computer');
 const repoMap = require('./repo-map');
@@ -245,6 +246,60 @@ const EXTRA_SCHEMAS = [
     }
   },
   {
+    name: 'file_outline',
+    description: 'AST 级文件大纲：列出文件的导入、导出与符号层级（类 → 方法/属性、函数、类型、常量），带行号与签名。JS/JSX/TS/TSX 用 TypeScript 编译器 AST 解析，其他语言用结构化正则。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '文件路径（相对项目根或绝对路径）' },
+        locals: { type: 'boolean', description: '是否包含函数内局部变量（默认 false）' }
+      },
+      required: ['path']
+    }
+  },
+  {
+    name: 'find_definition',
+    description: '语义级「跳转到定义」：按符号名查找所有定义位置（函数 / 类 / 方法 / 接口 / 类型 / 变量），返回 文件:行号、容器、导出标记与签名。基于 AST 索引（带缓存）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '符号名（默认精确匹配）' },
+        kind: { type: 'string', enum: ['function', 'class', 'method', 'property', 'variable', 'type', 'namespace'], description: '限定符号种类（可选）' },
+        exact: { type: 'boolean', description: '是否精确匹配（默认 true；false 时按子串匹配）' },
+        limit: { type: 'integer', description: '最多返回条数（默认 40）' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'find_references',
+    description: '语义级「查找引用」：跨文件查找某个符号的全部引用，并区分调用 / 成员访问（obj.name）/ 读取 / 写入 / new / 类型 / JSX 组件，附带接收者与代码片段。',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '符号名（精确匹配）' },
+        kind: { type: 'string', enum: ['call', 'member', 'read', 'write', 'new', 'type', 'component', 'extends'], description: '只保留某种引用类型（可选）' },
+        skip_members: { type: 'boolean', description: '跳过 obj.name 形式的成员引用（默认 false）' },
+        limit: { type: 'integer', description: '最多返回条数（默认 80，最多 500）' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'call_graph',
+    description: 'AST 调用图：查看某个函数/方法调用了哪些函数（out）、被哪些函数调用（in）或双向（both），可指定深度（1-4）。基于 AST 调用表达式（fn()、obj.fn()、this.fn()、new Cls()、JSX 组件）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '函数或方法名' },
+        direction: { type: 'string', enum: ['out', 'in', 'both'], description: '方向：out 调用了谁（默认）/ in 被谁调用 / both' },
+        depth: { type: 'integer', description: '展开深度 1-4（默认 2）' },
+        limit: { type: 'integer', description: '最多边数（默认 120）' }
+      },
+      required: ['name']
+    }
+  },
+  {
     name: 'notebook_execute',
     description: '执行 Jupyter Notebook（.ipynb）的全部单元格并把输出写回文件，返回各单元格的 stdout/stderr/错误摘要。需要本机已安装 jupyter（pip install nbconvert ipykernel）。危险操作，需确认。',
     parameters: {
@@ -463,6 +518,16 @@ const EXTRA_SCHEMAS = [
   }
 ];
 
+let _codeIndexCache = { rootDir: '', at: 0, index: null };
+/** 同一轮里多次调用 AST 工具时复用索引（1.5 秒内不重复扫描；文件变更靠 mtime 缓存兜底） */
+function getCodeIndex(ctx, rootDir) {
+  const now = Date.now();
+  if (_codeIndexCache.index && _codeIndexCache.rootDir === rootDir && now - _codeIndexCache.at < 1500) return _codeIndexCache.index;
+  const index = codeIndex.buildCodeIndex(rootDir, { cacheDir: ctx && ctx.cacheDir });
+  _codeIndexCache = { rootDir, at: now, index };
+  return index;
+}
+
 const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'notebook_execute', 'browser_click', 'browser_click_text', 'browser_type', 'browser_eval', 'browser_network', 'computer_click', 'computer_type', 'computer_key']);
 
 function formatTodos(todos) {
@@ -637,6 +702,24 @@ async function runExtraTool(name, args, ctx = {}) {
     case 'search_code': {
       const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir });
       return repoMap.formatSearchCode(r);
+    }
+    case 'file_outline': {
+      const idx = getCodeIndex(ctx, rootDir);
+      const p = resolve(args.path);
+      const rel = path.relative(rootDir, p) || args.path;
+      return codeIndex.formatOutline(codeIndex.fileOutline(idx, rel, { locals: args.locals === true }));
+    }
+    case 'find_definition': {
+      const idx = getCodeIndex(ctx, rootDir);
+      return codeIndex.formatDefinitions(codeIndex.findDefinitions(idx, args.name, { kind: args.kind, exact: args.exact !== false, limit: args.limit }));
+    }
+    case 'find_references': {
+      const idx = getCodeIndex(ctx, rootDir);
+      return codeIndex.formatReferences(codeIndex.findReferences(idx, args.name, { kind: args.kind, skipMembers: args.skip_members === true, limit: args.limit }));
+    }
+    case 'call_graph': {
+      const idx = getCodeIndex(ctx, rootDir);
+      return codeIndex.formatCallGraph(codeIndex.callGraph(idx, args.name, { direction: args.direction, depth: args.depth, limit: args.limit }));
     }
     case 'notebook_execute': {
       const p = resolve(args.path);

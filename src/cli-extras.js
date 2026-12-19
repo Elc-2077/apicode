@@ -39,7 +39,7 @@ async function runSkillCli(argv) {
   if (sub === 'install' || sub === 'add') {
     const src = positional[0];
     if (!src) { console.error('用法：apicode skill install <本地目录|git地址|npm包> [--global]'); return 2; }
-    const r = mk.installSkill(src, { rootDir: process.cwd(), global });
+    const r = await mk.installSkill(src, { rootDir: process.cwd(), global });
     if (!r.ok) { console.error('安装失败：' + r.error); return 1; }
     for (const s of r.installed) console.log(`✅ 已安装技能 ${s.name} → ${s.dir}`);
     return 0;
@@ -52,7 +52,7 @@ async function runSkillCli(argv) {
     console.log(`✅ 已卸载技能 ${r.removed}`);
     return 0;
   }
-  console.error('用法：apicode skill <list|search|install|remove> ...');
+  console.error('用法：apicode skill <list|search|install|remove> ...（apicode skill install marketplace:<名称> 可从插件市场安装技能）');
   return 2;
 }
 
@@ -63,9 +63,9 @@ async function runPluginCli(argv) {
   const global = rest.includes('--global') || rest.includes('-g');
   const positional = rest.filter(a => !a.startsWith('-'));
   if (sub === 'list') {
-    const list = mk.loadPlugins(process.cwd());
-    if (!list.length) { console.log('还没有安装任何插件。可用：apicode plugin install <本地目录|git地址|npm包>'); return 0; }
-    for (const p of list) console.log(`  ${p.name}${p.version ? '@' + p.version : ''} — ${p.description || ''}  [${p.scope}] 工具 ${p.tools.length} · 命令 ${p.commands.length} · hooks ${Object.keys(p.hooks || {}).length}`);
+    const list = mk.loadPlugins(process.cwd(), { includeDisabled: true });
+    if (!list.length) { console.log('还没有安装任何插件。可用：apicode hub 打开插件市场，或 apicode plugin install <名称|本地目录|git地址|npm包>'); return 0; }
+    for (const p of list) console.log(`  ${p.enabled ? '✓' : '✗'} ${p.name}${p.version ? '@' + p.version : ''} — ${p.description || ''}  [${p.scope}] 工具 ${p.tools.length} · 命令 ${p.commands.length} · hooks ${Object.keys(p.hooks || {}).length}`);
     return 0;
   }
   if (sub === 'search') {
@@ -80,9 +80,35 @@ async function runPluginCli(argv) {
   if (sub === 'install' || sub === 'add') {
     const src = positional[0];
     if (!src) { console.error('用法：apicode plugin install <本地目录|git地址|npm包> [--global]'); return 2; }
-    const r = mk.installPlugin(src, { rootDir: process.cwd(), global });
+    let r;
+    if (mk.isMarketplaceRef(src)) r = await mk.installPlugin(src, { rootDir: process.cwd(), global });
+    else if (/^[a-z0-9][a-z0-9._-]*$/i.test(src) && !fs.existsSync(src)) {
+      // 裸名称优先当市场插件安装；市场里没有时再按 npm 包尝试
+      const hub = require('./hub');
+      const hr = await mk.installFromMarketplace(src, { rootDir: process.cwd(), global, type: 'plugin' });
+      r = hr.ok ? hr : await mk.installPlugin(src, { rootDir: process.cwd(), global });
+    } else r = await mk.installPlugin(src, { rootDir: process.cwd(), global });
     if (!r.ok) { console.error('安装失败：' + r.error); return 1; }
-    console.log(`✅ 已安装插件 ${r.name} → ${r.dir}`);
+    try { mk.setPluginEnabled(r.name, true); } catch (e) { /* ignore */ }
+    console.log(`✅ 已安装并启用插件 ${r.name} → ${r.dir || (r.installed && r.installed[0] && r.installed[0].dir) || ''}`);
+    return 0;
+  }
+  if (sub === 'enable' || sub === 'disable') {
+    const name = positional[0];
+    if (!name) { console.error('用法：apicode plugin ' + sub + ' <名称>'); return 2; }
+    mk.setPluginEnabled(name, sub === 'enable');
+    console.log(`✅ 插件 ${name} 已${sub === 'enable' ? '启用' : '停用'}`);
+    return 0;
+  }
+  if (sub === 'publish' || sub === 'upload') {
+    const dir = positional[0];
+    if (!dir) { console.error('用法：apicode plugin publish <本地插件或技能目录> [--direct] [--type plugin|skill]'); return 2; }
+    const hub = require('./hub');
+    const r = await hub.hubPublish(dir, { direct: rest.includes('--direct'), type: flagValue(argv, '--type') || undefined, token: flagValue(argv, '--token') || undefined, repo: flagValue(argv, '--repo') || undefined });
+    if (!r.ok) { console.error('发布失败：' + r.error); return 1; }
+    console.log(`✅ 已提交 ${r.type === 'plugin' ? '插件' : '技能'} ${r.name}@${r.version}`);
+    if (r.prUrl) console.log('   PR：' + r.prUrl);
+    else console.log('   分支：' + r.branch + (r.direct ? '（已直接提交到主分支）' : ''));
     return 0;
   }
   if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
@@ -93,7 +119,7 @@ async function runPluginCli(argv) {
     console.log(`✅ 已卸载插件 ${r.removed}`);
     return 0;
   }
-  console.error('用法：apicode plugin <list|search|install|remove> ...');
+  console.error('用法：apicode plugin <list|search|install|remove|enable|disable|publish> ...（浏览市场：apicode hub / apicode -hub）');
   return 2;
 }
 

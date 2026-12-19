@@ -18,6 +18,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const symbolIndex = require('./symbol-index');
+const codeIndex = require('./code-index');
 const { rankBySimilarity } = require('./memory-vector');
 
 const IGNORE_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', 'target', 'vendor', '.next', '.nuxt', '.cache', 'coverage', '__pycache__', '.venv', 'venv', '.idea', '.vscode', '.apicode']);
@@ -140,7 +141,21 @@ function buildRepoMap(rootDir, opts = {}) {
       }
       let text = '';
       try { text = fs.readFileSync(full, 'utf8'); } catch (e) { continue; }
-      const symbols = symbolIndex.extractSymbolsFromText(text, full, lang).map(s => ({ name: s.name, kind: s.kind, line: s.line }));
+      let symbols;
+      if (codeIndex.hasTypeScript() && (lang === 'js' || lang === 'ts')) {
+        // JS/TS 用真正的 AST 提取定义（排除函数内局部变量），比正则更准
+        const seenSym = new Set();
+        symbols = [];
+        for (const d of codeIndex.extractDefs(text, full, lang)) {
+          if (d.local || d.kind === 'property') continue;
+          const key = d.kind + '|' + d.name + '|' + (d.container || '');
+          if (seenSym.has(key)) continue;
+          seenSym.add(key);
+          symbols.push({ name: d.container && d.kind === 'method' ? d.container + '.' + d.name : d.name, kind: d.kind, line: d.line });
+        }
+      } else {
+        symbols = symbolIndex.extractSymbolsFromText(text, full, lang).map(s => ({ name: s.name, kind: s.kind, line: s.line }));
+      }
       const imports = extractImports(text, lang);
       const rec = { mtimeMs: st.mtimeMs, size: st.size, lang, lines: text.split(/\r?\n/).length, symbols, imports };
       nextCache[relKey] = rec;

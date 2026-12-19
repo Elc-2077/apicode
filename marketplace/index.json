@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-19T00:00:00.000Z",
+  "plugins": [
+    {
+      "name": "hello-world",
+      "version": "1.0.0",
+      "description": "示例插件：提供一个 custom_hello 工具和一个 /hello 斜杠命令，演示插件市场的最小结构",
+      "author": "apicode",
+      "tags": [
+        "example",
+        "demo"
+      ],
+      "path": "plugins/hello-world",
+      "files": [
+        "apicode-plugin.json",
+        "index.js",
+        "README.md"
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "name": "release-notes",
+      "description": "根据 git 提交历史生成面向用户的发布说明（按 新功能 / 修复 / 其他 分组，中文输出）",
+      "author": "apicode",
+      "tags": [
+        "docs",
+        "git"
+      ],
+      "path": "skills/release-notes",
+      "files": [
+        "SKILL.md"
+      ],
+      "version": "1.0.0"
+    }
+  ]
+}

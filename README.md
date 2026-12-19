@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.16.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.17.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -172,7 +172,11 @@ You › 读取 chart.png 并总结图表中的数据趋势
 | `browser_click` / `browser_type` / `browser_eval` / `browser_close` 🆕 | 点击元素 / 输入文本 / 执行页面 JS / 关闭浏览器 | ✅（eval / 点击 / 输入需确认） |
 | `computer_screenshot` 🆕 | 截取当前桌面屏幕为 PNG（Computer Use） | ❌ |
 | `computer_click` / `computer_type` / `computer_key` 🆕 | 桌面鼠标点击 / 滚动、输入文本、发送按键组合 | ✅ |
-| `repo_map` / `search_code` 🆕 | 仓库结构地图（符号 + 依赖边 + 缓存，支持 focus 加权）/ TF-IDF 代码语义检索 | ❌ |
+| `repo_map` / `search_code` 🆕 | 仓库结构地图（AST 符号 + 依赖边 + 缓存，支持 focus 加权）/ TF-IDF 代码语义检索 | ❌ |
+| `find_definition` 🆕 | AST 语义「跳转到定义」：按符号名查找函数 / 类 / 方法 / 属性 / 类型 / 变量定义（带容器、导出标记与签名） | ❌ |
+| `find_references` 🆕 | AST 语义「查找引用」：跨文件查找引用并区分 call / member / read / write / new / type / component / extends | ❌ |
+| `file_outline` 🆕 | AST 文件大纲：导入、导出与符号层级（类 → 方法 / 属性） | ❌ |
+| `call_graph` 🆕 | AST 调用图：函数调用了谁 / 被谁调用 / 双向，支持深度 1-4 | ❌ |
 | `notebook_execute` 🆕 | 执行 Jupyter Notebook（nbconvert）并把输出写回文件（需本机 jupyter） | ✅ |
 | `transcribe_audio` 🆕 | 音频转写为文本（OpenAI 兼容 /audio/transcriptions，如 whisper-1） | ❌ |
 | `browser_click_text` / `browser_scroll` 🆕 | 按页面可见文本查找并点击 / 滚动页面 | ✅ / ❌ |
@@ -209,6 +213,12 @@ apicode -p "继续刚才的重构" --continue
 apicode -p "补充测试" --resume <sessionId> --save-session
 # 要求结构化 JSON 输出并校验
 apicode -p "列出所有 TODO" --json-schema ./todo.schema.json --output-format json
+
+# 插件市场 Hub（GitHub 仓库 marketplace/ 目录）
+apicode -hub                      # 交互式：浏览 / 搜索 / 下载 / 上传自己的插件
+apicode hub list | search <关键字> | install <名称> | remove <名称> | installed
+apicode hub publish ./my-plugin   # 提交插件/技能到市场（自动开 PR，只改 marketplace/；--direct 直接提交主分支）
+apicode plugin enable|disable <名称>
 
 # 作为 MCP Server 供其他客户端调用（stdio，JSON-RPC）
 apicode mcp-serve
@@ -479,6 +489,16 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
 
+## v1.17.0 新增能力（AST 语义理解 · Windows 文件系统级隔离 · GitHub 插件市场 Hub）
+
+- **AST / 语义级代码理解**（`src/code-index.js`，依赖 `typescript` 编译器 API）：JS / JSX / TS / TSX 用 `ts.createSourceFile` 解析真实语法树，提取定义（函数 / 类 / 方法 / 属性 / 变量 / 接口 / 类型 / 枚举 / 命名空间，带签名与导出标记）、引用（call / member / read / write / new / type / component / extends，带接收者与 local / import / member / global 归属）、调用边（`fn()`、`obj.fn()`、`this.fn()`、`new Cls()`、JSX 组件）与 ESM / CommonJS 导入导出；其他语言退化为结构化正则。索引按 mtime 增量缓存在 `~/.api-usage-tracker/cache/code-index/`
+- **新工具**：`find_definition`（跳转到定义）、`find_references`（查找引用）、`file_outline`（文件大纲）、`call_graph`（入向 / 出向 / 双向调用图）；`repo_map` 的 JS/TS 符号也改用 AST 提取
+- **Windows 文件系统级隔离**（`sandbox-appcontainer.ps1`，`win-appcontainer`）：shell 命令运行在 AppContainer 中，只能读写项目根与专用临时目录（按 AppContainer SID 授予 ACL），项目外文件（用户目录 / 其他项目）读写均被拒绝；默认无网络（`sandboxNetwork: true` 才授予 internetClient 能力），并叠加 Job Object 的进程数 / 内存限制；`sandboxFsIsolation: false` 可退回仅 Job Object（`win-job`）
+- **GitHub 仓库内置插件市场**：`marketplace/` 目录（`index.json` + `plugins/<name>/` + `skills/<name>/` + README / CONTRIBUTING），社区开发者提交的插件只落在 `marketplace/` 下、不碰 agent 本体；`Marketplace` 工作流自动校验（`scripts/validate-marketplace.js`）并检查 PR 只改 `marketplace/`
+- **Hub**：`apicode -hub` / `apicode hub` 进入交互式市场（浏览 / 搜索 / 下载 / 安装 / 卸载 / 上传），REPL 里 `/hub` 用底部选择面板完成同样操作；`apicode hub publish <目录>` 或 `/plugin publish <目录>` 通过 GitHub API 在 `marketplace/` 下提交文件、更新 `index.json` 并自动开 PR
+- **插件管理**：`/plugin` 选择要加载（启用）的插件，状态持久化到 `~/.api-usage-tracker/plugins-state.json` 并热重载工具与 hooks；插件导出的 `commands` 接入斜杠命令（如示例插件 `/hello`）；支持 `/plugin enable|disable|install|remove|publish` 与 `apicode plugin enable|disable|publish`
+- **离线自检**：`apicode bench` 增加到 17 项（新增 AST 索引、AppContainer 参数、marketplace 目录校验）
+
 ## v1.16.0 新增能力（补齐全部差距：路由 · 索引 · 沙箱 · 浏览器 · 语音 · 市场 · 基准）
 
 - **自动模型路由**：配置 `routing: { enabled, simple, default, complex, rules: [{ pattern, model }], longChars }`，每轮按关键词 / 长度 / 工具轮次自动选择模型（仅作用于本次 run，结束后恢复用户选择的模型）
@@ -526,7 +546,9 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 | `apis` / `lastApi` | 多 API 配置列表与上次使用的配置 |
 | `model` / `reasoningEffort` / `style` / `mode` | 默认模型、思考强度、风格、运行模式 |
 | `permissionMode` | 权限分级：`default` / `acceptEdits` / `plan` / `bypassPermissions` |
-| `sandbox` | shell 沙箱：`off` / `soft` / `on` / `auto`（Linux bubblewrap、macOS seatbelt） |
+| `sandbox` | shell 沙箱：`off` / `soft` / `on` / `auto`（Linux bubblewrap、macOS seatbelt、Windows AppContainer 文件系统级隔离） |
+| `sandboxNetwork` | Windows AppContainer 是否允许网络（默认 `false`：无网络能力；设为 `true` 授予 internetClient） |
+| `sandboxFsIsolation` | 设为 `false` 时 Windows 退回仅 Job Object 沙箱（`win-job`，不做文件系统隔离）；默认 `true` |
 | `protocol` | OpenAI 协议：`chat`（默认）或 `responses` |
 | `budgetUSD` / `maxCostUSD` | 费用预算上限（美元） |
 | `vim` | 启动时是否启用 vim 模式 |
@@ -536,7 +558,7 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 | `autoMemory` | 是否自动从用户消息提取并写入记忆（默认开启，`false` 关闭） |
 | `inlineImages` | 设为 `true` 时 `read_image` 在支持的终端（iTerm2 / Kitty / Sixel）内联显示图片 |
 | `audio` | 音频转写配置：`{ baseUrl, apiKey, model, language }`（缺省回退主配置的 baseUrl / apiKey） |
-| `marketplaceIndex` | 技能 / 插件市场索引 URL（也可用环境变量 `APICODE_MARKETPLACE_INDEX`） |
+| `marketplaceIndex` | 插件市场索引 URL（默认仓库内置 `marketplace/index.json`；也可用环境变量 `APICODE_MARKETPLACE_INDEX`） |
 | `video` | 视频抽帧配置（`video.ffmpeg` 指定 ffmpeg 路径） |
 | `permissions` / `hooks` / `mcpServers` | 权限规则、hooks、MCP 服务（见下文） |
 | `encryptKeys` | 设为 `false` 时明文保存 API Key（不推荐） |
@@ -551,7 +573,7 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 | `.apicode/memory.md` | 项目长期记忆（`remember` 写入，启动时自动注入） |
 | `.apicode/hooks.json` | 项目级 hooks 配置（支持 PreToolUse / PostToolUse / UserPromptSubmit / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop / Notification） |
 | `.apicode/skills/<name>/SKILL.md` | 项目技能（`apicode skill install` 默认安装位置） |
-| `.apicode/plugins/<name>/` | 项目插件（`apicode-plugin.json` 清单 + 入口模块导出的 tools / commands 与清单里的 hooks） |
+| `.apicode/plugins/<name>/` | 项目插件（`apicode-plugin.json` 清单 + 入口模块导出的 tools / commands 与清单里的 hooks）；启用状态在 `~/.api-usage-tracker/plugins-state.json`，`/plugin` 切换 |
 
 用户级对应目录为 `~/.api-usage-tracker/agents`、`~/.api-usage-tracker/commands`、`~/.api-usage-tracker/tools`、`~/.api-usage-tracker/skills`、`~/.api-usage-tracker/plugins`（项目级优先）。
 
