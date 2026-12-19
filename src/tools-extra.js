@@ -124,14 +124,16 @@ const EXTRA_SCHEMAS = [
         prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' },
         subagent_type: { type: 'string', description: '类型化子 Agent 名称（对应 .apicode/agents/<name>.md，可选）' },
         background: { type: 'boolean', description: '是否后台运行（默认 false，同步等待结果）' },
-        cwd: { type: 'string', description: '子 Agent 的工作目录（可选，如独立 worktree 路径）' }
+        cwd: { type: 'string', description: '子 Agent 的工作目录（可选，如独立 worktree 路径）' },
+        timeout_sec: { type: 'number', description: '超时秒数（可选，超时自动中止该子 Agent）' },
+        priority: { type: 'number', description: '调度优先级（可选，数值越大越先执行；受全局并发上限约束）' }
       },
       required: ['description', 'prompt']
     }
   },
   {
     name: 'parallel_tasks',
-    description: '并行启动多个子 Agent 处理互不依赖的子任务，全部完成后汇总各自结论。适合「计划 → 并行扇出 → 汇总」的编排场景。',
+    description: '并行启动多个子 Agent 处理互不依赖的子任务（受调度器并发上限约束，超出自动排队），全部完成后汇总各自结论；支持单任务重试与超时。适合「计划 → 并行扇出 → 汇总」的编排场景。',
     parameters: {
       type: 'object',
       properties: {
@@ -143,7 +145,9 @@ const EXTRA_SCHEMAS = [
             properties: {
               description: { type: 'string', description: '子任务的一句话描述' },
               prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' },
-              subagent_type: { type: 'string', description: '类型化子 Agent 名称（可选）' }
+              subagent_type: { type: 'string', description: '类型化子 Agent 名称（可选）' },
+              retries: { type: 'number', description: '失败后重试次数（可选，默认 0）' },
+              timeout_sec: { type: 'number', description: '超时秒数（可选）' }
             },
             required: ['description', 'prompt']
           }
@@ -658,6 +662,8 @@ async function runExtraTool(name, args, ctx = {}) {
         if (args.subagent_type) taskReq.subagent_type = args.subagent_type;
         if (args.background === true) taskReq.background = true;
         if (args.cwd) taskReq.cwd = String(args.cwd);
+        if (Number(args.timeout_sec) > 0) taskReq.timeout_sec = Number(args.timeout_sec);
+        if (Number.isFinite(Number(args.priority))) taskReq.priority = Number(args.priority);
         const out = await ctx.runSubagent(taskReq);
         return out == null ? '（子 Agent 未返回内容）' : String(out);
       } catch (e) {
@@ -668,27 +674,57 @@ async function runExtraTool(name, args, ctx = {}) {
       if (typeof ctx.runSubagent !== 'function') return '❌ 当前环境不支持子 Agent（parallel_tasks 工具不可用）。';
       const list = Array.isArray(args.tasks) ? args.tasks : [];
       if (!list.length) return '❌ tasks 不能为空。';
-      const results = await Promise.all(list.map(async (t, i) => {
+      const perTaskMax = Number(args.max_result_chars) > 0 ? Math.floor(Number(args.max_result_chars)) : 4000;
+      const clipResult = (s) => {
+        const str = String(s == null ? '' : s);
+        return str.length > perTaskMax ? str.slice(0, perTaskMax) + `\n... [子任务结果过长已截断，原长 ${str.length} 字符]` : str;
+      };
+      const outcomes = await Promise.all(list.map(async (t, i) => {
         const desc = (t && t.description) || `子任务 ${i + 1}`;
-        try {
-          const out = await ctx.runSubagent({ description: desc, prompt: String((t && t.prompt) || ''), subagent_type: t && t.subagent_type });
-          return `### ${i + 1}. ${desc}\n${out == null ? '（未返回内容）' : out}`;
-        } catch (e) {
-          return `### ${i + 1}. ${desc}\n❌ 失败：${e && e.message ? e.message : e}`;
+        const retries = Math.max(0, Math.min(5, Number.isFinite(Number(t && t.retries)) ? Math.floor(Number(t.retries)) : 0));
+        const req = { description: desc, prompt: String((t && t.prompt) || ''), subagent_type: t && t.subagent_type };
+        if (Number(t && t.timeout_sec) > 0) req.timeout_sec = Number(t.timeout_sec);
+        let lastErr = null;
+        for (let attempt = 0; attempt <= retries; attempt++) {
+          try {
+            const out = await ctx.runSubagent(req);
+            return { i, desc, ok: true, text: clipResult(out == null ? '（未返回内容）' : out), attempts: attempt + 1 };
+          } catch (e) {
+            lastErr = e;
+          }
         }
+        return { i, desc, ok: false, text: `❌ 失败：${lastErr && lastErr.message ? lastErr.message : lastErr}`, attempts: retries + 1 };
       }));
-      return `并行子 Agent 全部完成（${list.length} 个）：\n\n` + results.join('\n\n');
+      const okCount = outcomes.filter(o => o.ok).length;
+      const failCount = outcomes.length - okCount;
+      const blocks = outcomes.map(o => `### ${o.i + 1}. ${o.desc}${o.ok ? (o.attempts > 1 ? `（第 ${o.attempts} 次尝试成功）` : '') : ' ❌'}\n${o.text}`);
+      const head = failCount
+        ? `并行子 Agent 全部完成（${list.length} 个，成功 ${okCount} / 失败 ${failCount}）：`
+        : `并行子 Agent 全部完成（${list.length} 个）：`;
+      return `${head}\n\n` + blocks.join('\n\n');
     }
     case 'task_status': {
       const jobs = ctx.subagentJobs;
       if (!jobs || typeof jobs.values !== 'function') return '没有后台子 Agent 任务。';
-      const fmt = (j) => `${j.id} [${j.status}] ${j.description}（启动于 ${new Date(j.startedAt).toISOString()}）${j.error ? ' 错误: ' + j.error : ''}\n${j.result ? String(j.result).slice(0, 4000) : ''}`.trim();
+      const fmt = (j) => {
+        const bits = [`${j.id} [${j.status}] ${j.description}（启动于 ${new Date(j.startedAt).toISOString()}）`];
+        if (j.status === 'running' && j.progress) {
+          bits.push(`进度：已调用工具 ${j.progress.toolCalls || 0} 次，最近：${j.progress.lastTool || '（无）'}`);
+        }
+        if (j.tokens && (j.tokens.total || j.tokens.input || j.tokens.output)) bits.push(`tokens：in ${j.tokens.input || 0} / out ${j.tokens.output || 0}`);
+        if (j.timeoutSec) bits.push(`超时：${j.timeoutSec}s`);
+        if (j.error) bits.push(`错误：${j.error}`);
+        return bits.join(' · ') + (j.result ? '\n' + String(j.result).slice(0, 4000) : '');
+      };
+      const sched = typeof ctx.schedulerStats === 'function' ? ctx.schedulerStats() : null;
+      const schedLine = sched ? `调度器：运行 ${sched.running}/${sched.limit} · 排队 ${sched.queued}${sched.queuedLabels && sched.queuedLabels.length ? '（' + sched.queuedLabels.join('、') + '）' : ''} · 已完成 ${sched.completed}` : '';
       if (args.id) {
         const j = jobs.get(String(args.id));
         return j ? fmt(j) : `未找到后台任务：${args.id}`;
       }
       const all = Array.from(jobs.values());
-      return all.length ? all.map(fmt).join('\n\n') : '没有后台子 Agent 任务。';
+      if (!all.length) return '没有后台子 Agent 任务。';
+      return (schedLine ? schedLine + '\n\n' : '') + all.map(fmt).join('\n\n');
     }
     case 'task_cancel': {
       if (typeof ctx.cancelSubagent !== 'function') return '❌ 当前环境不支持取消后台子 Agent。';

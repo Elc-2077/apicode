@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.3**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.4**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -507,6 +507,16 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.20.4 新增能力（上下文管理与压缩加强 · 子 Agent 调度成熟度 · 会话界面修复）
+
+- **渐进式自动压缩**：上下文用量达到阈值 70% 时提醒一次（可用 `/compact` 或 `/compact partial`）；达到阈值时先做局部压缩（零模型调用，只截断较早的大工具输出），仍超阈值再调用模型做完整摘要
+- **摘要保留最近对话 + 状态快照**：完整压缩保留最近一段完整对话（从普通用户消息开始的安全尾部，默认 4 条，`config.compactKeepRecent` 可调），并在摘要中附上任务清单与本次已修改文件快照；英文对话自动使用英文摘要指令与英文摘要包装
+- **摘要失败兜底**：摘要器不可用或失败时自动丢弃最旧消息（保留 system 提示 + 最近对话），不会因压缩失败直接超上下文；单个工具结果超过 60000 字符时保留头尾、中间截断（`config.toolResultMaxChars` 可调，0 关闭）
+- **子 Agent 调度器**：新增会话级任务调度器（`src/task-scheduler.js`）——子 Agent（含 `parallel_tasks` / `orchestrate` / 后台任务）受全局并发上限约束（默认 4，`config.subagentConcurrency` 或 `APICODE_SUBAGENT_CONCURRENCY` 可调），超出自动按优先级排队（`task.priority`）；嵌套子任务复用当前槽位，不会死锁
+- **后台任务进度 / 超时 / 完成通知**：后台子 Agent 记录已调用工具次数、最近工具与 tokens 统计；支持超时（`task.timeout_sec` 或 `config.subagentTimeoutSec`，超时状态为 `timeout`）；完成后写入通知队列，主循环下一步自动把结果交给模型，不必反复轮询 `task_status`
+- **parallel_tasks 增强**：支持单任务重试（`retries`）与超时（`timeout_sec`），汇总头部显示成功 / 失败数量并截断过长结果（`max_result_chars`，默认 4000）；子 Agent 使用独立的任务清单与已读文件副本，不再串改父 Agent 的 `todo_write`；`task_status` 展示进度、tokens 与调度器运行 / 排队情况
+- **会话界面修复**：修复任务清单面板显示成彩色 `[object Object]` 的问题；修复工具调用块未进入折行缓存导致思考链 / 工具详情无法点击展开的问题；任务清单热区不再拦截正文折叠行的鼠标点击
 
 ## v1.20.3 新增能力（跨平台沙箱加固 · PR 评审意见处理 · 内联 diff 逐块接受/拒绝）
 

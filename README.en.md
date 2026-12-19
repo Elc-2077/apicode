@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.3**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.4**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -25,6 +25,16 @@
 - **Orchestration & PR loop**: `orchestrate` DAG multi-step orchestration, `apicode pr-fix` auto-fixes failing CI checks and PR review comments, `apicode visual` visual regression checks
 - **Cross-platform sandbox**: Linux bubblewrap / macOS seatbelt / Windows AppContainer, network blocked by default with a write allowlist, availability probed at startup (`apicode sandbox` to inspect)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.4 (Stronger context management & compaction · mature sub-agent scheduling · chat UI fixes)
+
+- **Graduated auto-compaction**: one notice when context usage reaches 70% of the threshold (`/compact` or `/compact partial`); at the threshold it first runs a partial compaction (no model call — only trims older large tool outputs), and only falls back to a full summary when still over the limit
+- **Recent tail + state snapshot**: full compaction keeps a safe tail of recent conversation (starting at a plain user message, default 4 messages, `config.compactKeepRecent`) and pins the task list plus files modified in this session into the summary; English conversations get English summary instructions and wrappers automatically
+- **Fallback on failure**: if the summarizer is unavailable or fails, the oldest messages are dropped instead (system prompt + recent conversation kept) so the context never overflows; single tool results over 60,000 chars keep head and tail with the middle truncated (`config.toolResultMaxChars`, 0 disables)
+- **Sub-agent scheduler**: new session-level task scheduler (`src/task-scheduler.js`) — sub-agents (including `parallel_tasks`, `orchestrate` and background jobs) share a global concurrency limit (default 4, `config.subagentConcurrency` or `APICODE_SUBAGENT_CONCURRENCY`), overflow queues by priority (`task.priority`); nested sub-tasks reuse the current slot so they cannot deadlock
+- **Background job progress / timeout / completion inbox**: background sub-agents track tool-call count, last tool and token usage; support timeouts (`task.timeout_sec` or `config.subagentTimeoutSec`, status `timeout`); on completion the result is queued and handed to the model on the next loop step instead of polling `task_status`
+- **`parallel_tasks` upgrades**: per-task retries (`retries`) and timeouts (`timeout_sec`), a header with success / failure counts, and per-result truncation (`max_result_chars`, default 4000); sub-agents get their own task list and read-files copy so they no longer overwrite the parent's `todo_write`; `task_status` shows progress, tokens and scheduler running / queued counts
+- **Chat UI fixes**: the task list panel no longer renders as colored `[object Object]`; tool-call blocks are back in the wrap cache so thinking-chain / tool details can be clicked open; the task list hit area no longer swallows clicks on collapsible transcript rows
 
 ## What's new in v1.20.3 (Hardened cross-platform sandbox · PR review comments · per-hunk accept/reject)
 

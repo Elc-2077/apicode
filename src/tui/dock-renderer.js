@@ -830,11 +830,11 @@ function drawTodoPanel(W, st, rows, hits, viewH) {
     const row = top + i;
     if (row < 0 || row >= viewH) continue;
     const segs = [];
-    if (ln.head) segs.push({ t: clipPlain(ln.text, W), fg: PAL.accent, bg: PAL.panel, bold: true });
-    else if (ln.more) segs.push({ t: clipPlain(ln.text, W), fg: PAL.dim, bg: PAL.panel, dim: true });
+    if (ln.head) segs.push({ t: clipPlain(ln.text, W).text, fg: PAL.accent, bg: PAL.panel, bold: true });
+    else if (ln.more) segs.push({ t: clipPlain(ln.text, W).text, fg: PAL.dim, bg: PAL.panel, dim: true });
     else {
       const col = ln.status === 'completed' ? PAL.green : (ln.status === 'in_progress' ? PAL.yellow : PAL.text);
-      segs.push({ t: clipPlain(ln.text, W), fg: col, bg: PAL.panel });
+      segs.push({ t: clipPlain(ln.text, W).text, fg: col, bg: PAL.panel });
     }
     rows[row] = paint(segs, W, PAL.panel);
   }

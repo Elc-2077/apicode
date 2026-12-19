@@ -1153,6 +1153,7 @@ class REPLDockUI {
         }
         const hitSpecs = (blk && Array.isArray(blk._hits)) ? blk._hits : [];
         for (let k = 0; k < ent.lines.length; k++) {
+          flat.push(ent.lines[k]);
           const lineHits = hitSpecs.filter(h => h.line === k).map(h => ({ x1: h.x1, x2: h.x2, kind: h.kind, payload: h.payload }));
           if (k === 0 && blk) meta.push({ kind: 'reasoning-toggle', id: blk.id, hits: lineHits });
           else if (lineHits.length) meta.push({ hits: lineHits });
@@ -1384,7 +1385,9 @@ class REPLDockUI {
       try { this.out.write(SYNC_ON + outBuf + SYNC_OFF); } catch (e) { /* 输出流已关闭 */ }
     }
     this._lastRows = rows;
-    this._lastHits = tHits.length ? tHits.concat(frame.hits || []) : (frame.hits || []);
+    // 任务清单面板只是展示、不响应点击；不能让它盖住正文底部折叠行的点击热区
+    const frameHits = (frame.hits || []).filter(h => h.kind !== 'todo-panel');
+    this._lastHits = tHits.length ? tHits.concat(frameHits) : frameHits;
     this._lastW = W;
     this._lastH = H;
     this._dirty = false;

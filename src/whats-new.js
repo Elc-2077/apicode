@@ -36,6 +36,19 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.4',
+    title: '上下文管理与压缩加强 · 子 Agent 调度成熟度提升 · 会话界面修复',
+    items: [
+      { tag: '上下文压缩', text: '自动压缩改为渐进式：用量达到阈值 70% 时提醒一次（可用 /compact 或 /compact partial）；达到阈值先做局部压缩（零模型调用，只清理较早的大工具输出），仍超阈值再做完整摘要压缩' },
+      { tag: '上下文压缩', text: '完整摘要保留最近一段完整对话（从普通用户消息开始的安全尾部，默认 4 条，config.compactKeepRecent 可调），并附上任务清单与本次已修改文件的状态快照；英文对话自动使用英文摘要指令与摘要包装' },
+      { tag: '上下文压缩', text: '摘要器不可用或失败时自动兜底（compactFallback：丢弃最旧的对话消息，保留 system 与最近对话），不再直接按超长上下文发送；单个工具结果超过 60000 字符时保留头尾、中间截断（config.toolResultMaxChars 可调）' },
+      { tag: '子 Agent 调度', text: '新增会话级任务调度器：子 Agent（含 parallel_tasks / orchestrate / 后台任务）受全局并发上限约束（默认 4，config.subagentConcurrency 或 APICODE_SUBAGENT_CONCURRENCY 可调），超出自动按优先级（task.priority）排队；嵌套子任务复用当前槽位，不会死锁' },
+      { tag: '子 Agent 调度', text: '后台子 Agent 新增进度（已调用工具次数 / 最近工具）、tokens 统计与超时（task.timeout_sec / config.subagentTimeoutSec，超时状态标记为 timeout）；完成后写入通知队列，主循环下一步自动把结果交给模型，不必反复轮询 task_status' },
+      { tag: '子 Agent 调度', text: 'parallel_tasks 支持单任务重试（retries）与超时（timeout_sec），汇总头部显示成功 / 失败数量并截断过长结果；子 Agent 使用独立的任务清单与已读文件副本，不再串改父 Agent 的 todo_write；task_status 展示进度、tokens 与调度器运行 / 排队情况' },
+      { tag: '界面修复', text: '修复会话界面任务清单面板显示成彩色 [object Object] 的问题；修复工具调用块未进入折行缓存导致思考链 / 工具详情无法点击展开的问题；任务清单热区不再拦截正文折叠行的鼠标点击' }
+    ]
+  },
+  {
     version: '1.20.3',
     title: '跨平台沙箱加固 · PR 评审意见处理 · 内联 diff 逐块接受/拒绝',
     items: [

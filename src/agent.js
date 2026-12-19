@@ -14,7 +14,8 @@ const { normalizeMode } = require('./modes');
 const { loadAgentsMd, buildAgentsPrompt } = require('./agents-md');
 const { createBackupSession } = require('./backups');
 const {
-  estimateTokens, buildSummaryPrompt, buildCompactedMessages, SUMMARIZER_SYSTEM, partialCompactMessages
+  estimateTokens, buildSummaryPrompt, buildCompactedMessages, SUMMARIZER_SYSTEM, partialCompactMessages,
+  detectTranscriptLanguage, safeTail, isPlainUserMessage, buildPinnedState, fallbackDropOldest, summarizerSystemPrompt
 } = require('./context-compact');
 const { computeMaxTokens, normalizeOutputOverride, isMaxTokensError, getModelLimits, MIN_OUTPUT } = require('./model-limits');
 const { resolveProvider } = require('./providers');
@@ -32,6 +33,7 @@ const { collectDiagnostics, effectiveServers } = require('./lsp-client');
 const { withRetry } = require('./retry');
 const { CostTracker } = require('./cost');
 const { streamResponses } = require('./responses-api');
+const { createScheduler } = require('./task-scheduler');
 
 /** 权限模式归一化：default / acceptEdits（自动批准编辑类工具） / plan / bypassPermissions（全部自动批准） */
 function normalizePermissionMode(v) {
@@ -222,6 +224,12 @@ class Agent {
     this.depth = Number(config.depth) > 0 ? Number(config.depth) : 0;
     this.promptCaching = config.promptCaching !== false;
     this.partialCompactions = 0;
+    // 上下文压缩：保留最近 N 条消息作为安全尾部不参与摘要（默认 4，config.compactKeepRecent 覆盖，0 关闭）
+    this.compactKeepRecent = Number.isFinite(Number(config.compactKeepRecent)) ? Math.max(0, Math.floor(Number(config.compactKeepRecent))) : 4;
+    // 单个工具结果进入上下文前的字符上限（默认 60000，config.toolResultMaxChars 覆盖，0 关闭）
+    this.toolResultMaxChars = config.toolResultMaxChars !== undefined && Number.isFinite(Number(config.toolResultMaxChars))
+      ? Math.max(0, Math.floor(Number(config.toolResultMaxChars)))
+      : 60000;
     // 自动模型路由（config.routing / config.modelRouter）；baseModel 保存用户选择的原始模型
     this.routing = config.routing !== undefined ? config.routing : (config.modelRouter !== undefined ? config.modelRouter : null);
     this.baseModel = config.model;
@@ -238,6 +246,18 @@ class Agent {
     this.customTools = config.customTools !== undefined ? config.customTools : loadCustomTools(this.rootDir);
     this.subagentJobs = this.sessionState.subagentJobs instanceof Map ? this.sessionState.subagentJobs : new Map();
     this.sessionState.subagentJobs = this.subagentJobs;
+    // 子 Agent 调度：会话内共享一个并发受限的调度器（默认并发 4，config.subagentConcurrency / 环境变量 APICODE_SUBAGENT_CONCURRENCY 覆盖）
+    if (this.sessionState.scheduler && typeof this.sessionState.scheduler.run === 'function') {
+      this.scheduler = this.sessionState.scheduler;
+      if (config.subagentConcurrency !== undefined) this.scheduler.setLimit(config.subagentConcurrency);
+    } else {
+      this.scheduler = createScheduler({ limit: config.subagentConcurrency });
+      this.sessionState.scheduler = this.scheduler;
+    }
+    // 后台子 Agent 完成通知队列（每个 Agent 实例独立；主循环下一步开始时取走并告知模型）
+    this.subagentInbox = [];
+    // 单个子 Agent 超时（秒；0 = 不限制）：config.subagentTimeoutSec，任务可用 task.timeout_sec 覆盖
+    this.subagentTimeoutSec = Number(config.subagentTimeoutSec) > 0 ? Number(config.subagentTimeoutSec) : 0;
     // 后台子 Agent 任务持久化（重启后可 task_status 查看已完成结果；上次未完成的标记为 interrupted）
     try {
       const store = require('./subagent-jobs').createJobStore(this.rootDir);
@@ -325,28 +345,90 @@ class Agent {
     return this._sandbox;
   }
 
-  /** 后台子 Agent：启动并立即返回任务 id */
+  /** 后台子 Agent：启动并立即返回任务 id（在调度器并发上限内运行，可设超时） */
   _startBackgroundSubagent(task, def, desc, parentHooks) {
     const id = 'bg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
     const controller = new AbortController();
-    const job = { id, description: desc, subagent_type: task && task.subagent_type || null, status: 'running', startedAt: Date.now(), finishedAt: null, result: '', error: '', controller };
+    const startedAt = Date.now();
+    const reqTimeout = task && Number(task.timeout_sec) > 0 ? Number(task.timeout_sec) : this.subagentTimeoutSec;
+    const timeoutSec = reqTimeout > 0 ? reqTimeout : 0;
+    const job = {
+      id, description: desc, subagent_type: task && task.subagent_type || null, status: 'running', startedAt, finishedAt: null,
+      result: '', error: '', controller, timeoutSec,
+      progress: { toolCalls: 0, lastTool: '', step: 0, updatedAt: startedAt },
+      tokens: { input: 0, output: 0, total: 0 }
+    };
     this.subagentJobs.set(id, job);
     if (parentHooks.signal) {
       if (parentHooks.signal.aborted) controller.abort();
       else if (typeof parentHooks.signal.addEventListener === 'function') parentHooks.signal.addEventListener('abort', () => controller.abort(), { once: true });
     }
+    let timer = null;
+    if (timeoutSec > 0) {
+      timer = setTimeout(() => {
+        job.timedOut = true;
+        try { controller.abort(); } catch (e) { /* ignore */ }
+      }, timeoutSec * 1000);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    }
+    // 进度回调：统计工具调用次数 / 最近工具 / 步数，供 task_status 查看
+    const trackHooks = Object.assign({}, parentHooks, {
+      onToolStart: (e) => {
+        job.progress.toolCalls++;
+        job.progress.lastTool = (e && e.name) || '';
+        job.progress.updatedAt = Date.now();
+        if (parentHooks.onToolStart) parentHooks.onToolStart(e);
+      },
+      onToolResult: (e) => {
+        job.progress.step++;
+        job.progress.updatedAt = Date.now();
+        if (parentHooks.onToolResult) parentHooks.onToolResult(e);
+      }
+    });
+    const finish = (status, extra) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      job.status = status;
+      if (extra && extra.result != null) job.result = extra.result;
+      if (extra && extra.error != null) job.error = extra.error;
+      job.finishedAt = Date.now();
+      const sub = job._sub;
+      if (sub && sub.usage) {
+        job.tokens = { input: sub.usage.inputTokens || 0, output: sub.usage.outputTokens || 0, total: sub.usage.totalTokens || 0 };
+      }
+      this._persistJob(job);
+      if (status !== 'cancelled') {
+        // 写入完成通知队列：主循环下一步会把它作为消息交给模型，不必轮询 task_status
+        this.subagentInbox.push({
+          id: job.id, description: desc, status, error: job.error || '',
+          result: typeof job.result === 'string' ? job.result : String(job.result == null ? '' : job.result),
+          finishedAt: job.finishedAt
+        });
+      }
+      if (status === 'done' && this.hooksEnabled) {
+        fireHooks(this.hooksConfig, 'Notification', { title: '后台子 Agent 完成', message: desc, job_id: id, cwd: this.rootDir });
+      }
+    };
     Promise.resolve()
-      .then(() => this._execSubagent(task, def, desc, Object.assign({}, parentHooks, { signal: controller.signal })))
-      .then((r) => { job.status = 'done'; job.result = r; job.finishedAt = Date.now(); this._persistJob(job); if (this.hooksEnabled) fireHooks(this.hooksConfig, 'Notification', { title: '后台子 Agent 完成', message: desc, job_id: id, cwd: this.rootDir }); })
-      .catch((e) => { job.status = controller.signal.aborted ? 'cancelled' : 'error'; job.error = String(e && e.message || e); job.finishedAt = Date.now(); this._persistJob(job); });
+      .then(() => this._execSubagent(task, def, desc, Object.assign({}, trackHooks, { signal: controller.signal, _timeoutHandled: true, _onSubCreated: (s) => { job._sub = s; } })))
+      .then((r) => { finish('done', { result: r }); })
+      .catch((e) => {
+        if (job.status === 'cancelled') { finish('cancelled'); return; }
+        const msg = String(e && e.message || e);
+        if (job.timedOut) finish('timeout', { error: `子 Agent 超时（${timeoutSec} 秒）已中止` });
+        else finish(controller.signal.aborted ? 'cancelled' : 'error', { error: msg });
+      });
     this._persistJob(job);
-    return `已启动后台子 Agent：${id}（${desc}）。可用 task_status 查询进度与结果，或 task_cancel 取消。`;
+    return `已启动后台子 Agent：${id}（${desc}）${timeoutSec ? '（超时 ' + timeoutSec + ' 秒）' : ''}。可用 task_status 查询进度与结果，或 task_cancel 取消；完成后会自动通知。`;
   }
 
   _persistJob(job) {
     if (!this.jobStore || !job) return;
     try {
-      this.jobStore.save({ id: job.id, description: job.description, subagent_type: job.subagent_type || null, status: job.status, startedAt: job.startedAt, finishedAt: job.finishedAt || null, result: job.result || '', error: job.error || '' });
+      this.jobStore.save({
+        id: job.id, description: job.description, subagent_type: job.subagent_type || null, status: job.status,
+        startedAt: job.startedAt, finishedAt: job.finishedAt || null, result: job.result || '', error: job.error || '',
+        progress: job.progress || null, tokens: job.tokens || null, timeoutSec: job.timeoutSec || 0
+      });
     } catch (e) { /* 持久化失败不影响主流程 */ }
   }
 
@@ -354,11 +436,26 @@ class Agent {
     const job = this.subagentJobs && this.subagentJobs.get(String(id || ''));
     if (!job) return `未找到后台任务：${id}`;
     if (job.status !== 'running') return `后台任务 ${id} 已结束（状态：${job.status}）。`;
-    try { job.controller.abort(); } catch (e) { /* ignore */ }
     job.status = 'cancelled';
     job.finishedAt = Date.now();
+    try { job.controller.abort(); } catch (e) { /* ignore */ }
     this._persistJob(job);
     return `已取消后台任务 ${id}（${job.description}）。`;
+  }
+
+  /** 取出后台子 Agent 的完成通知并拼成给模型的消息（没有则返回空串） */
+  _drainSubagentInbox() {
+    const inbox = this.subagentInbox;
+    if (!Array.isArray(inbox) || !inbox.length) return '';
+    const items = inbox.splice(0, inbox.length);
+    const parts = items.map(it => {
+      const head = it.status === 'done'
+        ? `✅ 后台子 Agent 已完成：${it.description}`
+        : `⚠️ 后台子 Agent 结束（${it.status}）：${it.description}${it.error ? ' — ' + it.error : ''}`;
+      const body = it.status === 'done' && it.result ? String(it.result).slice(0, 1500) : '';
+      return head + (body ? '\n' + body : '');
+    });
+    return `【后台子 Agent 完成通知】\n${parts.join('\n\n')}\n（结果已就绪，可直接使用；需要完整结果可调用 task_status 查询。）`;
   }
 
   /** 子 Agent：上下文隔离地运行一个独立任务（最多嵌套 2 层），token 消耗计入父 Agent */
@@ -382,9 +479,9 @@ class Agent {
     const subConfig = Object.assign({}, this.config, {
       depth: this.depth + 1,
       backupSession: this.backupSession,
-      readFiles: this.readFiles,
-      todos: this.todos,
-      sessionState: this.sessionState,
+      readFiles: new Set(this.readFiles),
+      todos: [],
+      sessionState: Object.assign({}, this.sessionState, { todos: [] }),
       memory: this.memory,
       mcp: null,
       logger: this.logger,
@@ -411,14 +508,44 @@ class Agent {
         if (sub.type !== 'anthropic' && sub.messages.length && sub.messages[0].role === 'system') sub.messages[0].content = sub.systemPrompt;
       }
     }
-    const res = await sub.run(String((task && task.prompt) || ''), {
-      signal: parentHooks.signal,
+    if (parentHooks._onSubCreated) { try { parentHooks._onSubCreated(sub); } catch (e) { /* ignore */ } }
+    // 前台子任务超时：task.timeout_sec（后台任务已在 _startBackgroundSubagent 里处理超时）
+    const timeoutSec = task && Number(task.timeout_sec) > 0 && !parentHooks._timeoutHandled ? Number(task.timeout_sec) : 0;
+    let subSignal = parentHooks.signal;
+    let localTimer = null;
+    let timedOut = false;
+    if (timeoutSec > 0) {
+      const ctrl = new AbortController();
+      if (parentHooks.signal) {
+        if (parentHooks.signal.aborted) ctrl.abort();
+        else if (typeof parentHooks.signal.addEventListener === 'function') parentHooks.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+      }
+      localTimer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { /* ignore */ } }, timeoutSec * 1000);
+      if (localTimer && typeof localTimer.unref === 'function') localTimer.unref();
+      subSignal = ctrl.signal;
+    }
+    // 在调度器并发上限内运行（嵌套子任务会复用当前槽位，不会死锁）
+    const runOnce = () => sub.run(String((task && task.prompt) || ''), {
+      signal: subSignal,
       confirm: parentHooks.confirm,
       onNotice: parentHooks.onNotice,
       onText: parentHooks.onText ? (t) => parentHooks.onText(t, { subagent: desc }) : undefined,
       onToolStart: parentHooks.onToolStart ? (e) => parentHooks.onToolStart(Object.assign({ subagent: desc }, e)) : undefined,
       onToolResult: parentHooks.onToolResult ? (e) => parentHooks.onToolResult(Object.assign({ subagent: desc }, e)) : undefined
     });
+    let res;
+    try {
+      res = this.scheduler && typeof this.scheduler.run === 'function'
+        ? await this.scheduler.run(runOnce, { label: desc, priority: task && task.priority })
+        : await runOnce();
+    } catch (e) {
+      if (timedOut) throw new Error(`子 Agent 超时（${timeoutSec} 秒）已中止`);
+      throw e;
+    } finally {
+      if (localTimer) clearTimeout(localTimer);
+    }
+    // 子 Agent 自己的后台任务完成通知若未被其主循环取走，这里一并丢弃（避免遗留）
+    sub.subagentInbox.length = 0;
     this.usage.inputTokens += sub.usage.inputTokens || 0;
     this.usage.outputTokens += sub.usage.outputTokens || 0;
     this.usage.totalTokens += sub.usage.totalTokens || 0;
@@ -494,6 +621,8 @@ class Agent {
       config: this.config,
       subagentJobs: this.subagentJobs,
       cancelSubagent: (id) => this._cancelSubagent(id),
+      scheduler: this.scheduler,
+      schedulerStats: () => (this.scheduler && typeof this.scheduler.stats === 'function' ? this.scheduler.stats() : null),
       logger: this.logger,
       trace: this.trace
     };
@@ -652,6 +781,12 @@ class Agent {
     let emptyRetries = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
+      // 后台子 Agent 完成通知：在下一步开始时交给模型，避免模型反复轮询
+      const inboxMsg = this._drainSubagentInbox();
+      if (inboxMsg) {
+        this.messages.push({ role: 'user', content: inboxMsg });
+        if (hooks.onNotice) hooks.onNotice('\n📬 已合并后台子 Agent 完成通知\n');
+      }
       if (this.cost && this.cost.exceeded()) {
         if (hooks.onNotice) hooks.onNotice('\n💰 已达到费用预算上限，本轮停止。\n');
         return { content: combinedText || '（已达到费用预算上限，停止）', usage: this.usage, budgetExceeded: true };
@@ -930,7 +1065,7 @@ class Agent {
           }
         }
 
-        toolMessages.push({ role: 'tool', tool_call_id: call.id, content: result });
+        toolMessages.push({ role: 'tool', tool_call_id: call.id, content: this._capToolResult(result, call.function.name) });
       }
 
       // 添加所有 tool 消息
@@ -969,6 +1104,11 @@ class Agent {
     let emptyRetries = 0;
 
     for (let step = 0; step < this.maxSteps; step++) {
+      const inboxMsg = this._drainSubagentInbox();
+      if (inboxMsg) {
+        this.messages.push({ role: 'user', content: inboxMsg });
+        if (hooks.onNotice) hooks.onNotice('\n📬 已合并后台子 Agent 完成通知\n');
+      }
       const thinkBudget = this.reasoningEffort !== 'off' ? ((REASONING_META[this.reasoningEffort] || REASONING_META.medium).budget || 0) : 0;
       const requestOptions = {
         model: this.model,
@@ -1135,7 +1275,7 @@ class Agent {
 
       for (const { tu, result } of toolOutcomes) {
         // 处理图像结果 - Anthropic 原生支持
-        let toolContent = result;
+        let toolContent = this._capToolResult(result, tu.name);
         if (tu.name === 'read_image') {
           try {
             const imageData = JSON.parse(result);
@@ -1181,6 +1321,11 @@ class Agent {
     const tools = toOpenAITools(this._mcpSchemas()).filter(t => !this.allowedTools || !this.allowedTools.length || this.allowedTools.includes(t.function.name));
     let combinedText = '';
     for (let step = 0; step < this.maxSteps; step++) {
+      const inboxMsg = this._drainSubagentInbox();
+      if (inboxMsg) {
+        this.messages.push({ role: 'user', content: inboxMsg });
+        if (hooks.onNotice) hooks.onNotice('\n📬 已合并后台子 Agent 完成通知\n');
+      }
       if (this.cost && this.cost.exceeded()) {
         if (hooks.onNotice) hooks.onNotice('\n💰 已达到费用预算上限，本轮停止。\n');
         return { content: combinedText || '（已达到费用预算上限，停止）', usage: this.usage, budgetExceeded: true };
@@ -1265,7 +1410,7 @@ class Agent {
             }
           } catch (e) { /* 非图像结果 */ }
         }
-        toolMessages.push({ role: 'tool', tool_call_id: call.id, content: result });
+        toolMessages.push({ role: 'tool', tool_call_id: call.id, content: this._capToolResult(result, call.function.name) });
       }
       this.messages.push(...toolMessages);
       if (imageParts.length) this.messages.push({ role: 'user', content: [{ type: 'text', text: '这是你请求读取的图像：' }, ...imageParts] });
@@ -1318,7 +1463,16 @@ class Agent {
     await this._ensureClient();
     const beforeTokens = this.contextTokens();
     const beforeMessages = this.messages.length;
-    let prompt = buildSummaryPrompt(this.messages);
+    // 语言自适应：英文对话用英文摘要指令与摘要包装
+    const lang = detectTranscriptLanguage(this.messages);
+    // 保留最近一段「完整对话尾部」（从普通用户消息开始）不参与摘要，摘要之后原样接回
+    let tail = this.compactKeepRecent > 0 ? safeTail(this.messages, this.compactKeepRecent) : [];
+    let head = tail.length ? this.messages.slice(0, this.messages.length - tail.length) : this.messages;
+    // 头部至少要有可概括的对话（一条普通用户消息 + 后续内容），否则整段一起摘要
+    if (!head.some(m => isPlainUserMessage(m))) { head = this.messages; tail = []; }
+    // 尾部不能占掉全部非 system 消息（否则没有东西可压缩）
+    if (tail.length && !head.some(m => m && m.role !== 'system')) { head = this.messages; tail = []; }
+    let prompt = buildSummaryPrompt(head, { lang });
     const signal = hooks && hooks.signal;
     // PreCompact hook：可取消本次压缩，或用 additionalContext 补充摘要要求
     if (this.hooksEnabled) {
@@ -1333,7 +1487,7 @@ class Agent {
       const resp = await this.client.messages.create({
         model: this.model,
         max_tokens: this._maxTokensFor(0),
-        system: SUMMARIZER_SYSTEM,
+        system: summarizerSystemPrompt(lang),
         messages: [{ role: 'user', content: prompt }]
       }, signal ? { signal } : undefined);
       for (const block of (resp && resp.content) || []) {
@@ -1348,7 +1502,7 @@ class Agent {
       const resp = await this.client.chat.completions.create({
         model: this.model,
         messages: [
-          { role: 'system', content: SUMMARIZER_SYSTEM },
+          { role: 'system', content: summarizerSystemPrompt(lang) },
           { role: 'user', content: prompt }
         ],
         max_tokens: this._maxTokensFor(0),
@@ -1370,7 +1524,11 @@ class Agent {
     this.usage.outputTokens += usage.outputTokens || 0;
     this.usage.totalTokens += usage.totalTokens || 0;
 
-    this.messages = buildCompactedMessages(summary, this.type, this.systemPrompt);
+    this.messages = buildCompactedMessages(summary, this.type, this.systemPrompt, {
+      recentMessages: tail,
+      pinned: buildPinnedState({ todos: this.todos, changedFiles: this._changedFiles() }, lang),
+      lang
+    });
     this.compactionCount = (this.compactionCount || 0) + 1;
     const afterTokens = this.contextTokens();
     return {
@@ -1379,8 +1537,54 @@ class Agent {
       beforeTokens,
       afterTokens,
       beforeMessages,
+      afterMessages: this.messages.length,
+      keptRecent: tail.length,
+      lang
+    };
+  }
+
+  /** 本会话已修改的文件列表（来自备份会话记录） */
+  _changedFiles() {
+    const entries = (this.backupSession && Array.isArray(this.backupSession.entries)) ? this.backupSession.entries : [];
+    const out = [];
+    for (const e of entries) {
+      if (!e) continue;
+      const rel = e.rel || (e.path ? path.relative(this.rootDir, e.path) : '');
+      if (rel) out.push(String(rel).replace(/\\/g, '/'));
+    }
+    return out;
+  }
+
+  /**
+   * 兜底压缩（摘要器不可用 / 调用失败时）：不调用模型，直接丢弃较旧的对话消息，
+   * 只保留 system 提示 + 最近的安全尾部，避免上下文爆掉。
+   * @returns {{dropped:number, beforeTokens:number, afterTokens:number, beforeMessages:number, afterMessages:number}}
+   */
+  compactFallback(hooks = {}) {
+    const beforeMessages = this.messages.length;
+    const keepRecent = this.compactKeepRecent > 0 ? this.compactKeepRecent : 4;
+    const r = fallbackDropOldest(this.messages, { keepRecent: Math.max(keepRecent, 4), model: this.model });
+    this.messages = r.messages;
+    this.compactionCount = (this.compactionCount || 0) + 1;
+    return {
+      dropped: r.dropped,
+      beforeTokens: r.beforeTokens,
+      afterTokens: r.afterTokens,
+      beforeMessages,
       afterMessages: this.messages.length
     };
+  }
+
+  /** 单个工具结果进入上下文前的长度保护：超长时保留头尾、中间截断 */
+  _capToolResult(text, name) {
+    const limit = this.toolResultMaxChars;
+    const s = typeof text === 'string' ? text : String(text == null ? '' : text);
+    if (!limit || limit <= 0 || s.length <= limit) return s;
+    const note = `\n... [工具${name ? ' ' + name + ' ' : ''}结果过长，已截断：原长 ${s.length} 字符，仅保留开头与结尾；需要细节请重新调用工具并缩小范围] ...\n`;
+    const remain = Math.max(0, limit - note.length);
+    const headLen = Math.floor(remain * 0.7);
+    const tailLen = Math.max(0, remain - headLen);
+    return s.slice(0, headLen) + note + (tailLen ? s.slice(-tailLen) : '');
   }
 
   /** 会话中热更新技能表 */

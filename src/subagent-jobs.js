@@ -58,7 +58,10 @@ function createJobStore(rootDir, opts = {}) {
         startedAt: job.startedAt || Date.now(),
         finishedAt: job.finishedAt || null,
         result: String(job.result || '').slice(0, 200000),
-        error: job.error || ''
+        error: job.error || '',
+        progress: job.progress ? { toolCalls: job.progress.toolCalls || 0, lastTool: job.progress.lastTool || '', step: job.progress.step || 0, updatedAt: job.progress.updatedAt || null } : null,
+        tokens: job.tokens ? { input: job.tokens.input || 0, output: job.tokens.output || 0, total: job.tokens.total || 0 } : null,
+        timeoutSec: job.timeoutSec || 0
       };
       if (idx >= 0) list[idx] = rec; else list.push(rec);
       return write(list);

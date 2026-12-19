@@ -14,7 +14,12 @@ const SUMMARY_PREFIX = '【上下文压缩摘要】此前的对话因上下文�
 const SUMMARY_SUFFIX = '\n\n（以上是压缩前的对话历史摘要，原始消息已从上下文中移除。）';
 const SUMMARY_ACK = '已了解上下文摘要，我会基于摘要继续之前的任务。';
 
+const EN_SUMMARY_PREFIX = '[Context compaction summary] The earlier conversation was compacted into the summary below because the context grew too long. Continue working based on this summary and the messages that follow (do not repeat completed work, and do not ask the user for information already listed in the summary):\n\n';
+const EN_SUMMARY_SUFFIX = '\n\n(The above is a summary of the conversation before compaction; the original messages were removed from context.)';
+const EN_SUMMARY_ACK = 'Understood the context summary. I will continue the previous task based on it.';
+
 const SUMMARIZER_SYSTEM = '你是一个对话摘要器。请把用户提供的对话历史压缩成一份信息密度高、结构清晰的中文摘要，供编码助手继续工作使用。只输出摘要正文，不要调用工具，不要寒暄。';
+const SUMMARIZER_SYSTEM_EN = 'You are a conversation summarizer. Compress the conversation history you receive into a dense, well-structured summary that a coding assistant can keep working from. Output only the summary body; do not call tools and do not add pleasantries.';
 
 const SUMMARY_INSTRUCTIONS = `请把下面的对话历史压缩成结构化摘要，必须保留以下信息：
 1. 用户的原始需求、目标与约束（包括明确说过的偏好/禁止事项）；
@@ -24,6 +29,15 @@ const SUMMARY_INSTRUCTIONS = `请把下面的对话历史压缩成结构化摘�
 5. 尚未完成的任务、下一步计划、当前正在处理的文件或问题；
 6. 重要的工具结果、数据、接口/配置细节（只保留结论，不复述大段原文）。
 要求：用 Markdown 分节（## 用户需求 / ## 已完成工作 / ## 关键决策与发现 / ## 测试与构建 / ## 待办与下一步），简洁但不要遗漏关键路径和标识符。`;
+
+const SUMMARY_INSTRUCTIONS_EN = `Compress the conversation history below into a structured summary. You MUST keep:
+1. The user's original request, goals and constraints (including explicit preferences / prohibitions);
+2. Completed changes: file paths involved and what changed (added / removed / renamed);
+3. Key technical decisions and why, errors encountered and how they were resolved;
+4. Build / test commands run and their results (pass / fail, failure reasons);
+5. Remaining work, next steps, files or problems currently being handled;
+6. Important tool results, data, API / config details (conclusions only, do not copy long passages).
+Use Markdown sections (## User request / ## Work completed / ## Key decisions & findings / ## Tests & build / ## Remaining & next steps). Be concise but never drop critical paths or identifiers.`;
 
 /**
  * 解析自动压缩阈值（token 数）：
@@ -183,17 +197,134 @@ function buildTranscript(messages) {
   return out;
 }
 
-function buildSummaryPrompt(messages) {
-  return SUMMARY_INSTRUCTIONS + '\n\n以下是对话历史：\n\n' + buildTranscript(messages);
+/**
+ * 判断对话主要语言（'zh' | 'en'）：取用户消息样本统计 CJK 字符数与拉丁单词数。
+ * 中文夹杂英文标识符仍判为 zh；纯英文且几乎无 CJK 才判为 en。
+ */
+function detectTranscriptLanguage(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  let sample = '';
+  for (let i = list.length - 1; i >= 0 && sample.length < 4000; i--) {
+    const m = list[i];
+    if (!m || m.role !== 'user') continue;
+    const t = messageText(m);
+    if (!t) continue;
+    sample += '\n' + t.slice(0, 1500);
+  }
+  if (!sample.trim()) return 'zh';
+  const cjk = (sample.match(/[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/g) || []).length;
+  const words = (sample.match(/[A-Za-z]{2,}/g) || []).length;
+  if (words >= 8 && cjk < words * 0.3) return 'en';
+  return 'zh';
 }
 
-/** 压缩后替换历史用的消息（OpenAI 含 system 在前；Anthropic 不含 system） */
-function buildCompactedMessages(summary, type, systemPrompt) {
-  const body = SUMMARY_PREFIX + String(summary || '').trim() + SUMMARY_SUFFIX;
+/** 是否为普通用户消息（排除 Anthropic 的 tool_result 消息） */
+function isPlainUserMessage(m) {
+  if (!m || m.role !== 'user') return false;
+  if (typeof m.content === 'string') return m.content.trim().length > 0;
+  if (Array.isArray(m.content)) {
+    if (!m.content.length) return false;
+    return m.content.every(b => b && typeof b === 'object' && ['text', 'image', 'image_url', 'document', 'file', 'input_audio'].includes(b.type));
+  }
+  return false;
+}
+
+/**
+ * 安全尾部：保留最近 keepRecent 条消息中、从最近一条「普通用户消息」开始到末尾的完整片段。
+ * 起点会右移到普通用户消息边界，避免留下孤立的 tool_result / 助手消息导致协议不合法。
+ * 找不到合适边界时返回 []（调用方应把全部历史交给摘要器）。
+ */
+function safeTail(messages, keepRecent = 4) {
+  const list = Array.isArray(messages) ? messages : [];
+  const k = Number(keepRecent);
+  if (!Number.isFinite(k) || k <= 0) return [];
+  let start = Math.max(0, list.length - Math.floor(k));
+  while (start < list.length && !isPlainUserMessage(list[start])) start++;
+  if (start >= list.length) return [];
+  const tail = list.slice(start).filter(m => m && m.role !== 'system');
+  if (!tail.length || !isPlainUserMessage(tail[0])) return [];
+  return tail;
+}
+
+/**
+ * 压缩时保存的结构化状态快照（任务清单 + 本次会话已修改的文件），
+ * 附在摘要末尾重新注入，避免摘要丢失这些精确状态。
+ */
+function buildPinnedState(state = {}, lang) {
+  const todos = Array.isArray(state.todos) ? state.todos.filter(t => t && String(t.content == null ? '' : t.content).trim()) : [];
+  const files = Array.isArray(state.changedFiles) ? Array.from(new Set(state.changedFiles.filter(Boolean).map(String))) : [];
+  if (!todos.length && !files.length) return '';
+  const en = lang === 'en';
+  const lines = [en ? '[State snapshot saved at compaction (use it to continue working)]' : '【当前状态快照（压缩时自动保存，供继续工作参考）】'];
+  if (todos.length) {
+    const done = todos.filter(t => t.status === 'completed').length;
+    lines.push(en ? `### Task list (${done}/${todos.length} done)` : `### 任务清单（${done}/${todos.length} 完成）`);
+    for (const t of todos) {
+      const mark = t.status === 'completed' ? '[x]' : (t.status === 'in_progress' ? '[~]' : '[ ]');
+      lines.push(`- ${mark} ${String(t.content).replace(/\s+/g, ' ').trim()}${t.status === 'in_progress' && t.activeForm ? (en ? ` (in progress: ${String(t.activeForm).replace(/\s+/g, ' ')})` : `（进行中：${String(t.activeForm).replace(/\s+/g, ' ')}）`) : ''}`);
+    }
+  }
+  if (files.length) {
+    lines.push(en ? '### Files modified in this session' : '### 本次会话已修改的文件');
+    for (const f of files.slice(0, 100)) lines.push(`- ${f}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 摘要器不可用时的兜底压缩：丢弃较旧的消息，只保留 system 提示 + 最近的安全尾部，
+ * 保证还能继续对话（不如摘要精细，但不会因压缩失败而直接超上下文）。
+ */
+function fallbackDropOldest(messages, opts = {}) {
+  const keepRecent = Number.isFinite(Number(opts.keepRecent)) && Number(opts.keepRecent) > 0 ? Math.floor(Number(opts.keepRecent)) : 4;
+  const model = opts.model;
+  const list = Array.isArray(messages) ? messages : [];
+  const beforeTokens = estimateTokens(list, '', model);
+  const system = list.filter(m => m && m.role === 'system');
+  let tail = safeTail(list, keepRecent);
+  if (!tail.length) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i] && list[i].role !== 'system') { tail = [list[i]]; break; }
+    }
+  }
+  const nonSystem = list.filter(m => m && m.role !== 'system');
+  const dropped = Math.max(0, nonSystem.length - tail.length);
+  const out = system.concat(tail);
+  const afterTokens = estimateTokens(out, '', model);
+  return { messages: out, dropped, beforeTokens, afterTokens };
+}
+
+function buildSummaryPrompt(messages, opts = {}) {
+  const lang = opts && opts.lang === 'en' ? 'en' : 'zh';
+  const instructions = lang === 'en' ? SUMMARY_INSTRUCTIONS_EN : SUMMARY_INSTRUCTIONS;
+  const head = lang === 'en' ? '\n\nConversation history:\n\n' : '\n\n以下是对话历史：\n\n';
+  return instructions + head + buildTranscript(messages);
+}
+
+function summarizerSystemPrompt(lang) {
+  return lang === 'en' ? SUMMARIZER_SYSTEM_EN : SUMMARIZER_SYSTEM;
+}
+
+/**
+ * 压缩后替换历史用的消息（OpenAI 含 system 在前；Anthropic 不含 system）。
+ * extra: { recentMessages, pinned, lang } 或直接传 recentMessages 数组。
+ *  - pinned：结构化状态快照，附在摘要消息末尾；
+ *  - recentMessages：保留的最近对话尾部，接在摘要确认之后。
+ */
+function buildCompactedMessages(summary, type, systemPrompt, extra) {
+  const opts = Array.isArray(extra) ? { recentMessages: extra } : (extra || {});
+  const en = opts.lang === 'en';
+  const prefix = en ? EN_SUMMARY_PREFIX : SUMMARY_PREFIX;
+  const suffix = en ? EN_SUMMARY_SUFFIX : SUMMARY_SUFFIX;
+  const ack = en ? EN_SUMMARY_ACK : SUMMARY_ACK;
+  const pinned = typeof opts.pinned === 'string' ? opts.pinned.trim() : '';
+  const body = prefix + String(summary || '').trim() + (pinned ? '\n\n' + pinned : '') + suffix;
   const hist = [
     { role: 'user', content: body },
-    { role: 'assistant', content: SUMMARY_ACK }
+    { role: 'assistant', content: ack }
   ];
+  const recent = Array.isArray(opts.recentMessages) ? opts.recentMessages.filter(m => m && m.role !== 'system') : [];
+  for (const m of recent) hist.push(m);
   if (type === 'anthropic') return hist;
   return [{ role: 'system', content: systemPrompt || '' }, ...hist];
 }
@@ -207,8 +338,13 @@ module.exports = {
   SUMMARY_PREFIX,
   SUMMARY_SUFFIX,
   SUMMARY_ACK,
+  EN_SUMMARY_PREFIX,
+  EN_SUMMARY_SUFFIX,
+  EN_SUMMARY_ACK,
   SUMMARIZER_SYSTEM,
+  SUMMARIZER_SYSTEM_EN,
   SUMMARY_INSTRUCTIONS,
+  SUMMARY_INSTRUCTIONS_EN,
   resolveCompactThreshold,
   estimateTextTokens,
   estimateTokens,
@@ -218,5 +354,11 @@ module.exports = {
   buildCompactedMessages,
   countMessages,
   messageText,
-  partialCompactMessages
+  partialCompactMessages,
+  detectTranscriptLanguage,
+  isPlainUserMessage,
+  safeTail,
+  buildPinnedState,
+  fallbackDropOldest,
+  summarizerSystemPrompt
 };

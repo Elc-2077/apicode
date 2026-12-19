@@ -49,6 +49,8 @@ class REPLAgentEngine {
     this.pendingSkills = [];
     // 已随消息进入对话历史的技能名（正文此后每轮都会重发，/clear 才移除）
     this.loadedSkillNames = [];
+    // 上下文用量接近阈值时只提醒一次（回落到阈值 60% 以下后重置）
+    this._compactWarned = false;
   }
 
   /** 构造 Agent 所需配置（构造函数、switchModel、fork 共用） */
@@ -294,22 +296,61 @@ class REPLAgentEngine {
     return res;
   }
 
-  /** 发送前检查是否需要自动压缩（超过阈值且历史不止一轮） */
+  /**
+   * 发送前检查是否需要自动压缩（渐进式）：
+   *   1. 用量达到阈值 70%：提醒一次，可用 /compact 手动压缩；
+   *   2. 达到阈值：先尝试局部压缩（截断较早的大工具输出，保留对话主线与最近消息）；
+   *      仍超阈值再调用模型做完整摘要压缩（带语言自适应、最近消息尾部、状态快照）；
+   *   3. 摘要失败：兜底丢弃最旧消息（compactFallback），不让上下文直接爆掉。
+   */
   async _maybeAutoCompact(hooks = {}) {
     const threshold = this.getCompactThreshold();
     const before = this.getContextTokens();
-    if (before < threshold) return null;
+    if (before < threshold) {
+      if (before >= threshold * 0.7 && !this._compactWarned) {
+        this._compactWarned = true;
+        if (hooks.onNotice) hooks.onNotice(`\n📈 上下文已用约 ${Math.round(before / 1000)}K / ${Math.round(threshold / 1000)}K tokens（${Math.round(before / threshold * 100)}%），接近自动压缩阈值；可用 /compact 手动压缩，或 /compact partial 仅清理旧工具输出。\n`);
+      } else if (before < threshold * 0.6) {
+        this._compactWarned = false;
+      }
+      return null;
+    }
     // 至少已有两轮非 system 消息才值得压缩（只有当前这一条用户消息时压了也省不下什么）
     const msgs = (this.agent && this.agent.messages) || [];
     const nonSystem = msgs.filter(m => m && m.role !== 'system').length;
     if (nonSystem < 2) return null;
+    this._compactWarned = false;
+
+    // 第一步：局部压缩（零模型调用，只截断较早的旧工具输出）
+    try {
+      if (typeof this.agent.compactPartial === 'function') {
+        const p = this.compactPartial({ keepLast: 6, maxChars: 400 });
+        if (p && p.changed > 0) {
+          const afterPartial = this.getContextTokens();
+          if (afterPartial < threshold) {
+            if (hooks.onNotice) hooks.onNotice(`✅ 已局部压缩上下文：约 ${Math.round(p.beforeTokens / 1000)}K → ${Math.round(afterPartial / 1000)}K tokens（清理 ${p.changed} 条较早的工具输出），无需全文摘要。\n`);
+            return { partial: true, beforeTokens: p.beforeTokens, afterTokens: afterPartial, changed: p.changed, beforeMessages: msgs.length, afterMessages: (this.agent.messages || []).length };
+          }
+        }
+      }
+    } catch (e) { /* 局部压缩失败不影响后续完整压缩 */ }
+
+    // 第二步：完整摘要压缩
     if (hooks.onNotice) hooks.onNotice(`\n🗜 上下文约 ${Math.round(before / 1000)}K tokens，已达自动压缩阈值 ${Math.round(threshold / 1000)}K，正在压缩为摘要…\n`);
     try {
       const res = await this.compact({ signal: hooks.signal, trigger: 'auto' });
-      if (hooks.onNotice) hooks.onNotice(`✅ 已自动压缩上下文：约 ${Math.round(res.beforeTokens / 1000)}K → ${Math.round(res.afterTokens / 1000)}K tokens（${res.beforeMessages} 条消息 → ${res.afterMessages} 条）\n`);
+      if (hooks.onNotice) hooks.onNotice(`✅ 已自动压缩上下文：约 ${Math.round(res.beforeTokens / 1000)}K → ${Math.round(res.afterTokens / 1000)}K tokens（${res.beforeMessages} 条消息 → ${res.afterMessages} 条${res.keptRecent ? '，保留最近 ' + res.keptRecent + ' 条' : ''}）\n`);
       return res;
     } catch (e) {
       if (e && (e.name === 'AbortError' || e.code === 'ABORT_ERR')) throw e;
+      // 第三步：摘要失败 → 兜底丢弃最旧消息，保证还能继续对话
+      if (this.agent && typeof this.agent.compactFallback === 'function') {
+        try {
+          const fb = this.agent.compactFallback();
+          if (hooks.onNotice) hooks.onNotice(`\n⚠️ 自动摘要失败（${e && e.message ? e.message : e}），已兜底丢弃 ${fb.dropped} 条较旧消息：约 ${Math.round(fb.beforeTokens / 1000)}K → ${Math.round(fb.afterTokens / 1000)}K tokens。\n`);
+          return Object.assign({ fallback: true }, fb);
+        } catch (e2) { /* 兜底也失败则继续原样发送 */ }
+      }
       if (hooks.onNotice) hooks.onNotice(`\n⚠️ 自动压缩上下文失败（${e && e.message ? e.message : e}），继续按原上下文发送。\n`);
       return null;
     }
