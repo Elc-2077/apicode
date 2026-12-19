@@ -18,8 +18,8 @@
 - **Multiple providers**: OpenAI-compatible APIs, Anthropic Claude, Azure OpenAI, GitHub Copilot, AWS Bedrock, Google Vertex
 - **Non-interactive mode**: `apicode -p "..."` runs a task without the UI, reads piped stdin, supports `--output-format json|stream-json` and program-friendly exit codes
 - **Programmable integration**: Node SDK (`src/sdk.js`) and an LSP server (`apicode lsp`) for IDE plugins
-- **Agent capabilities**: sub-agents (`task`, parallel, isolated context), `todo_write` task list, default `maxSteps` cap of 100, edit-and-rerun (`/edit`, `/retry`) and session forking (`/fork`)
-- **Cost & context**: Anthropic prompt caching, real BPE tokenizer (`gpt-tokenizer`), adaptive `max_tokens`, partial compaction (`/compact partial`), layered long-term memory (`remember` / `memory_search`)
+- **Agent capabilities**: sub-agents (`task`, parallel, isolated context), `todo_write` task list, session-level scheduler (concurrency limit + priority queue + slot reuse for nested tasks), background jobs (progress / tokens / timeout / completion inbox, `task_status` / `task_cancel`), `parallel_tasks` fan-out (per-task retries / timeout / result truncation), default `maxSteps` cap of 100, edit-and-rerun (`/edit`, `/retry`) and session forking (`/fork`)
+- **Cost & context**: Anthropic prompt caching, real BPE tokenizer (`gpt-tokenizer`), adaptive `max_tokens`, graduated auto-compaction (70% notice → partial compaction → full summary, with drop-oldest fallback), summaries that keep a recent conversation tail plus a task-list / modified-files snapshot, layered long-term memory (`remember` / `memory_search`)
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn), inline diff with per-hunk accept / reject in the chat UI
 - **Orchestration & PR loop**: `orchestrate` DAG multi-step orchestration, `apicode pr-fix` auto-fixes failing CI checks and PR review comments, `apicode visual` visual regression checks
@@ -111,6 +111,45 @@
 - **What's New screen**: after the lusion-style splash on every version update, a "WHAT'S NEW" page plays once (any key skips); `/whats-new` shows it anytime
 - **CI & docs**: `--json-schema` structured output validation, stream-json format docs (`docs/stream-json.md`), GitHub Action PR review workflow (`.github/workflows/pr-review.yml`)
 - **SDK & types**: package `exports` map, `index.d.ts` and `sdk.d.ts`
+
+## Multi-dimensional comparison with mainstream agents (v1.20.4)
+
+A 0–10 score across 17 dimensions (total out of 170). Scores are subjective estimates for seeing coverage and gaps — not public benchmark results.
+
+| Dimension | apicode 1.20.4 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
+|---|---:|---:|---:|---:|---:|---:|
+| Model capability / model–agent co-tuning | 6 | 10 | 10 | 9 | 8 | 7 |
+| Code understanding & retrieval (AST / semantic / large repos) | 7 | 9 | 8 | 10 | 8 | 7 |
+| Editing experience & inline diff visibility | 9 | 8 | 8 | 10 | 7 | 6 |
+| Sub-agents / task orchestration (DAG, parallelism, worktrees) | 10 | 8 | 7 | 6 | 7 | 6 |
+| Background jobs / long-task auto-continuation | 10 | 7 | 8 | 5 | 10 | 8 |
+| Automated PR fixing / CI loop | 9 | 8 | 9 | 5 | 8 | 7 |
+| Visual regression / browser verification | 8 | 5 | 4 | 5 | 7 | 6 |
+| Plugin / skills / MCP ecosystem | 6 | 9 | 8 | 7 | 5 | 6 |
+| IDE / desktop / web integration | 2 | 9 | 8 | 10 | 4 | 3 |
+| Cloud async execution / remote sandbox | 2 | 8 | 9 | 7 | 10 | 8 |
+| Team / enterprise features (SSO, audit, billing) | 3 | 8 | 8 | 8 | 8 | 6 |
+| Permissions / sandbox security | 7 | 9 | 9 | 6 | 9 | 8 |
+| Cross-platform (Windows / macOS / Linux) | 7 | 9 | 9 | 9 | 8 | 8 |
+| UI & ease of use (TUI / GUI) | 8 | 8 | 7 | 10 | 6 | 5 |
+| Model neutrality / cost flexibility | 10 | 3 | 3 | 5 | 4 | 8 |
+| Maturity / community / public benchmarks | 4 | 9 | 8 | 9 | 7 | 6 |
+| Chinese support / localization | 9 | 8 | 7 | 8 | 7 | 6 |
+| **Total (out of 170)** | **117** | **135** | **130** | **129** | **123** | **111** |
+
+**What v1.20.3 / v1.20.4 improved (111 → 117):**
+
+- **Editing experience 8 → 9**: inline diff with per-hunk accept / reject that reverts immediately; fixed tool blocks not rendering and misaligned hit areas that hid diffs and details
+- **Sub-agents / orchestration 9 → 10**: session-level scheduler (concurrency limit, priority queue, slot reuse for nested tasks to avoid deadlock), per-sub-agent task list and read-files copy, background job progress / tokens / timeout and automatic completion inbox
+- **Background jobs / long-task continuation 9 → 10**: graduated auto-compaction (70% notice → partial compaction → full summary), language-adaptive summaries, recent-tail retention plus a task-list / modified-files snapshot, drop-oldest fallback on summarizer failure, head-and-tail truncation for oversized tool results
+- **Automated PR fixing 8 → 9**: `apicode pr-fix` handles PR review comments (inline and general)
+- **Permissions / sandbox security 6 → 7 and cross-platform 6 → 7**: real availability probing for bwrap / sandbox-exec / AppContainer, `sandbox=on` refuses when probing fails, `auto` falls back to the soft sandbox, `apicode sandbox` shows the status
+
+**Strengths and gaps:**
+
+- Strengths: model neutrality (10), sub-agent orchestration and long-task continuation (10), editing and inline diff (9), PR loop (9), Chinese support (9)
+- Gaps: IDE / desktop / web integration (2), cloud async execution (2), team and enterprise features (3), maturity and public benchmarks (4)
+- Against Claude Code / Codex CLI the gap is mainly model co-tuning, ecosystem and enterprise features, and cloud execution; feature-wise apicode is broader on orchestration, long tasks, the PR loop and model neutrality
 
 ## Installation
 

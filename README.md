@@ -26,7 +26,7 @@
 -  **非交互模式**: `apicode -p "..."` 不打开界面直接运行，支持 stdin 管道、`--output-format json|stream-json` 与程序可读的退出码，适合脚本 / CI
 -  **可编程集成**: Node SDK（`src/sdk.js`）与 LSP 服务（`apicode lsp`），可供 IDE 插件对接
 -  **Agent 能力**: 子 Agent（`task`，可并行、上下文隔离）、`todo_write` 任务清单、`maxSteps` 默认上限 100、消息编辑重跑（`/edit`、`/retry`）与会话分叉（`/fork`）
--  **成本与上下文**: Anthropic 提示缓存、真实 BPE tokenizer（gpt-tokenizer）、`max_tokens` 自适应、局部压缩（`/compact partial`）、分层长期记忆（`remember` / `memory_search`）
+-  **成本与上下文**: Anthropic 提示缓存、真实 BPE tokenizer（gpt-tokenizer）、`max_tokens` 自适应、渐进式自动压缩（70% 提醒 → 局部压缩 → 全文摘要，失败兜底）、摘要附最近对话与任务 / 已改文件快照、分层长期记忆（`remember` / `memory_search`）
 -  **安全与权限**: 细粒度权限规则（allow / deny / ask）、权限分级（`--permission-mode`）、bubblewrap / seatbelt 沙箱、API Key AES-256-GCM 加密、日志 / trace / 工具输出脱敏、hooks 系统、路径边界校验、强制先读后写、SRI 与 npm provenance 校验
 -  **编辑质量**: 模糊匹配回退、按行号替换、AST 级结构化修改（`ast_edit`，基于 acorn）、会话界面内联 diff 与逐 hunk 接受 / 拒绝
 -  **任务编排与 PR 闭环**: `orchestrate` DAG 多步骤编排、`apicode pr-fix` 自动修复失败的 CI 检查与 PR 评审意见、`apicode visual` 视觉回归验证
@@ -36,7 +36,7 @@
 -  **浏览器与桌面**: 无头浏览器自动化（`browser_*`，CDP 驱动 Chrome / Edge）与 Computer Use 桌面控制（`computer_*`）
 -  **代码智能**: 多语言符号索引搜索（`search_symbols`）、编辑后 LSP 诊断回灌、确认框 diff 预览、`apply_patch`、`notebook_edit`
 -  **会话与检查点**: `-p` 支持 `--resume` / `--continue`、会话导出导入、步骤检查点与 `/rollback step-N`、git worktree
--  **子 Agent 编排**: `.apicode/agents/*.md` 类型化子 Agent、按类型指定模型与工具集、后台任务（`task_status` / `task_cancel`）、`parallel_tasks` 并行扇出
+-  **子 Agent 编排**: `.apicode/agents/*.md` 类型化子 Agent、按类型指定模型与工具集、会话级调度器（并发上限 + 优先级队列 + 嵌套复用槽位）、后台任务（进度 / tokens / 超时 / 完成通知，`task_status` / `task_cancel`）、`parallel_tasks` 并行扇出（单任务重试 / 超时 / 结果截断）
 -  **可扩展**: `apicode mcp-serve` 作为 MCP Server、自定义斜杠命令 `.apicode/commands/*.md`、自定义工具 `.apicode/tools/*.js`、自定义工具注册
 -  **协议与成本**: OpenAI Responses API（`--protocol responses`）、429/5xx 指数退避 + Retry-After、推理续传、`--max-cost` 费用预算、`/cost` 明细、OpenTelemetry OTLP 导出
 -  **CI 与非交互**: `--json-schema` 结构化输出校验、`--save-session`、`--permission-mode`、`--sandbox`、GitHub Action PR 评审工作流、stream-json 格式文档
@@ -589,6 +589,45 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **持久化与记忆**：后台子 Agent 任务写入 `~/.api-usage-tracker/subagent-jobs/`，重启后仍可 `task_status` 查看（未完成的标记 interrupted）；长期记忆支持 TF-IDF 语义检索，并在用户消息含「记住 / 以后都 / 偏好」等措辞时自动写入项目记忆（去重，`autoMemory: false` 可关闭）
 - **技能 / 插件市场**：`apicode skill list|search|install|remove`、`apicode plugin list|search|install|remove`，来源支持本地目录 / git 仓库 / npm 包（`--global` 安装到用户目录）；插件清单 `apicode-plugin.json` 可声明 tools 与 hooks
 - **基准测试**：`apicode bench`（离线自检 14 项）、`apicode bench --live [--tasks file.json] [--json]`（真实模型评测），CI 增加离线 bench 步骤
+
+##  与主流 Agent 的多维能力对比（v1.20.4）
+
+按 17 个维度对当前版本与主流编码 Agent 做 0–10 分评估（总分满分 170）。分数为主观评估，用于看功能覆盖与差距方向，不是公开 benchmark 成绩。
+
+| 维度 | apicode 1.20.4 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
+|---|---:|---:|---:|---:|---:|---:|
+| 模型能力 / 模型与 Agent 联合调优 | 6 | 10 | 10 | 9 | 8 | 7 |
+| 代码理解与检索（AST / 语义 / 大仓库） | 7 | 9 | 8 | 10 | 8 | 7 |
+| 编辑体验与内联 diff 可见性 | 9 | 8 | 8 | 10 | 7 | 6 |
+| 子 Agent / 任务编排（DAG、并行、worktree） | 10 | 8 | 7 | 6 | 7 | 6 |
+| 后台任务 / 长任务自动续跑 | 10 | 7 | 8 | 5 | 10 | 8 |
+| 自动 PR 修复 / CI 闭环 | 9 | 8 | 9 | 5 | 8 | 7 |
+| 视觉回归 / 浏览器验证 | 8 | 5 | 4 | 5 | 7 | 6 |
+| 插件 / 技能 / MCP 生态 | 6 | 9 | 8 | 7 | 5 | 6 |
+| IDE / 桌面 / Web 集成 | 2 | 9 | 8 | 10 | 4 | 3 |
+| 云端异步执行 / 远程沙箱 | 2 | 8 | 9 | 7 | 10 | 8 |
+| 团队 / 企业能力（SSO、审计、计费） | 3 | 8 | 8 | 8 | 8 | 6 |
+| 权限 / 沙箱安全 | 7 | 9 | 9 | 6 | 9 | 8 |
+| 跨平台（Windows / macOS / Linux） | 7 | 9 | 9 | 9 | 8 | 8 |
+| 界面与易用性（TUI / GUI） | 8 | 8 | 7 | 10 | 6 | 5 |
+| 模型中立 / 成本灵活 | 10 | 3 | 3 | 5 | 4 | 8 |
+| 成熟度 / 社区 / 公开评测 | 4 | 9 | 8 | 9 | 7 | 6 |
+| 中文支持 / 本地化 | 9 | 8 | 7 | 8 | 7 | 6 |
+| **总分（满分 170）** | **117** | **135** | **130** | **129** | **123** | **111** |
+
+**v1.20.3 / v1.20.4 带来的提升（111 → 117）：**
+
+- **编辑体验 8 → 9**：内联 diff 支持逐 hunk「接受 / 拒绝」并立即回退；修复工具块不渲染、点击热区错位导致 diff 与详情不可见的问题
+- **子 Agent / 任务编排 9 → 10**：会话级调度器（并发上限、优先级队列、嵌套复用槽位防死锁）、子 Agent 独立任务清单与已读文件副本、后台任务进度 / tokens / 超时与完成通知自动合并
+- **后台任务 / 长任务续跑 9 → 10**：渐进式自动压缩（70% 提醒 → 局部压缩 → 全文摘要）、语言自适应摘要、保留最近完整对话与任务 / 已改文件快照、摘要失败兜底丢弃最旧消息、超长工具结果头尾截断
+- **自动 PR 修复 8 → 9**：`apicode pr-fix` 处理 PR 评审意见（行内评论与普通评论）
+- **权限 / 沙箱安全 6 → 7、跨平台 6 → 7**：bwrap / sandbox-exec / AppContainer 实际可用性探测，`sandbox=on` 探测失败拒绝执行，`auto` 回退软沙箱，`apicode sandbox` 查看状态
+
+**优势与短板：**
+
+- 强项：模型中立（10）、子 Agent 编排与长任务续跑（10）、编辑与内联 diff（9）、PR 闭环（9）、中文支持（9）
+- 短板：IDE / 桌面 / Web 集成（2）、云端异步执行（2）、团队与企业能力（3）、成熟度与公开评测（4）
+- 与 Claude Code / Codex CLI 的差距主要在模型联合调优、生态与企业功能、云端执行；功能面上 apicode 在编排、长任务、PR 闭环与模型中立上更全
 
 ##  配置
 
