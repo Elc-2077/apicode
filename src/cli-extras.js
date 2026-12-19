@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'bench', 'image', 'img', 'voice', 'lsp-install']);
+const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install']);
 
 function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
 
@@ -284,11 +284,117 @@ async function runCreateCli(argv) {
   }
 }
 
+/**
+ * apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds N] [--wait-seconds N]
+ *                [--poll-ms N] [--dry-run] [--no-push] [--json] [--token <token>]
+ * 自动 PR 修复闭环：读取 PR 的 CI 检查 → 失败时调用 Agent 修复 → 提交并推送 → 复查，直到全部通过或达到轮数上限。
+ */
+async function runPrFixCli(argv) {
+  const pf = require('./pr-fix');
+  const rest = argv.slice(1);
+  const has = (n) => rest.includes(n);
+  const valueFlags = new Set(['--repo', '--token', '--cwd', '--max-rounds', '--wait-seconds', '--poll-ms', '--branch', '--pr', '--message']);
+  const positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a.startsWith('-')) { if (valueFlags.has(a)) i++; continue; }
+    positional.push(a);
+  }
+  const prArg = flagValue(rest, '--pr') || positional[0] || undefined;
+  const maxRounds = flagValue(rest, '--max-rounds');
+  const waitSeconds = flagValue(rest, '--wait-seconds');
+  const pollMs = flagValue(rest, '--poll-ms');
+  const cwd = flagValue(rest, '--cwd') || process.cwd();
+  const json = has('--json');
+  const log = (msg) => { if (!json && msg) console.error(msg); };
+  let res;
+  try {
+    res = await pf.runPrFixLoop({
+      pr: prArg,
+      repo: flagValue(rest, '--repo') || undefined,
+      token: flagValue(rest, '--token') || undefined,
+      cwd,
+      branch: flagValue(rest, '--branch') || undefined,
+      maxRounds: maxRounds ? Number(maxRounds) : undefined,
+      waitSeconds: waitSeconds !== '' ? Number(waitSeconds) : undefined,
+      pollMs: pollMs ? Number(pollMs) : undefined,
+      dryRun: has('--dry-run'),
+      skipPush: has('--no-push'),
+      commitMessage: flagValue(rest, '--message') || undefined,
+      log
+    });
+  } catch (e) {
+    console.error('❌ pr-fix 执行异常：' + (e && e.message ? e.message : e));
+    return 1;
+  }
+  if (json) console.log(JSON.stringify(res, null, 2));
+  else console.log(pf.formatPrFixReport(res));
+  return res.ok ? 0 : 1;
+}
+
+/**
+ * apicode visual <test|approve|list> [名称] [url] [--threshold 0.001] [--pixel-threshold 16]
+ *               [--full-page] [--update] [--cwd <目录>]
+ * 视觉回归验证：截图并与 .apicode/visual/ 下的基线逐像素对比。
+ */
+async function runVisualCli(argv) {
+  const vr = require('./visual-regression');
+  const rest = argv.slice(1);
+  const has = (n) => rest.includes(n);
+  const valueFlags = new Set(['--threshold', '--pixel-threshold', '--cwd', '--name', '--url', '--selector', '--settle-ms']);
+  const positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a.startsWith('-')) { if (valueFlags.has(a)) i++; continue; }
+    positional.push(a);
+  }
+  const action = (positional[0] || 'test').toLowerCase();
+  const rootDir = flagValue(rest, '--cwd') || process.cwd();
+  const name = flagValue(rest, '--name') || positional[1] || '';
+  const url = flagValue(rest, '--url') || positional[2] || '';
+  const threshold = flagValue(rest, '--threshold');
+  const pixelThreshold = flagValue(rest, '--pixel-threshold');
+  if (action === 'list' || action === 'ls') {
+    const rows = vr.listVisuals(rootDir);
+    if (!rows.length) { console.log('还没有视觉基线（.apicode/visual/ 为空）。运行 apicode visual test <名称> <url> 创建第一个基线。'); return 0; }
+    for (const r of rows) console.log(`${r.hasDiff ? '❌' : '  '} ${r.name}${r.width ? `  ${r.width}x${r.height}` : ''}${r.updatedAt ? '  ' + r.updatedAt : ''}${r.hasDiff ? '  diff: ' + r.diffPath : ''}`);
+    return 0;
+  }
+  if (action === 'approve' || action === 'ok') {
+    if (!name) { console.error('用法：apicode visual approve <名称>'); return 2; }
+    const r = vr.approveVisual(rootDir, name);
+    if (!r.ok) { console.error('❌ ' + r.error); return 1; }
+    console.log(vr.formatVisualResult(Object.assign({ name }, r)));
+    return 0;
+  }
+  if (action !== 'test' && action !== 'check' && action !== 'run') {
+    console.error('用法：apicode visual <test|approve|list> [名称] [url] [--threshold 0.001] [--full-page] [--update]');
+    return 2;
+  }
+  if (!name) { console.error('用法：apicode visual test <名称> <url|本地HTML> [--threshold 0.001] [--full-page] [--update]'); return 2; }
+  if (!url) { console.error('缺少页面 URL 或本地 HTML 路径'); return 2; }
+  const r = await vr.checkPageVisual({
+    rootDir, name, url,
+    selector: flagValue(rest, '--selector') || undefined,
+    settleMs: flagValue(rest, '--settle-ms') ? Number(flagValue(rest, '--settle-ms')) : undefined,
+    fullPage: has('--full-page'),
+    threshold: threshold !== '' ? Number(threshold) : undefined,
+    pixelThreshold: pixelThreshold !== '' ? Number(pixelThreshold) : undefined,
+    update: has('--update') || has('--update-baseline')
+  });
+  r.name = name;
+  console.log(vr.formatVisualResult(r));
+  if (r.status === 'error') return 1;
+  return r.changed ? 1 : 0;
+}
+
 async function run(argv) {
   const cmd = String(argv[0] || '').toLowerCase();
   if (cmd === 'skill' || cmd === 'skills') return runSkillCli(argv);
   if (cmd === 'plugin' || cmd === 'plugins') return runPluginCli(argv);
   if (cmd === 'create') return runCreateCli(argv);
+  if (cmd === 'pr-fix' || cmd === 'prfix') return runPrFixCli(argv);
+  if (cmd === 'visual') return runVisualCli(argv);
   if (cmd === 'bench') return runBenchCli(argv);
   if (cmd === 'image' || cmd === 'img') return runImageCli(argv);
   if (cmd === 'voice') return runVoiceCli(argv);

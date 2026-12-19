@@ -36,6 +36,18 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.1',
+    title: '复杂任务编排 · 自动 PR 修复闭环 · 视觉回归验证',
+    items: [
+      { tag: '任务编排', text: '新增 orchestrate 工具：用 DAG 描述多步骤任务（depends_on 声明依赖），按拓扑层级并行执行、失败自动重试、上游结果自动注入下游提示词，支持 on_failure 继续/停止与独立 git worktree 隔离' },
+      { tag: '任务编排', text: '编排过程实时持久化到 .apicode/orchestrations/<id>.json，结束后输出逐步状态、尝试次数、失败原因与各步骤结论；子 Agent 新增 cwd 参数可在指定目录（如 worktree）中工作' },
+      { tag: 'PR 修复', text: '新增 apicode pr-fix [PR编号]：读取 PR 的 check-runs 与 commit status，等待检查完成；有失败时汇总失败日志与 PR 改动文件，调用 Agent 修复 → 自动提交推送 → 复查，直到全部通过或达到 --max-rounds' },
+      { tag: 'PR 修复', text: '支持 --dry-run 仅查看失败与将发送的修复指令、--json 输出结构化结果、--repo / --token / --wait-seconds / --poll-ms / --no-push；未指定 PR 时按当前分支查找打开的 PR' },
+      { tag: '视觉回归', text: '新增 visual_check / visual_approve 工具与 apicode visual <test|approve|list>：无头浏览器截图与 .apicode/visual/ 基线逐像素对比，输出差异像素比例、差异区域 bbox 与高亮 diff 图；首次运行自动创建基线，--update 更新，approve 批准最近截图' },
+      { tag: '视觉回归', text: '内置纯 JS PNG 解码/编码（zlib，无额外依赖），支持阈值（--threshold 比例 / --pixel-threshold 单像素色差）与整页截图（--full-page），结果保存基线、最新截图与差异图便于排查' }
+    ]
+  },
+  {
     version: '1.20.0',
     title: 'Hub 支持鼠标点击与底部按钮 · 发布面板可选择要发布的文件',
     items: [

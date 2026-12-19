@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.1**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -488,6 +488,15 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.20.1 新增能力（复杂任务编排 · 自动 PR 修复闭环 · 视觉回归验证）
+
+- **复杂任务编排（orchestrate 工具）**：用 DAG 描述多步骤任务，每个步骤可声明 `depends_on` 依赖；按拓扑层级自动并行执行（`concurrency` 控制并发数），失败自动重试（步骤级或全局 `retries`），上游步骤结论自动注入下游提示词；`on_failure: continue` 可让失败步骤不阻塞其他分支；`worktree: true` 让步骤在独立 git worktree 中执行
+- **编排可观测**：执行状态实时持久化到 `.apicode/orchestrations/<id>.json`，结束后返回逐步状态、尝试次数、失败原因与各步骤结论；子 Agent 新增 `cwd` 参数，可在指定目录（如 worktree）中工作
+- **自动 PR 修复闭环（`apicode pr-fix [PR编号]`）**：读取 PR 的 check-runs 与 commit status 并等待检查完成；有失败时汇总失败日志与 PR 改动文件，调用 Agent 修复 → 自动 `git add/commit/push` → 复查，直到全部通过或达到 `--max-rounds`（默认 3 轮）
+- **PR 修复选项**：`--dry-run` 只查看失败项与将发送给 Agent 的修复指令；`--json` 输出结构化结果；`--repo owner/name`、`--token`、`--wait-seconds`、`--poll-ms`、`--no-push` 可调；未指定编号时按当前分支查找打开的 PR
+- **视觉回归验证（`visual_check` / `visual_approve` 工具与 `apicode visual <test|approve|list>`）**：无头浏览器截图与 `.apicode/visual/` 下的基线逐像素对比，输出差异像素比例、差异区域 bbox 与高亮 diff 图；首次运行自动创建基线，`--update` 更新基线，`approve` 批准最近一次截图
+- **纯 JS 图像处理**：内置 PNG 解码 / 编码（Node zlib，无额外依赖）；`--threshold`（允许的差异比例，默认 0.001）与 `--pixel-threshold`（单像素色差，默认 16）可调，`--full-page` 截整页；基线、最新截图与差异图分别保存便于排查
 
 ## v1.20.0 新增能力（Hub 鼠标点击与按钮 · 发布时选择要上传的文件）
 

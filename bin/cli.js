@@ -47,6 +47,8 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode create [名称] [描述...]  创建自己的插件 / 技能骨架（--type skill --template tool|command|hook --publish --local --global）
   apicode hub [list|search|install|remove|publish|installed]  插件市场（GitHub marketplace/）：浏览 / 下载 / 上传
   apicode -hub                直接进入交互式插件市场（浏览 / 搜索 / 下载 / 上传自己的插件）
+  apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds N] [--wait-seconds N] [--dry-run] [--json]  自动 PR 修复闭环：CI 失败 → Agent 修复 → 推送 → 复查
+  apicode visual <test|approve|list> [名称] [url] [--threshold 0.001] [--full-page] [--update]  视觉回归验证：截图与基线逐像素对比
   apicode bench [--live] [--json]              离线自检 / 在线模型评测
   apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
   apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）

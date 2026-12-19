@@ -353,6 +353,12 @@ function previewFor(name, args, rootDir) {
     const list = Array.isArray(args.tasks) ? args.tasks : [];
     return `并行启动 ${list.length} 个子 Agent:\n` + list.map((t, i) => `  ${i + 1}. ${(t && t.description) || '子任务'}`).join('\n');
   }
+  if (name === 'orchestrate') {
+    const list = Array.isArray(args.steps) ? args.steps : [];
+    return `任务编排（${list.length} 步${args.concurrency ? '，并发 ' + args.concurrency : ''}）${args.goal ? '：' + truncate(args.goal, 120) : ''}\n` + list.map((s, i) => `  ${i + 1}. ${(s && (s.description || s.name || s.id)) || '步骤'}${s && Array.isArray(s.depends_on) && s.depends_on.length ? ' ← ' + s.depends_on.join(', ') : ''}${s && s.worktree ? ' [worktree]' : ''}`).join('\n');
+  }
+  if (name === 'visual_check') return `视觉回归验证: ${args.name || 'snapshot'}${args.url ? ' → ' + args.url : ''}${args.full_page ? '（整页）' : ''}${args.update ? '（更新基线）' : ''}`;
+  if (name === 'visual_approve') return `批准视觉基线: ${args.name || 'snapshot'}`;
   if (name === 'apply_patch') return `应用补丁: ${resolve(args.path)}\n${truncate(args.patch, 600)}`;
   if (name === 'notebook_edit') return `编辑 Notebook: ${resolve(args.path)}（cell ${args.cell ?? args.index ?? '?'}，${args.mode || 'replace'}）`;
   if (name === 'diagnostics') return `运行诊断: ${resolve(args.path)}`;

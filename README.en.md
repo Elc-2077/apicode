@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.1**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,15 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.1 (DAG task orchestration · automated PR fix loop · visual regression)
+
+- **Complex task orchestration (`orchestrate` tool)**: describe multi-step work as a DAG where each step may declare `depends_on`; steps run in parallel by topological level (`concurrency` caps parallelism), failed steps retry automatically (per-step or global `retries`), and upstream results are injected into downstream prompts; `on_failure: continue` keeps other branches running; `worktree: true` runs a step in its own git worktree
+- **Observability**: state is persisted to `.apicode/orchestrations/<id>.json` as it runs, and the final report lists each step's status, attempts, error and conclusion; subagents accept a `cwd` option to work in a specific directory (e.g. a worktree)
+- **Automated PR fix loop (`apicode pr-fix [PR number]`)**: reads the PR's check-runs and commit status, waits for pending checks, and on failure summarizes failing logs and changed files, asks the agent to fix, commits and pushes, then re-checks — until everything is green or `--max-rounds` (default 3) is reached
+- **PR fix options**: `--dry-run` shows failures and the prompt that would be sent; `--json` prints structured results; `--repo owner/name`, `--token`, `--wait-seconds`, `--poll-ms`, `--no-push` are supported; without a number it finds the open PR for the current branch
+- **Visual regression (`visual_check` / `visual_approve` tools and `apicode visual <test|approve|list>`)**: takes a headless-browser screenshot and compares it pixel by pixel against baselines in `.apicode/visual/`, reporting the changed-pixel ratio, bounding box and a highlighted diff image; the first run creates the baseline, `--update` refreshes it, `approve` accepts the latest screenshot
+- **Pure-JS image handling**: built-in PNG decode / encode (Node zlib, no extra dependencies); tune `--threshold` (allowed ratio, default 0.001) and `--pixel-threshold` (per-pixel color delta, default 16), and use `--full-page` for full-page captures; baseline, latest and diff images are saved for inspection
 
 ## What's new in v1.20.0 (Mouse clicks and buttons in Hub · choose files when publishing)
 

@@ -392,6 +392,7 @@ class Agent {
       cost: this.cost
     });
     if (def && def.model) subConfig.model = def.model;
+    if (task && task.cwd) subConfig.rootDir = path.resolve(this.rootDir, String(task.cwd));
     delete subConfig.messages;
     delete subConfig.client;
     const sub = new Agent(subConfig);

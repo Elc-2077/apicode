@@ -25,6 +25,9 @@ const computer = require('./computer');
 const repoMap = require('./repo-map');
 const notebook = require('./notebook');
 const voice = require('./voice');
+const orchestrator = require('./orchestrator');
+const visual = require('./visual-regression');
+const { createWorktree } = require('./checkpoints');
 
 const EXTRA_SCHEMAS = [
   {
@@ -120,7 +123,8 @@ const EXTRA_SCHEMAS = [
         description: { type: 'string', description: '子任务的一句话描述' },
         prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' },
         subagent_type: { type: 'string', description: '类型化子 Agent 名称（对应 .apicode/agents/<name>.md，可选）' },
-        background: { type: 'boolean', description: '是否后台运行（默认 false，同步等待结果）' }
+        background: { type: 'boolean', description: '是否后台运行（默认 false，同步等待结果）' },
+        cwd: { type: 'string', description: '子 Agent 的工作目录（可选，如独立 worktree 路径）' }
       },
       required: ['description', 'prompt']
     }
@@ -515,6 +519,60 @@ const EXTRA_SCHEMAS = [
       },
       required: ['path']
     }
+  },
+  {
+    name: 'orchestrate',
+    description: '复杂任务编排（DAG）：把大任务拆成带依赖关系的多个步骤，按拓扑层级并行执行、失败自动重试、上游结果自动注入下游，可选独立 git worktree 隔离。比 parallel_tasks 更适合有先后依赖的多阶段任务。',
+    parameters: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: '总目标（会作为背景注入每个步骤）' },
+        concurrency: { type: 'integer', description: '最大并行步骤数（默认 3）' },
+        retries: { type: 'integer', description: '每个步骤失败后的重试次数（默认 0）' },
+        steps: {
+          type: 'array',
+          description: '步骤列表；depends_on 指向其他步骤的 id，无依赖的步骤会并行执行',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '步骤 id（可选，默认 s1、s2…）' },
+              name: { type: 'string', description: '步骤名（可选）' },
+              description: { type: 'string', description: '步骤的一句话描述' },
+              prompt: { type: 'string', description: '交给子 Agent 的任务说明' },
+              depends_on: { type: 'array', items: { type: 'string' }, description: '依赖的步骤 id 列表（可选）' },
+              subagent_type: { type: 'string', description: '类型化子 Agent 名称（可选）' },
+              worktree: { type: 'boolean', description: '是否在独立 git worktree 中执行（可选）' },
+              retries: { type: 'integer', description: '该步骤单独的重试次数（可选）' },
+              on_failure: { type: 'string', enum: ['stop', 'continue'], description: '失败时停止整个编排（默认）还是继续执行其他分支' }
+            },
+            required: ['prompt']
+          }
+        }
+      },
+      required: ['steps']
+    }
+  },
+  {
+    name: 'visual_check',
+    description: '视觉回归验证：用无头浏览器打开页面（url 或本地 file）截图，与 .apicode/visual/ 下的基线逐像素对比，返回差异比例、差异区域与 diff 图路径。首次运行会创建基线；update=true 时直接更新基线。',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '基线名称（如 home / login-page）' },
+        url: { type: 'string', description: '要截图的页面 URL 或本地 HTML 路径（省略时对当前浏览器页面截图）' },
+        selector: { type: 'string', description: '可选：把该 CSS 选择器对应的元素滚动到视口' },
+        full_page: { type: 'boolean', description: '是否截取整页（默认仅视口）' },
+        threshold: { type: 'number', description: '允许的差异像素比例阈值（默认 0.001，即 0.1%）' },
+        pixel_threshold: { type: 'integer', description: '单像素颜色差异超过该值才算不同（0-255，默认 16）' },
+        update: { type: 'boolean', description: 'true 时用本次截图更新基线' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'visual_approve',
+    description: '批准最近一次 visual_check 的截图作为新的视觉回归基线（消除差异）。',
+    parameters: { type: 'object', properties: { name: { type: 'string', description: '基线名称' } }, required: ['name'] }
   }
 ];
 
@@ -599,6 +657,7 @@ async function runExtraTool(name, args, ctx = {}) {
         const taskReq = { description: args.description || '子任务', prompt: String(args.prompt || '') };
         if (args.subagent_type) taskReq.subagent_type = args.subagent_type;
         if (args.background === true) taskReq.background = true;
+        if (args.cwd) taskReq.cwd = String(args.cwd);
         const out = await ctx.runSubagent(taskReq);
         return out == null ? '（子 Agent 未返回内容）' : String(out);
       } catch (e) {
@@ -884,6 +943,53 @@ async function runExtraTool(name, args, ctx = {}) {
         if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
       }
       return `✅ ${res.message}${res.code !== code ? '（原文件已备份，/rollback 可回滚）' : ''}`;
+    }
+    case 'orchestrate': {
+      if (typeof ctx.runSubagent !== 'function') return '❌ 当前环境不支持子 Agent（orchestrate 工具不可用）。';
+      const deps = {
+        concurrency: args.concurrency,
+        retries: args.retries,
+        persistDir: rootDir,
+        runStep: async (step, c) => {
+          const out = await ctx.runSubagent({ description: step.description || step.name || step.id, prompt: c.prompt, subagent_type: step.subagent_type, cwd: c.workdir || undefined });
+          const text = out == null ? '' : String(out);
+          // 子 Agent 返回以 ❌ 开头视为失败，触发重试 / 失败处理
+          if (/^❌/.test(text.trim())) return { ok: false, output: text, error: text.trim() };
+          return { ok: true, output: text };
+        },
+        withWorktree: async (step, invoke) => {
+          let wt;
+          try { wt = createWorktree(rootDir, `orch-${step.id}`); } catch (e) { return { ok: false, output: '', error: `创建 worktree 失败：${e && e.message ? e.message : e}` }; }
+          let r;
+          try { r = await invoke(wt.path); } catch (e) { r = { ok: false, output: '', error: String(e && e.message || e) }; }
+          if (r && typeof r === 'object' && r.ok === false) { try { wt.remove(true); } catch (e) { /* ignore */ } return r; }
+          const text = r && typeof r === 'object' ? String(r.output || '') : String(r == null ? '' : r);
+          return { ok: true, output: text + `\n\n[worktree] 分支 ${wt.branch} · 目录 ${wt.path}` + '\n[worktree] 改动已保留在独立 worktree 中，确认后可自行合并或删除（git worktree remove）。', workdir: wt.path, branch: wt.branch };
+        }
+      };
+      if (args.signal && typeof args.signal === 'object') deps.signal = args.signal;
+      if (ctx.signal) deps.signal = ctx.signal;
+      if (typeof ctx.onOrchestrateEvent === 'function') deps.onEvent = ctx.onOrchestrateEvent;
+      try {
+        const r = await orchestrator.runOrchestration({ goal: args.goal, concurrency: args.concurrency, retries: args.retries, steps: args.steps }, deps);
+        if (r.status === 'invalid') return `❌ 编排定义无效：${r.error}`;
+        return r.report + (r.stateFile ? `\n\n状态文件：${r.stateFile}` : '');
+      } catch (e) {
+        return `❌ 编排执行异常：${e && e.message ? e.message : e}`;
+      }
+    }
+    case 'visual_check': {
+      const name = args.name || 'snapshot';
+      const r = await visual.checkPageVisual({
+        rootDir, name, url: args.url, file: args.file, selector: args.selector,
+        fullPage: args.full_page === true, threshold: args.threshold, pixelThreshold: args.pixel_threshold, update: args.update === true
+      });
+      r.name = name;
+      return visual.formatVisualResult(r);
+    }
+    case 'visual_approve': {
+      const r = visual.approveVisual(rootDir, args.name || 'snapshot');
+      return r.ok ? `✅ 已批准视觉基线：${r.baseline}（${r.width}x${r.height}）` : `❌ ${r.error}`;
     }
     default:
       return null;
