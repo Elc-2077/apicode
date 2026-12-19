@@ -261,7 +261,13 @@ $root = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
 
 function Grant-Icacls([string]$path, [string]$perm) {
-  try { & $icacls $path /grant "*${sid}:${perm}" /Q /C *> $null } catch { }
+  for ($attempt = 0; $attempt -lt 2; $attempt++) {
+    try {
+      & $icacls $path /grant "*${sid}:${perm}" /Q /C *> $null
+      if ($LASTEXITCODE -eq 0) { return $true }
+    } catch { }
+  }
+  return $false
 }
 
 # 1) 项目根（含子目录 / 文件继承）：读 + 写
@@ -273,7 +279,18 @@ Grant-Icacls $TempDir '(OI)(CI)M'
 
 # 4) 系统目录（System32 / Program Files）默认已对 ALL APPLICATION PACKAGES 可读可执行，无需授权。
 #    若 node 安装在用户目录下（如 nvm），由上层 Node 进程通过 -NodeDir 传入，补授予只读 + 执行。
-if ($NodeDir -and (Test-Path -LiteralPath $NodeDir)) { Grant-Icacls $NodeDir '(OI)(CI)RX' }
+if ($NodeDir -and (Test-Path -LiteralPath $NodeDir)) {
+  $nd = (Resolve-Path -LiteralPath $NodeDir).Path
+  # 祖先目录补非继承的遍历权限 (X)：AppContainer 令牌不保证能穿越所有宿主目录（如 CI 的 hostedtoolcache）
+  $p = Split-Path -Parent $nd
+  while ($p -and $p -ne (Split-Path -Parent $p) -and $p -notmatch '^[A-Za-z]:\\?$') {
+    try { & $icacls $p /grant "*${sid}:(X)" /Q /C *> $null } catch { }
+    $p = Split-Path -Parent $p
+  }
+  Grant-Icacls $nd '(OI)(CI)RX' | Out-Null
+  # 确保 node 目录在 PATH 中，沙箱内直接调用 node 也能找到
+  if ($env:PATH -notlike "*$nd*") { $env:PATH = "$nd;$env:PATH" }
+}
 
 $env:TEMP = $TempDir
 $env:TMP = $TempDir

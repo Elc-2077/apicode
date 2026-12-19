@@ -237,8 +237,9 @@ test('sandbox: AppContainer 真实执行——项目内可读写，项目外文�
   fs.writeFileSync(secret, 'TOPSECRET-VALUE');
   const s = sb.createSandbox({ mode: 'on', rootDir: root });
   assert.equal(s.kind, 'win-appcontainer');
-  // 1) 项目内：读、写、node 均可用
-  const w = s.wrap('type in.txt & echo ok>out.txt & node -e "console.log(1+1)"', root);
+  // 1) 项目内：读、写、node 均可用（用当前 node 的绝对路径，避免 CI 上 PATH 差异导致误报）
+  const nodeExe = process.execPath;
+  const w = s.wrap(`type in.txt & echo ok>out.txt & "${nodeExe}" -e "console.log(1+1)"`, root);
   const r = cp.spawnSync(w.command, w.args, { encoding: 'utf8', env: w.env, timeout: 90000 });
   assert.equal(r.status, 0, 'stderr: ' + r.stderr);
   assert.match(r.stdout, /hi-from-project/);
