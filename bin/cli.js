@@ -1747,6 +1747,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/vim': {
+      const on = typeof ui.toggleVim === 'function' ? ui.toggleVim() : false;
+      ui.showInfo(on ? 'vim 模式已开启：Esc 进入 normal，i/a/A/I/o/O 回到插入；Ctrl+J 换行' : 'vim 模式已关闭');
+      break;
+    }
+
     case '/todo': {
       const { formatTodos } = require('../src/tools-extra');
       const todos = typeof engine.getTodos === 'function' ? engine.getTodos() : [];
@@ -2005,6 +2011,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/skills', desc: '技能状态与搜索' },
   { cmd: '/history', desc: '历史对话：查看并恢复' },
   { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
+  { cmd: '/vim', desc: '切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）' },
   { cmd: '/fork', desc: '分叉当前会话（复制上下文，后续互不影响）' },
   { cmd: '/retry', desc: '重跑上一条用户消息' },
   { cmd: '/edit', desc: '编辑上一条用户消息并重跑（/edit <新内容>）' },
@@ -2077,6 +2084,9 @@ async function startDockREPL(config, engine) {
   try { customCommands = require('../src/commands').loadCustomCommands(process.cwd()).map(c => ({ cmd: c.command, desc: c.description })); } catch (e) { customCommands = []; }
   const ui = new REPLDockUI(config, {
     commands: DOCK_SLASH_COMMANDS.concat(customCommands),
+    fileCompletions: (q) => require('../src/tui/file-completion').listFiles(process.cwd(), q),
+    todos: () => (typeof engine.getTodos === 'function' ? engine.getTodos() : []),
+    vim: !!config.vim,
     skills: () => engine.getSkills(),
     pendingNames: () => engine.getPendingSkills().map(s => s.name),
     loadedNames: () => engine.getLoadedSkills(),

@@ -64,6 +64,61 @@ class InputModel {
     this.caret = 0;
   }
 
+  /** 多行输入：在光标处插入换行（Ctrl+J / Shift+Enter / vim o） */
+  insertNewline() {
+    this.text = this.text.slice(0, this.caret) + '\n' + this.text.slice(this.caret);
+    this.caret += 1;
+    return true;
+  }
+
+  /** 多行粘贴：保留换行（单行 insert 会把换行压成空格） */
+  insertMultiline(str) {
+    str = String(str == null ? '' : str).replace(/\r\n?/g, '\n');
+    if (!str) return;
+    this.text = this.text.slice(0, this.caret) + str + this.text.slice(this.caret);
+    this.caret += str.length;
+  }
+
+  /** 当前光标所在行的起止下标 */
+  lineBounds() {
+    const start = this.text.lastIndexOf('\n', this.caret - 1) + 1;
+    let end = this.text.indexOf('\n', this.caret);
+    if (end < 0) end = this.text.length;
+    return { start, end };
+  }
+
+  /** 上下移动一行（保持列位置尽量不变） */
+  moveLineUp() {
+    const { start } = this.lineBounds();
+    if (start <= 0) return false;
+    const col = this.caret - start;
+    const prevStart = this.text.lastIndexOf('\n', start - 2) + 1;
+    const prevEnd = start - 1;
+    this.caret = Math.min(prevStart + col, prevEnd);
+    return true;
+  }
+
+  moveLineDown() {
+    const { start, end } = this.lineBounds();
+    if (end >= this.text.length) return false;
+    const col = this.caret - start;
+    const nextStart = end + 1;
+    let nextEnd = this.text.indexOf('\n', nextStart);
+    if (nextEnd < 0) nextEnd = this.text.length;
+    this.caret = Math.min(nextStart + col, nextEnd);
+    return true;
+  }
+
+  /** 删除当前整行（vim dd） */
+  deleteLine() {
+    const { start, end } = this.lineBounds();
+    if (end < this.text.length) this.text = this.text.slice(0, start) + this.text.slice(end + 1);
+    else if (start > 0) this.text = this.text.slice(0, start - 1);
+    else this.text = '';
+    this.caret = Math.min(start, this.text.length);
+    return true;
+  }
+
   backspace() {
     if (this.caret <= 0) return false;
     const p = prevIndex(this.text, this.caret);
@@ -102,8 +157,8 @@ class InputModel {
     this.caret = i;
   }
 
-  home() { this.caret = 0; }
-  end() { this.caret = this.text.length; }
+  home() { this.caret = this.lineBounds().start; }
+  end() { this.caret = this.lineBounds().end; }
 
   /** Ctrl+W：删除光标前一个词（连同其后的空白） */
   deleteWordBefore() {

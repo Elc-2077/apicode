@@ -17,6 +17,10 @@ const astEdit = require('./ast-edit');
 const { ensureBackup } = require('./backups');
 const { applyUnifiedDiff, unifiedDiff } = require('./diff');
 const { collectDiagnostics } = require('./lsp-client');
+const video = require('./video');
+const symbolIndex = require('./symbol-index');
+const browser = require('./browser');
+const computer = require('./computer');
 
 const EXTRA_SCHEMAS = [
   {
@@ -183,6 +187,98 @@ const EXTRA_SCHEMAS = [
     parameters: { type: 'object', properties: { path: { type: 'string', description: '文件路径' } }, required: ['path'] }
   },
   {
+    name: 'video_frames',
+    description: '用本机 ffmpeg 从视频文件（mp4/mov/webm/mkv/avi）按时间均匀抽取多帧图片（默认 6 帧），返回帧路径列表；随后用 read_image 逐帧查看。视频无法直接输入给模型时用这个工具。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '视频文件路径' },
+        count: { type: 'integer', description: '抽帧数量（1-24，默认 6）' },
+        timestamps: { type: 'array', items: { type: 'number' }, description: '指定时间点（秒）列表（可选，提供时忽略 count）' },
+        format: { type: 'string', enum: ['jpg', 'png'], description: '输出格式（默认 jpg）' }
+      },
+      required: ['path']
+    }
+  },
+  {
+    name: 'search_symbols',
+    description: '在项目源码中按名称搜索符号（函数 / 类 / 方法 / 接口 / 变量），返回 文件:行号 与声明摘要。比全文 grep 更快定位定义，支持 JS/TS/Python/Go/Rust/Java/C#/Ruby/PHP/C/C++/Swift。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '符号名关键字（不区分大小写，支持部分匹配）' },
+        kind: { type: 'string', enum: ['function', 'class', 'method', 'variable', 'type'], description: '符号种类过滤（可选）' },
+        path: { type: 'string', description: '限定搜索的子目录或文件（可选）' },
+        lang: { type: 'string', description: '限定语言：js / ts / py / go / rs / java / csharp / ruby / php / c / cpp / swift（可选）' },
+        exact: { type: 'boolean', description: '只返回名称完全匹配的符号（可选）' },
+        limit: { type: 'integer', description: '最多返回条数（默认 50）' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'browser_open',
+    description: '用无头浏览器（Chrome/Edge/Chromium）打开网页并返回标题与 URL。后续可用 browser_snapshot / browser_click / browser_type / browser_screenshot 操作页面。',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '网页地址（可省略 https://）' },
+        wait_ms: { type: 'integer', description: '加载完成后额外等待毫秒数（默认 250）' }
+      },
+      required: ['url']
+    }
+  },
+  {
+    name: 'browser_snapshot',
+    description: '获取当前页面快照：标题、URL、可见正文文本，以及带编号的可交互元素（链接/按钮/输入框等）。用编号调用 browser_click / browser_type。',
+    parameters: { type: 'object', properties: { max_text: { type: 'integer', description: '正文最大字符数（默认 6000）' } }, required: [] }
+  },
+  {
+    name: 'browser_click',
+    description: '点击页面元素：可传快照编号（index）、CSS 选择器（selector）或坐标（x/y）。',
+    parameters: { type: 'object', properties: { index: { type: 'integer', description: '快照中的元素编号' }, selector: { type: 'string', description: 'CSS 选择器' }, x: { type: 'number', description: '页面坐标 x' }, y: { type: 'number', description: '页面坐标 y' } }, required: [] }
+  },
+  {
+    name: 'browser_type',
+    description: '在当前焦点元素或指定元素中输入文本（index / selector）；submit=true 时输入后按 Enter。',
+    parameters: { type: 'object', properties: { text: { type: 'string', description: '要输入的文本' }, index: { type: 'integer', description: '快照中的元素编号（可选）' }, selector: { type: 'string', description: 'CSS 选择器（可选）' }, clear: { type: 'boolean', description: '输入前清空原内容' }, submit: { type: 'boolean', description: '输入后按 Enter 提交' } }, required: ['text'] }
+  },
+  {
+    name: 'browser_screenshot',
+    description: '截取当前页面为 PNG 图片并返回文件路径，可用 read_image 查看。',
+    parameters: { type: 'object', properties: { path: { type: 'string', description: '保存路径（可选，默认临时目录）' }, full_page: { type: 'boolean', description: '是否截取整页（默认仅视口）' } }, required: [] }
+  },
+  {
+    name: 'browser_eval',
+    description: '在当前页面执行 JavaScript 表达式并返回结果（用于提取数据或触发页面逻辑）。',
+    parameters: { type: 'object', properties: { expression: { type: 'string', description: 'JavaScript 表达式' } }, required: ['expression'] }
+  },
+  {
+    name: 'browser_close',
+    description: '关闭浏览器并清理临时用户目录。',
+    parameters: { type: 'object', properties: {}, required: [] }
+  },
+  {
+    name: 'computer_screenshot',
+    description: '截取当前桌面屏幕为 PNG 图片并返回路径（Computer Use），可用 read_image 查看；可传 x/y/width/height 截取区域。',
+    parameters: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } }, required: [] }
+  },
+  {
+    name: 'computer_click',
+    description: '在桌面坐标 (x, y) 处移动/点击鼠标（Computer Use）。action=move / click / double_click / scroll（配合 amount 正数向上、负数向下）。',
+    parameters: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' }, action: { type: 'string', enum: ['move', 'click', 'double_click', 'scroll'] }, button: { type: 'string', enum: ['left', 'right', 'middle'] }, amount: { type: 'integer', description: '滚动格数（可选）' } }, required: ['x', 'y'] }
+  },
+  {
+    name: 'computer_type',
+    description: '向当前焦点窗口输入文本（Computer Use）。',
+    parameters: { type: 'object', properties: { text: { type: 'string', description: '要输入的文本' } }, required: ['text'] }
+  },
+  {
+    name: 'computer_key',
+    description: '向当前焦点窗口发送按键或组合键，如 enter / tab / esc / ctrl+c / alt+tab / ctrl+shift+s（Computer Use）。',
+    parameters: { type: 'object', properties: { key: { type: 'string', description: '按键或组合键' } }, required: ['key'] }
+  },
+  {
     name: 'todo_write',
     description: '创建或更新当前会话的任务清单（待办列表）。复杂任务开始前先列清单，执行中随时更新每一项状态，完成后再检查一遍。',
     parameters: {
@@ -249,7 +345,7 @@ const EXTRA_SCHEMAS = [
   }
 ];
 
-const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit']);
+const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'browser_click', 'browser_type', 'browser_eval', 'computer_click', 'computer_type', 'computer_key']);
 
 function formatTodos(todos) {
   if (!todos.length) return '(任务清单为空)';
@@ -406,6 +502,83 @@ async function runExtraTool(name, args, ctx = {}) {
       if (r.skipped) return '未配置 LSP 语言服务器（config.json 的 lsp.servers），无法收集诊断。';
       if (!r.ok) return `❌ 诊断失败：${r.error}`;
       return r.text || `✅ ${p} 无诊断问题。`;
+    }
+    case 'video_frames': {
+      const p = resolve(args.path);
+      const r = await video.extractFramesAsync(p, { count: args.count, timestamps: args.timestamps, format: args.format, ffmpeg: ctx.config && ctx.config.video && ctx.config.video.ffmpeg });
+      return video.formatFramesResult(r);
+    }
+    case 'search_symbols': {
+      const r = symbolIndex.searchSymbols({ query: args.query, rootDir, path: args.path, kind: args.kind, lang: args.lang, exact: args.exact, limit: args.limit });
+      return symbolIndex.formatSymbols(r, rootDir);
+    }
+    case 'browser_open': {
+      try {
+        const b = await browser.getBrowser();
+        const r = await b.goto(args.url, { settleMs: args.wait_ms });
+        return r.ok ? `✅ 已打开：${r.title || '(无标题)'} — ${r.url}` : `❌ ${r.error}`;
+      } catch (e) { return `❌ 浏览器打开失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_snapshot': {
+      try {
+        const b = await browser.getBrowser();
+        const snap = await b.snapshot({ maxText: args.max_text });
+        const head = `URL: ${snap.url}
+标题: ${snap.title}
+视口: ${snap.viewport.w}x${snap.viewport.h} · 页面高度 ${snap.scrollHeight}\n\n可交互元素（用编号点击/输入）：\n${snap.items.length ? snap.items.join('\n') : '(无)'}\n\n正文：\n${snap.text || '(空)'}${snap.truncated ? '\n... [正文过长已截断]' : ''}`;
+        return head;
+      } catch (e) { return `❌ 获取页面快照失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_click': {
+      try {
+        const b = await browser.getBrowser();
+        const target = args.index != null ? args.index : (args.selector != null ? args.selector : (args.x != null && args.y != null ? { x: Number(args.x), y: Number(args.y) } : null));
+        if (target == null) return '❌ 需要 index、selector 或 x/y 之一。';
+        const r = await b.click(target);
+        return `✅ 已点击 ${typeof r.clicked === 'string' ? r.clicked : JSON.stringify(r.clicked)}`;
+      } catch (e) { return `❌ 点击失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_type': {
+      try {
+        const b = await browser.getBrowser();
+        await b.type(args.text, { index: args.index, selector: args.selector, clear: args.clear, submit: args.submit });
+        return `✅ 已输入 ${String(args.text || '').length} 个字符${args.submit ? '并提交' : ''}`;
+      } catch (e) { return `❌ 输入失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_screenshot': {
+      try {
+        const b = await browser.getBrowser();
+        const out = await b.screenshot(args.path, { fullPage: args.full_page });
+        return JSON.stringify({ type: 'image', path: out, note: '可用 read_image 查看该截图' });
+      } catch (e) { return `❌ 截图失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_eval': {
+      try {
+        const b = await browser.getBrowser();
+        const v = await b.eval(args.expression);
+        return typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+      } catch (e) { return `❌ 执行失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_close': {
+      const r = await browser.closeBrowser();
+      return r.closed ? '✅ 浏览器已关闭。' : '浏览器未在运行。';
+    }
+    case 'computer_screenshot': {
+      const r = computer.screenshot(null, { x: args.x, y: args.y, width: args.width, height: args.height });
+      if (!r.ok) return `❌ ${r.error}`;
+      return JSON.stringify({ type: 'image', path: r.path, note: '可用 read_image 查看该截图' });
+    }
+    case 'computer_click': {
+      const r = computer.mouse(args.action || 'click', { x: args.x, y: args.y, button: args.button, amount: args.amount });
+      return r.ok ? `✅ 鼠标 ${r.action} (${r.x}, ${r.y})` : `❌ ${r.error}`;
+    }
+    case 'computer_type': {
+      const r = computer.typeText(args.text);
+      return r.ok ? `✅ 已输入 ${r.typed} 个字符` : `❌ ${r.error}`;
+    }
+    case 'computer_key': {
+      const r = computer.pressKey(args.key);
+      return r.ok ? `✅ 已按键 ${r.key}` : `❌ ${r.error}`;
     }
     case 'todo_write': {
       const todos = normalizeTodos(args.todos);

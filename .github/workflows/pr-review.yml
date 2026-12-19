@@ -1,0 +1,117 @@
+name: PR Review (apicode)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    # 仅对 PR 触发；issue_comment 仅在评论包含 /apicode review 时运行
+    if: >
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       contains(github.event.comment.body, '/apicode review'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Collect PR diff
+        id: diff
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+          else
+            PR="${{ github.event.issue.number }}"
+            gh pr checkout "$PR" --repo "${{ github.repository }}"
+            BASE="origin/${{ github.event.repository.default_branch }}"
+            HEAD="HEAD"
+          fi
+          git diff "$BASE...$HEAD" > pr.diff || git diff "$BASE" "$HEAD" > pr.diff
+          echo "lines=$(wc -l < pr.diff)" >> "$GITHUB_OUTPUT"
+
+      - name: Run apicode review
+        id: review
+        env:
+          APICODE_API_KEY: ${{ secrets.APICODE_API_KEY }}
+          APICODE_BASE_URL: ${{ vars.APICODE_BASE_URL }}
+          APICODE_MODEL: ${{ vars.APICODE_MODEL }}
+          APICODE_MAX_COST: ${{ vars.APICODE_MAX_COST }}
+          APICODE_NO_AUTO_UPDATE: '1'
+        run: |
+          if [ -z "$APICODE_API_KEY" ]; then
+            echo "::warning::未配置 APICODE_API_KEY secret，跳过自动评审"
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$HOME/.api-usage-tracker"
+          node -e '
+            const fs = require("fs"), path = require("path");
+            const cfg = { apis: [{ name: "ci", type: "openai", baseUrl: process.env.APICODE_BASE_URL || "https://api.openai.com/v1", apiKey: process.env.APICODE_API_KEY, model: process.env.APICODE_MODEL || "gpt-4o-mini" }], lastApi: "ci", style: "code", mode: "default" };
+            fs.writeFileSync(path.join(process.env.HOME, ".api-usage-tracker", "config.json"), JSON.stringify(cfg, null, 2));
+          '
+          PROMPT='你是严格的代码评审员。下面是一个 Pull Request 的 diff。请只依据 diff 与仓库中相关文件，找出真实的缺陷（正确性、安全、性能、并发、错误处理、兼容性），不要罗列风格偏好。按以下 Markdown 格式输出：
+          ## 🤖 apicode 评审
+          ### 必须修复
+          - `文件:行` — 问题与原因（没有则写“无”）
+          ### 建议改进
+          - `文件:行` — 建议（没有则写“无”）
+          ### 总结
+          一两句话结论。'
+          ARGS=(--output-format json --max-cost "${APICODE_MAX_COST:-0.5}" --permission-mode plan --no-hooks --no-memory)
+          [ -n "$APICODE_MODEL" ] && ARGS+=(--model "$APICODE_MODEL")
+          node bin/cli.js -p "$PROMPT
+
+          $(cat pr.diff)" "${ARGS[@]}" > review.json 2> review.err || true
+          node -e '
+            const fs = require("fs");
+            let body = "";
+            try {
+              const j = JSON.parse(fs.readFileSync("review.json", "utf8").trim().split(/\n/).pop());
+              body = j.result || j.error || "";
+            } catch (e) {
+              body = fs.readFileSync("review.err", "utf8").slice(0, 2000);
+            }
+            fs.writeFileSync("review.md", body || "（apicode 未返回评审内容）");
+          '
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+
+      - name: Post review comment
+        if: steps.review.outputs.skipped != 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('review.md', 'utf8').slice(0, 60000);
+            const marker = '<!-- apicode-pr-review -->';
+            const full = marker + '\n' + body;
+            const issue_number = context.eventName === 'pull_request'
+              ? context.payload.pull_request.number
+              : context.payload.issue.number;
+            const comments = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number, per_page: 100
+            });
+            const prev = comments.data.find(c => c.body && c.body.includes(marker));
+            if (prev) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: prev.id, body: full });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number, body: full });
+            }

@@ -106,7 +106,7 @@ function toAnthropicPart(media) {
 /** 给不支持该媒体类型的协议生成说明文本 */
 function unsupportedText(media, who) {
   if (!media || !media.ok) return '';
-  if (media.kind === 'video') return `[视频文件 ${media.name || ''}（${media.mime}，${media.bytes} 字节）无法直接输入给${who || ''}模型；可用 run_shell 调用 ffmpeg 抽帧为 PNG 后再 read_image]`;
+  if (media.kind === 'video') return `[视频文件 ${media.name || ''}（${media.mime}，${media.bytes} 字节）无法直接输入给${who || ''}模型；可用 video_frames 工具（底层调用 ffmpeg 抽帧）抽帧后再用 read_image 逐帧查看]`;
   return `[${media.kind} 文件 ${media.name || ''}（${media.mime}，${media.bytes} 字节）不被${who || ''}模型直接支持]`;
 }
 

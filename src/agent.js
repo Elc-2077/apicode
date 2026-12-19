@@ -182,6 +182,7 @@ class Agent {
     this.skills = Array.isArray(config.skills) ? config.skills : [];
     this.styleId = config.style || DEFAULT_STYLE;
     this.reasoningEffort = normalizeReasoningEffort(config.reasoningEffort);
+    this.preserveReasoning = config.preserveReasoning !== false;
     // 运行模式（default / auto / plan）：影响系统提示与工具层是否确认/拒绝
     this.mode = normalizeMode(config.mode);
     // 自动加载项目规范 AGENTS.md / AGENT.md（可显式传入覆盖）
@@ -718,6 +719,9 @@ class Agent {
         msg.tool_calls = toolCalls;
         // 规范化：有 tool_calls 时 content 必须是 null
         msg.content = null;
+        // 推理续传：DeepSeek reasoner 等要求工具回合回传 reasoning_content；
+        // 带思考内容的助手消息原样保留，模型才能接着上一段推理继续。
+        if (reasoningContent) msg.reasoning_content = reasoningContent;
       }
 
       // 只有当助手消息真正有内容或工具调用时才写入历史。
@@ -927,6 +931,8 @@ class Agent {
       const truncated = resp.stop_reason === 'max_tokens';
       // 截断时 tool_use 参数可能不完整：丢弃这些块，只保留文本/思考块写入历史
       let contentToPush = Array.isArray(resp.content) ? resp.content : [];
+      // 推理续传：保留 thinking 块（含 signature）供工具回合回传；显式关闭时剔除以节省上下文
+      if (this.preserveReasoning === false) contentToPush = contentToPush.filter(b => b && b.type !== 'thinking' && b.type !== 'redacted_thinking');
       if (truncated && toolUses.length > 0) {
         toolUses.length = 0;
         contentToPush = contentToPush.filter(b => b && b.type !== 'tool_use');

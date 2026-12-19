@@ -17,3 +17,9 @@ records.json
 # AI 代理工具的本地会话产物（含机器路径等隐私，绝不能进仓库）
 .mimosa/
 .zcode/
+
+# 测试与本地验证脚本（不上传）
+test/
+*.test.js
+test-*.js
+_*.html

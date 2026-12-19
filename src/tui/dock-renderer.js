@@ -210,7 +210,8 @@ function drawInputRow(W, st, t) {
     segs.push({ t: label, fg: PAL.dim, bg: PAL.inputBg, dim: true });
     segs.push({ t: ' '.repeat(fieldW), bg: PAL.inputBg });
   } else {
-    segs.push({ t: '>', fg: act > 0.25 ? PAL.accent : PAL.accent2, bg: PAL.inputBg, bold: true });
+    const vim = inp.vimMode === 'normal';
+    segs.push({ t: vim ? 'N' : '>', fg: vim ? PAL.green : (act > 0.25 ? PAL.accent : PAL.accent2), bg: PAL.inputBg, bold: true });
     segs.push({ t: ' ', bg: PAL.inputBg });
 
     const inp = st.input || { text: '', caret: 0, scrollCol: 0 };
@@ -351,7 +352,9 @@ function panelHintText(p, drawnBody) {
   const isPick = typeof p.hint === 'string' && p.hint !== '';
   const counts = isPick ? '' : ` · 匹配技能 ${p.total || 0} 个`;
   const legend = isPick ? p.hint
-    : `↑↓ 选择 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter ${q ? '加载技能' : '接受'} · Esc 关闭 · 可点击`;
+    : (p.mode === 'file'
+      ? '↑↓ 选择 · PgUp/PgDn 翻页 · Enter/Tab 补全路径 · Esc 关闭 · 可点击'
+      : `↑↓ 选择 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter ${q ? '加载技能' : '接受'} · Esc 关闭 · 可点击`);
   return ` ${pos}${winPos}${counts} · ${legend}`;
 }
 
@@ -361,6 +364,10 @@ function panelRowSegs(item, isSel, i, p) {
   if (item.type === 'cmd') {
     segs.push({ t: item.cmd, bold: true, tag: 'cmd' });
     if (item.desc) segs.push({ t: '  ' + item.desc, tag: 'desc' });
+    return segs;
+  }
+  if (item.type === 'file') {
+    segs.push({ t: '@' + (item.rel || item.path || ''), bold: isSel, tag: 'label' });
     return segs;
   }
   if (item.type === 'choice') {
@@ -804,6 +811,36 @@ function applyIntro(W, H, st, rows, hits, t) {
  * @param {object} st 状态快照（见文件头注释；字段缺失时有安全默认值）
  * @returns {{rows:string[], hits:Array}}
  */
+function drawTodoPanel(W, st, rows, hits, viewH) {
+  const todos = st.todos || [];
+  const maxRows = Math.max(2, Math.min(6, viewH - 1));
+  const done = todos.filter(t => t.status === 'completed').length;
+  const lines = [{ text: ` 任务清单 ${done}/${todos.length}`, head: true }];
+  const shown = todos.slice(0, maxRows - 1);
+  for (const t of shown) {
+    const mark = t.status === 'completed' ? '☑' : (t.status === 'in_progress' ? '◐' : '☐');
+    const text = (t.content || '').replace(/\s+/g, ' ');
+    lines.push({ text: ` ${mark} ${text}`, status: t.status });
+  }
+  if (todos.length > shown.length) lines.push({ text: ` … 还有 ${todos.length - shown.length} 项（/todo 查看全部）`, more: true });
+  const n = Math.min(lines.length, Math.max(1, viewH));
+  const top = viewH - n;
+  for (let i = 0; i < n; i++) {
+    const ln = lines[i];
+    const row = top + i;
+    if (row < 0 || row >= viewH) continue;
+    const segs = [];
+    if (ln.head) segs.push({ t: clipPlain(ln.text, W), fg: PAL.accent, bg: PAL.panel, bold: true });
+    else if (ln.more) segs.push({ t: clipPlain(ln.text, W), fg: PAL.dim, bg: PAL.panel, dim: true });
+    else {
+      const col = ln.status === 'completed' ? PAL.green : (ln.status === 'in_progress' ? PAL.yellow : PAL.text);
+      segs.push({ t: clipPlain(ln.text, W), fg: col, bg: PAL.panel });
+    }
+    rows[row] = paint(segs, W, PAL.panel);
+  }
+  if (hits) hits.push({ x1: 1, y1: top + 1, x2: W, y2: top + n, kind: 'todo-panel', payload: null });
+}
+
 function renderFrame(st) {
   const W = Math.max(24, st.W | 0 || 80);
   const H = Math.max(DOCK_H + 2, st.H | 0 || 24);
@@ -834,6 +871,12 @@ function renderFrame(st) {
   else if (st.effort && st.effort.items && st.effort.items.length) drawEffort(W, st, hits, t);
   else if (st.panel && st.panel.items && st.panel.items.length && st.panel.bodyRows > 0) {
     drawPanel(W, st, hits, t);
+  }
+
+  // 2.5) 常驻任务清单面板（todo_write 维护；紧贴输入框上方，有清单时一直显示）
+  const panelOpen = !!(st.panel && st.panel.items && st.panel.items.length && st.panel.bodyRows > 0);
+  if (!st.confirm && !(st.effort && st.effort.items && st.effort.items.length) && !panelOpen && Array.isArray(st.todos) && st.todos.length) {
+    drawTodoPanel(W, st, rows, hits, viewH);
   }
 
   // 3) 底部输入区（5 行：边框 / 输入行 / 下边框 / 会话统计条 / 状态栏）

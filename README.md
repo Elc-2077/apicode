@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.13.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.14.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -408,6 +408,17 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **CI 与非交互**：`--json-schema` 结构化输出校验；`/cost` 与成本明细；OpenTelemetry OTLP span 导出（`OTEL_EXPORTER_OTLP_ENDPOINT`）
 - **TUI**：Markdown 代码高亮、彩色 diff、可点击文件链接（OSC 8）、`#` 快速写入记忆
 - **SDK 与类型**：`exports` 入口与 `index.d.ts` / `sdk.d.ts` 类型声明
+
+## v1.14.0 新增能力（浏览器 / 桌面 / 视频 / TUI / 推理续传 / 符号索引）
+
+- **浏览器自动化**：`browser_open` / `browser_snapshot` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_eval` / `browser_close`，零依赖通过 Chrome DevTools Protocol 驱动本机 Chrome / Edge / Chromium（可用 `APICODE_BROWSER_PATH` 指定浏览器）
+- **Computer Use（桌面控制）**：`computer_screenshot` / `computer_click` / `computer_type` / `computer_key`，Windows 使用系统 PowerShell，macOS 使用 screencapture / cliclick，Linux 使用 scrot / xdotool
+- **视频抽帧**：`video_frames` 调用本机 ffmpeg 均匀抽帧（默认 6 帧），再用 `read_image` 逐帧查看
+- **符号索引搜索**：`search_symbols` 按名称检索函数 / 类 / 方法 / 变量 / 类型定义，支持 JS/TS/Python/Go/Rust/Java/C#/Ruby/PHP/C/C++/Swift
+- **TUI 增强**：输入框 `@` 文件补全（↑↓ 选择、Enter/Tab 补全路径）、常驻任务清单面板（todo_write 自动显示在输入框上方）、vim 模式（`/vim` 或 config `vim: true`，Esc 进入 normal，i/a/A/I/o/O 返回插入，dd/cc/x/D/C 等）、多行输入（Ctrl+J / Shift+Enter 换行，↑↓ 跨行移动）
+- **推理续传**：OpenAI 兼容推理模型（DeepSeek reasoner 等）在工具回合回传 `reasoning_content`；Anthropic 扩展思考保留 thinking 块（`preserveReasoning: false` 可关闭）
+- **GitHub Action PR 评审**：`.github/workflows/pr-review.yml` 在 PR 打开/更新或评论 `/apicode review` 时用 apicode 生成评审并回帖
+- **stream-json 格式文档**：见 [docs/stream-json.md](docs/stream-json.md)
 
 ##  配置
 

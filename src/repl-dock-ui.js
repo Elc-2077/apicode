@@ -23,6 +23,7 @@
 const chalk = require('chalk');
 const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 const skillPanel = require('./skill-panel');
+const fileCompletion = require('./tui/file-completion');
 const { shouldAnimate } = require('./boot-anim');
 const {
   RESET, SYNC_ON, SYNC_OFF, wrapAnsi, clipPlain, styleText, visWidth
@@ -47,7 +48,7 @@ const HOVER_CHIPS = ['model', 'style', 'think', 'mode', 'help', 'clear'];
 const CONFIRM_IDS = ['y', 'n', 'a', 's'];
 
 // 输入框占位提示（纯 ASCII / 中文，宽度由 visWidth 统一计算）
-const PLACEHOLDER = '输入消息，Enter 发送 · 以 / 开头唤起命令面板';
+const PLACEHOLDER = '输入消息，Enter 发送 · / 命令 · @ 文件补全 · Ctrl+J 换行';
 
 class REPLDockUI {
   constructor(config, opts = {}) {
@@ -60,6 +61,9 @@ class REPLDockUI {
       onSubmit: async () => {},
       onAbort: () => {},
       onAcceptItem: () => {},
+      fileCompletions: null,
+      todos: () => [],
+      vim: false,
       intro: true
     }, opts);
 
@@ -110,8 +114,12 @@ class REPLDockUI {
 
     this.panel = {
       items: [], sel: -1, win: 0, dismissed: false, total: 0, query: '',
-      mode: 'slash', hint: '', reveal: 0, selPosAbs: 0, hoverIndex: -1
+      mode: 'slash', hint: '', reveal: 0, selPosAbs: 0, hoverIndex: -1, atRange: null
     };
+    // vim 模式：insert（默认）/ normal（Esc 进入，i/a/A/I/o/O 返回）
+    this.vim = !!opts.vim;
+    this.vimMode = 'insert';
+    this._vimPending = '';
     this._pickResolve = null;
 
     this.effortState = null;  // { items, sel, hover, posAbs, gaugePos, reveal, resolve }
@@ -1140,8 +1148,9 @@ class REPLDockUI {
       W, H, now, t0: this._t0, animate: this.animate,
       tlines: this._wrapped,
       scroll: this.scroll,
-      input: { text: this.input.text, caret: this.input.caret, scrollCol: this.inputScroll },
+      input: { text: String(this.input.text).replace(/\n/g, '↵'), caret: this.input.caret, scrollCol: this.inputScroll, vimMode: this.vim ? this.vimMode : null },
       placeholder: PLACEHOLDER,
+      todos: typeof this.opts.todos === 'function' ? (this.opts.todos() || []) : [],
       busy: this.busy,
       activity: this.activity,
       caretVisible,
@@ -1265,9 +1274,19 @@ class REPLDockUI {
       if (this._handlePanelKey(name, ch, isChar)) return;
     }
 
+    // 3.5) vim normal 模式
+    if (this.vim && this.vimMode === 'normal') {
+      if (this._handleVimNormal(name, ch, isChar)) return;
+    }
+
     // 4) 编辑键
     switch (name) {
       case 'CTRL_C': this._quit(); return;
+      case 'ESCAPE':
+        if (this.vim) { this.vimMode = 'normal'; this._vimPending = ''; this._dirty = true; return; }
+        break;
+      case 'CTRL_J':
+      case 'SHIFT_ENTER': this.input.insertNewline(); this._afterInputChange(); return;
       case 'CTRL_L': this._lastRows = null; this._renderNow(); return;
       case 'ENTER': this._submitInput(); return;
       case 'BACKSPACE': this.input.backspace(); this._afterInputChange(); return;
@@ -1291,8 +1310,12 @@ class REPLDockUI {
       case 'CTRL_U': this.input.killToStart(); this._afterInputChange(); return;
       case 'CTRL_W': this.input.deleteWordBefore(); this._afterInputChange(); return;
       case 'CTRL_V': this.pasteClipboard(); return;
-      case 'UP': this.input.historyPrev(); this._afterCaretMove(); return;
-      case 'DOWN': this.input.historyNext(); this._afterCaretMove(); return;
+      case 'UP':
+        if (this.input.text.includes('\n') && this.input.moveLineUp()) { this._afterCaretMove(); return; }
+        this.input.historyPrev(); this._afterCaretMove(); return;
+      case 'DOWN':
+        if (this.input.text.includes('\n') && this.input.moveLineDown()) { this._afterCaretMove(); return; }
+        this.input.historyNext(); this._afterCaretMove(); return;
       case 'PAGE_UP': this._scrollBy(this._termHeight() - DOCK_H - 1); return;
       case 'PAGE_DOWN': this._scrollBy(-(this._termHeight() - DOCK_H - 1)); return;
       default: break;
@@ -1307,6 +1330,83 @@ class REPLDockUI {
       this.input.insert(ch);
       this._refreshPanel();
       this._dirty = true;
+    }
+  }
+
+  /** 切换 vim 模式（/vim 命令或 config.vim） */
+  toggleVim(force) {
+    this.vim = force === undefined ? !this.vim : !!force;
+    this.vimMode = 'insert';
+    this._vimPending = '';
+    this._dirty = true;
+    return this.vim;
+  }
+
+  /** vim normal 模式按键处理；返回 true 表示已消费 */
+  _handleVimNormal(name, ch, isChar) {
+    const m = this.input;
+    const pending = this._vimPending;
+    this._vimPending = '';
+    if (pending) {
+      if (pending === 'd') {
+        if (ch === 'd') { m.deleteLine(); this._afterInputChange(); return true; }
+        if (ch === 'w') { m.deleteWordBefore(); this._afterInputChange(); return true; }
+        if (ch === D) { m.killToEnd(); this._afterInputChange(); return true; }
+        return true;
+      }
+      if (pending === 'c') {
+        if (ch === 'c') {
+          const b = m.lineBounds();
+          m.text = m.text.slice(0, b.start) + m.text.slice(b.end);
+          m.caret = b.start;
+          this.vimMode = 'insert';
+          this._afterInputChange();
+          return true;
+        }
+        return true;
+      }
+      if (pending === 'g') {
+        if (ch === 'g') { m.caret = 0; this._afterCaretMove(); return true; }
+        return true;
+      }
+      return true;
+    }
+    switch (name) {
+      case 'ENTER': this._submitInput(); return true;
+      case 'ESCAPE': this._vimPending = ''; this._dirty = true; return true;
+      case 'LEFT': m.moveLeft(); this._afterCaretMove(); return true;
+      case 'RIGHT': m.moveRight(); this._afterCaretMove(); return true;
+      case 'UP': m.moveLineUp(); this._afterCaretMove(); return true;
+      case 'DOWN': m.moveLineDown(); this._afterCaretMove(); return true;
+      case 'HOME': m.home(); this._afterCaretMove(); return true;
+      case 'END': m.end(); this._afterCaretMove(); return true;
+      case 'BACKSPACE': m.moveLeft(); this._afterCaretMove(); return true;
+      case 'DELETE': m.deleteForward(); this._afterInputChange(); return true;
+      case 'CTRL_C': this._quit(); return true;
+      default: break;
+    }
+    if (!isChar || !ch) return false;
+    switch (ch) {
+      case 'i': this.vimMode = 'insert'; this._dirty = true; return true;
+      case 'a': m.moveRight(); this.vimMode = 'insert'; this._dirty = true; return true;
+      case 'A': m.end(); this.vimMode = 'insert'; this._dirty = true; return true;
+      case 'I': m.home(); this.vimMode = 'insert'; this._dirty = true; return true;
+      case 'o': m.end(); m.insertNewline(); this.vimMode = 'insert'; this._afterInputChange(); return true;
+      case 'O': m.home(); m.insertNewline(); m.moveLineUp(); this.vimMode = 'insert'; this._afterInputChange(); return true;
+      case 'h': m.moveLeft(); this._afterCaretMove(); return true;
+      case 'l': m.moveRight(); this._afterCaretMove(); return true;
+      case 'j': m.moveLineDown(); this._afterCaretMove(); return true;
+      case 'k': m.moveLineUp(); this._afterCaretMove(); return true;
+      case '0': m.home(); this._afterCaretMove(); return true;
+      case D: m.end(); this._afterCaretMove(); return true;
+      case 'w': m.moveWordRight(); this._afterCaretMove(); return true;
+      case 'b': m.moveWordLeft(); this._afterCaretMove(); return true;
+      case 'x': m.deleteForward(); this._afterInputChange(); return true;
+      case 'X': m.backspace(); this._afterInputChange(); return true;
+      case 'D': m.killToEnd(); this._afterInputChange(); return true;
+      case 'C': m.killToEnd(); this.vimMode = 'insert'; this._afterInputChange(); return true;
+      case 'd': case 'c': case 'g': this._vimPending = ch; this._dirty = true; return true;
+      default: return true;   // normal 模式下其他字符不插入文本
     }
   }
 
@@ -1414,6 +1514,27 @@ class REPLDockUI {
     const p = this.panel;
     if (this._pickResolve) return;             // 二级选择进行中，输入不会流到这里
     if (!text.startsWith('/')) {
+      // @ 文件补全
+      const at = typeof this.opts.fileCompletions === 'function' ? fileCompletion.atQuery(text, this.input.caret) : null;
+      if (at) {
+        if (p.dismissed && text === p.dismissedText) { this._hidePanel(); return; }
+        p.dismissed = false;
+        let items = [];
+        try { items = this.opts.fileCompletions(at.query) || []; } catch (e) { items = []; }
+        const wasFile = p.items.length > 0 && p.mode === 'file';
+        p.mode = 'file';
+        p.hint = '';
+        p.query = at.query;
+        p.atRange = { start: at.start, end: at.end };
+        p.items = items;
+        p.total = items.length;
+        p.sel = items.length ? 0 : -1;
+        p.win = 0;
+        p.hoverIndex = -1;
+        if (!wasFile) { p.reveal = 0; p.selPosAbs = Math.max(0, p.sel); }
+        this._dirty = true;
+        return;
+      }
       p.dismissed = false;
       this._hidePanel();
       return;
@@ -1457,6 +1578,7 @@ class REPLDockUI {
     p.total = 0;
     p.query = '';
     p.mode = 'slash';
+    p.atRange = null;
     p.hint = '';
     p.reveal = 0;
     p.selPosAbs = 0;
@@ -1542,8 +1664,20 @@ class REPLDockUI {
   _acceptPanelItem(item) {
     if (!item) return;
     const wasPick = this.panel.mode === 'pick';
+    const wasFile = this.panel.mode === 'file';
+    const atRange = this.panel.atRange;
     this._hidePanel();
     if (wasPick) { this._resolvePick(item); return; }
+    if (wasFile && item.type === 'file' && atRange) {
+      const ins = '@' + String(item.rel || item.path || '').replace(/\\/g, '/') + ' ';
+      const t = this.input.text;
+      this.input.text = t.slice(0, atRange.start) + ins + t.slice(atRange.end);
+      this.input.caret = atRange.start + ins.length;
+      this.panel.dismissed = false;
+      this._dirty = true;
+      this._refreshPanel();
+      return;
+    }
     this.panel.dismissed = false;
     try { this.opts.onAcceptItem(item); } catch (e) { this.showError(e && e.message ? e.message : String(e)); }
     this._refreshPanel();
