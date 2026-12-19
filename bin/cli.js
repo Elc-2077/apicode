@@ -44,6 +44,7 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode mcp-serve           把 apicode 作为 MCP Server 暴露（stdio；--read-only 只读 / --auto 自动批准）
   apicode skill <list|search|install|remove>    技能市场：从本地目录 / git / npm 安装技能
   apicode plugin <list|search|install|remove|enable|disable|publish>  插件：安装 / 启用停用 / 发布到市场
+  apicode create [名称] [描述...]  创建自己的插件 / 技能骨架（--type skill --template tool|command|hook --publish --local --global）
   apicode hub [list|search|install|remove|publish|installed]  插件市场（GitHub marketplace/）：浏览 / 下载 / 上传
   apicode -hub                直接进入交互式插件市场（浏览 / 搜索 / 下载 / 上传自己的插件）
   apicode bench [--live] [--json]              离线自检 / 在线模型评测
@@ -357,7 +358,9 @@ async function startREPL() {
     { cmd: '/style', desc: '切换 Agent 风格' },
     { cmd: '/skills', desc: '技能状态与搜索' },
     { cmd: '/plugin', desc: '插件管理：选择启用的插件 / 安装 / 卸载' },
-    { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布）' },
+    { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布 / 创建）' },
+    { cmd: '/create', desc: '创建自己的插件 / 技能并交给 apicode 编写（/create <名称> [需求]）' },
+    { cmd: '/publish', desc: '发布自己做的插件到市场，或安装给自己使用' },
     { cmd: '/exit', desc: '返回对话界面（会话保留）' },
     { cmd: '/quit', desc: '退出 apicode（同 Ctrl+C）' }
   ];
@@ -663,7 +666,12 @@ async function startREPL() {
 
       // 检查是否是命令
       if (userMessage.startsWith('/')) {
-        await handleFixedCommand(userMessage, engine, ui, config, keyHandler, { report: reportSkillQueue, pickStyle: beginStylePick, softExit: softExit });
+        const follow = await handleFixedCommand(userMessage, engine, ui, config, keyHandler, { report: reportSkillQueue, pickStyle: beginStylePick, softExit: softExit });
+        if (typeof follow === 'string' && follow) {
+          // 命令要求继续交给 Agent 处理（如 /create 创建插件骨架后开始编写）
+          inputBuffer = follow;
+          return keyHandler({ name: 'ENTER' });
+        }
         ui.drawInputLine();
         return;
       }
@@ -1481,6 +1489,8 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /skills - 技能状态（/skills <名称> 加载、/skills all 重扫列表）'));
       ui.print(chalk.gray('  /plugin - 插件管理（选择启用的插件 / 启用停用 / 安装 / 卸载 / 发布：/plugin enable|disable|install|remove|publish）'));
       ui.print(chalk.gray('  /hub    - 打开插件市场（GitHub marketplace/）：浏览 / 搜索 / 下载 / 安装；命令行 apicode -hub 进入交互式 Hub'));
+      ui.print(chalk.gray('  /create - 创建自己的插件 / 技能骨架并交给 apicode 编写（/create <名称> [需求...]；别名 /creat）'));
+      ui.print(chalk.gray('  /publish - 把自己做的插件发布到插件市场，或安装给自己使用（/publish [目录]）'));
       ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开；列表顶部可「回到会话」；/history back 返回上一个会话）'));
       ui.print(chalk.gray('  /attach - 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行，等同拖拽；也可直接在输入框按 Ctrl+V）'));
       ui.print(chalk.gray('  /paste  - 从剪贴板粘贴文件 / 文本 / 截图（图片会保存为临时 PNG 并提示用 read_image 查看）'));
@@ -1906,7 +1916,94 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
 
     case '/hub': {
       const hub = require('../src/hub');
-      await hub.runHubFullscreen(ui, { config, rootDir: process.cwd(), engine, indexUrl: config.marketplaceIndex });
+      const res = await hub.runHubFullscreen(ui, { config, rootDir: process.cwd(), engine, indexUrl: config.marketplaceIndex });
+      if (res && res.created) {
+        const pc = require('../src/plugin-create');
+        const c = res.created;
+        ui.showInfo(`✅ 已创建${c.type === 'skill' ? '技能' : '插件'}骨架：${c.dir}（${c.files.join('、')}）— 回到聊天区继续制作`);
+        return pc.agentPromptFor(c, '');
+      }
+      break;
+    }
+
+    case '/create':
+    case '/creat': {
+      const pc = require('../src/plugin-create');
+      const rest = command.slice(cmd.length).trim();
+      const argv2 = rest ? rest.split(/\s+/) : [];
+      const flag = (n) => { const i = argv2.indexOf(n); return i >= 0 && argv2[i + 1] ? argv2[i + 1] : ''; };
+      const valFlags = new Set(['--type', '--template', '--desc', '--description', '--author', '--dir', '--name']);
+      const pos = [];
+      for (let i = 0; i < argv2.length; i++) {
+        if (argv2[i].startsWith('-')) { if (valFlags.has(argv2[i])) i++; continue; }
+        pos.push(argv2[i]);
+      }
+      const rawName = flag('--name') || pos[0] || '';
+      if (!rawName) {
+        ui.showError('用法：/create <名称> [需求描述...] [--type plugin|skill] [--template tool|command|hook]');
+        ui.showInfo('例如：/create word-count 统计代码行数的工具；创建后直接在这里告诉 apicode 需求即可编写，完成后用 /publish 发布或自用');
+        break;
+      }
+      const name = pc.normalizeName(rawName);
+      const type = (flag('--type') || 'plugin').toLowerCase() === 'skill' ? 'skill' : 'plugin';
+      const template = flag('--template') || (type === 'skill' ? 'skill' : 'tool');
+      const req = flag('--desc') || flag('--description') || pos.slice(1).join(' ');
+      const dir = flag('--dir') || require('path').resolve(process.cwd(), name);
+      const r = pc.scaffoldPlugin(dir, { name, type, template, description: req });
+      if (!r.ok) { ui.showError('创建失败：' + r.error); break; }
+      ui.showInfo(`✅ 已创建${r.type === 'skill' ? '技能' : '插件'}骨架：${r.dir}（${r.files.join('、')}）`);
+      ui.print(chalk.gray('  正在交给 apicode 编写；完成后可输入 /publish 发布到插件市场或安装给自己使用'));
+      return pc.agentPromptFor(r, req);
+    }
+
+    case '/publish': {
+      const hub = require('../src/hub');
+      const mk = require('../src/marketplace');
+      const pc = require('../src/plugin-create');
+      const rootDir = process.cwd();
+      const rest = command.slice(cmd.length).trim();
+      const argv2 = rest ? rest.split(/\s+/) : [];
+      const pos = argv2.filter(a => !a.startsWith('-'));
+      let dir = pos[0] || '';
+      if (!dir) {
+        const cands = hub.findPublishDirs(rootDir);
+        if (!cands.length) { ui.showError('没有找到可发布的插件目录（需要 apicode-plugin.json 或 SKILL.md）。先 /create <名称> 创建，或 /publish <目录>'); break; }
+        if (cands.length === 1) dir = cands[0].dir;
+        else if (typeof ui.pick === 'function') {
+          const picked = await ui.pick(cands.map(c => ({ type: 'choice', id: c.dir, label: c.label, desc: c.dir })), '选择要发布 / 使用的插件目录 · ↑↓ 选择 · Enter 确认');
+          if (!picked) break;
+          dir = picked.id;
+        } else dir = cands[0].dir;
+      }
+      const abs = require('path').resolve(rootDir, dir);
+      const insp = hub.inspectLocal(abs);
+      if (!insp.ok) { ui.showError('无法读取目录：' + insp.error); break; }
+      let action = argv2.includes('--local') || argv2.includes('--install') ? 'local' : argv2.includes('--global') || argv2.includes('-g') ? 'global' : argv2.includes('--market') || argv2.includes('--publish') ? 'market' : '';
+      if (!action) {
+        if (typeof ui.pick === 'function') {
+          const items = [
+            { type: 'choice', id: 'market', label: '发布到插件市场', desc: '在 GitHub marketplace/ 提交并自动开 PR（需要 GITHUB_TOKEN）' },
+            { type: 'choice', id: 'local', label: '仅自己使用 · 安装到当前项目', desc: '装入 .apicode/，仅当前项目生效' },
+            { type: 'choice', id: 'global', label: '仅自己使用 · 安装到全局', desc: '装入 ~/.api-usage-tracker/，所有项目可用' }
+          ];
+          const picked = await ui.pick(items, `${insp.type === 'skill' ? '技能' : '插件'} ${insp.name}@${insp.version} · 选择发布到市场还是自己使用`);
+          if (!picked) break;
+          action = picked.id;
+        } else action = 'market';
+      }
+      if (action === 'market') {
+        ui.showInfo('正在提交到 GitHub marketplace/ …');
+        const r = await hub.hubPublish(abs, { config, token: require('../src/hub').resolveToken({}) || undefined });
+        if (!r.ok) { ui.showError('发布失败：' + r.error); break; }
+        ui.showInfo(`✅ 已提交 ${insp.type === 'skill' ? '技能' : '插件'} ${r.name}@${r.version}${r.prUrl ? ' · PR：' + r.prUrl : ' · 分支：' + r.branch}`);
+      } else {
+        const global = action === 'global';
+        const ir = insp.type === 'skill' ? mk.installSkill(abs, { rootDir, global }) : mk.installPlugin(abs, { rootDir, global });
+        if (!ir.ok) { ui.showError('安装失败：' + ir.error); break; }
+        if (insp.type !== 'skill') { try { mk.setPluginEnabled(ir.name || insp.name, true); } catch (e) { /* ignore */ } }
+        const summary = hub.reloadEnginePlugins(engine);
+        ui.showInfo(`✅ 已安装并启用${insp.type === 'skill' ? '技能' : '插件'} ${ir.name || insp.name}（${global ? '全局' : '当前项目'}）${summary ? '（已热加载）' : ''}`);
+      }
       break;
     }
 
@@ -2147,7 +2244,9 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/style', desc: '切换 Agent 风格' },
   { cmd: '/skills', desc: '技能状态与搜索' },
   { cmd: '/plugin', desc: '插件管理：选择启用的插件 / 安装 / 卸载' },
-  { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布）' },
+  { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布 / 创建）' },
+  { cmd: '/create', desc: '创建自己的插件 / 技能并交给 apicode 编写（/create <名称> [需求]）' },
+  { cmd: '/publish', desc: '发布自己做的插件到市场，或安装给自己使用' },
   { cmd: '/history', desc: '历史对话：查看并恢复' },
   { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
   { cmd: '/vim', desc: '切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）' },
@@ -2488,14 +2587,14 @@ async function startDockREPL(config, engine) {
         if (custom) {
           userMessage = expandCommand(custom, userMessage.slice(custom.command.length).trim()) || custom.body;
         } else {
-          await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
-          ui.drawInputLine();
-          return;
+          const follow = await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
+          if (typeof follow === 'string' && follow) userMessage = follow;
+          else { ui.drawInputLine(); return; }
         }
       } catch (e) {
-        await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
-        ui.drawInputLine();
-        return;
+        const follow = await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
+        if (typeof follow === 'string' && follow) userMessage = follow;
+        else { ui.drawInputLine(); return; }
       }
     }
 

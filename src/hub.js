@@ -432,8 +432,18 @@ async function runHubCli(argv = [], opts = {}) {
       fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) }),
       scanPublishDirs: () => findPublishDirs(opts.publishDir || rootDir),
       inspectPublishDir: (dir) => inspectPublishDir(dir),
-      publish: (dir, o) => hubPublish(dir, Object.assign({}, baseOpts, { files: o && o.files, type: o && o.type, name: o && o.name }))
+      publish: (dir, o) => hubPublish(dir, Object.assign({}, baseOpts, { files: o && o.files, type: o && o.type, name: o && o.name })),
+      createPlugin: (o) => {
+        const pc = require('./plugin-create');
+        const target = path.join(opts.publishDir || rootDir, pc.normalizeName(o && o.name) || 'my-plugin');
+        return pc.scaffoldPlugin(target, { name: o && o.name, type: o && o.type, template: o && o.template, description: o && o.desc, author: o && o.author });
+      }
     });
+    if (res && res.created) {
+      out(`✅ 已创建${res.created.type === 'skill' ? '技能' : '插件'}骨架：${res.created.dir}`);
+      out('   下一步：运行 apicode 进入对话，告诉我你的需求即可开始编写；完成后输入 /publish 选择发布到插件市场或自己使用');
+      out(`   或直接编辑 ${res.created.files.map(f => path.join(res.created.dir, f)).join(' / ')}`);
+    }
     return res && res.ok ? 0 : 1;
   }
   return hubInteractiveLoop(io, baseOpts, rootDir);
@@ -625,7 +635,12 @@ async function runHubFullscreen(ui, opts = {}) {
       fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) }),
       scanPublishDirs: () => findPublishDirs(opts.publishDir || rootDir),
       inspectPublishDir: (dir) => inspectPublishDir(dir),
-      publish: (dir, o) => hubPublish(dir, Object.assign({}, baseOpts, { files: o && o.files, type: o && o.type, name: o && o.name }))
+      publish: (dir, o) => hubPublish(dir, Object.assign({}, baseOpts, { files: o && o.files, type: o && o.type, name: o && o.name })),
+      createPlugin: (o) => {
+        const pc = require('./plugin-create');
+        const target = path.join(opts.publishDir || rootDir, pc.normalizeName(o && o.name) || 'my-plugin');
+        return pc.scaffoldPlugin(target, { name: o && o.name, type: o && o.type, template: o && o.template, description: o && o.desc, author: o && o.author });
+      }
     });
   } finally {
     try { ui.resume(); } catch (e) { /* ignore */ }

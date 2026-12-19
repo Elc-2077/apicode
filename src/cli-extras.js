@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'bench', 'image', 'img', 'voice', 'lsp-install']);
+const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'bench', 'image', 'img', 'voice', 'lsp-install']);
 
 function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
 
@@ -186,10 +186,109 @@ function runLspInstallCli(argv) {
   return failed ? 1 : 0;
 }
 
+/**
+ * apicode create [名称] [描述...] [--type plugin|skill] [--template tool|command|hook]
+ *                [--dir <目录>] [--desc <描述>] [--author <作者>] [--force]
+ *                [--publish] [--local] [--global] [--yes]
+ * 创建插件 / 技能骨架，然后可以直接发布到插件市场，或安装给自己使用。
+ */
+async function runCreateCli(argv) {
+  const pc = require('./plugin-create');
+  const rest = argv.slice(1);
+  const has = (n) => rest.includes(n);
+  const valueFlags = new Set(['--name', '--type', '--template', '--desc', '--description', '--dir', '--author', '--version', '--token', '--repo']);
+  const positional = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a.startsWith('-')) { if (valueFlags.has(a)) i++; continue; }
+    positional.push(a);
+  }
+  let name = flagValue(rest, '--name') || positional[0] || '';
+  let desc = flagValue(rest, '--desc') || flagValue(rest, '--description') || (positional.length > 1 ? positional.slice(1).join(' ') : '');
+  let type = (flagValue(rest, '--type') || 'plugin').toLowerCase() === 'skill' ? 'skill' : 'plugin';
+  let template = flagValue(rest, '--template') || (type === 'skill' ? 'skill' : 'tool');
+  const author = flagValue(rest, '--author') || '';
+  const dirFlag = flagValue(rest, '--dir');
+  const force = has('--force') || has('-f');
+  const interactive = !!process.stdin.isTTY && !has('--yes') && !has('-y');
+
+  let rl = null;
+  const ask = async (q, def) => {
+    if (!rl) {
+      const readline = require('readline');
+      rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    }
+    const ans = await new Promise((res) => rl.question(q, res));
+    const v = String(ans == null ? '' : ans).trim();
+    return v || def || '';
+  };
+  try {
+    if (interactive) {
+      if (!name) name = await ask('插件 / 技能名称（字母、数字、- _）：');
+      if (!name) { console.error('已取消：缺少名称'); return 2; }
+      if (!flagValue(rest, '--type') && !positional[0]) {
+        const t = (await ask('类型 [1] 插件  [2] 技能（默认 1）：', '1')).toLowerCase();
+        type = (t === '2' || t === 'skill' || t === '技能') ? 'skill' : 'plugin';
+        if (type === 'skill') template = 'skill';
+      }
+      if (!desc) desc = await ask('一句话描述（可留空）：', '');
+      if (type === 'plugin' && !flagValue(rest, '--template')) {
+        const tpl = await ask('模板 [1] 工具 + 命令  [2] 仅斜杠命令  [3] Hook 示例（默认 1）：', '1');
+        template = tpl === '2' || tpl === 'command' ? 'command' : (tpl === '3' || tpl === 'hook' ? 'hook' : 'tool');
+      }
+    }
+    const dir = dirFlag || path.resolve(process.cwd(), pc.normalizeName(name) || name);
+    const r = pc.scaffoldPlugin(dir, { name, type, template, description: desc, author, force });
+    if (!r.ok) { console.error('创建失败：' + r.error); return 1; }
+    console.log(`✅ 已创建${r.type === 'skill' ? '技能' : '插件'}骨架：${r.dir}`);
+    for (const f of r.files) console.log('   - ' + path.join(r.dir, f));
+    console.log(`\n下一步：编辑 ${r.type === 'skill' ? 'SKILL.md' : 'index.js'} 实现功能，然后：`);
+    console.log(`  apicode hub publish ${r.dir}        发布到插件市场（需要 GITHUB_TOKEN）`);
+    console.log(`  apicode plugin install ${r.dir}     仅自己使用（安装到当前项目，加 --global 装到全局）`);
+    console.log(`  或在 apicode 对话里输入 /publish 选择发布 / 自用\n`);
+
+    // 选择后续动作：--publish / --local / --global，或交互式询问
+    let action = '';
+    if (has('--publish')) action = 'publish';
+    else if (has('--local') || has('--install')) action = 'local';
+    else if (has('--global') || has('-g')) action = 'global';
+    else if (interactive) {
+      const a = await ask('接下来：[1] 发布到插件市场  [2] 仅自己使用（安装到当前项目）  [3] 仅自己使用（安装到全局）  [4] 稍后再说（默认 4）：', '4');
+      action = a === '1' ? 'publish' : a === '2' ? 'local' : a === '3' ? 'global' : '';
+    }
+    if (rl) { try { rl.close(); } catch (e) { /* ignore */ } rl = null; }
+
+    if (action === 'publish') {
+      const hub = require('./hub');
+      const pr = await hub.hubPublish(r.dir, { token: flagValue(rest, '--token') || undefined, repo: flagValue(rest, '--repo') || undefined, direct: rest.includes('--direct') });
+      if (!pr.ok) { console.error('发布失败：' + pr.error); return 1; }
+      console.log(`✅ 已提交 ${pr.type === 'plugin' ? '插件' : '技能'} ${pr.name}@${pr.version}`);
+      if (pr.prUrl) console.log('   PR：' + pr.prUrl);
+      else console.log('   分支：' + pr.branch + (pr.direct ? '（已直接提交到主分支）' : ''));
+      return 0;
+    }
+    if (action === 'local' || action === 'global') {
+      const mk = require('./marketplace');
+      const global = action === 'global';
+      const ir = r.type === 'skill'
+        ? mk.installSkill(r.dir, { rootDir: process.cwd(), global })
+        : mk.installPlugin(r.dir, { rootDir: process.cwd(), global });
+      if (!ir.ok) { console.error('安装失败：' + ir.error); return 1; }
+      if (r.type !== 'skill') { try { mk.setPluginEnabled(ir.name || r.name, true); } catch (e) { /* ignore */ } }
+      console.log(`✅ 已安装${r.type === 'skill' ? '技能' : '插件'} ${ir.name || r.name}（${global ? '全局' : '当前项目'}），现在可以直接使用`);
+      return 0;
+    }
+    return 0;
+  } finally {
+    if (rl) { try { rl.close(); } catch (e) { /* ignore */ } }
+  }
+}
+
 async function run(argv) {
   const cmd = String(argv[0] || '').toLowerCase();
   if (cmd === 'skill' || cmd === 'skills') return runSkillCli(argv);
   if (cmd === 'plugin' || cmd === 'plugins') return runPluginCli(argv);
+  if (cmd === 'create') return runCreateCli(argv);
   if (cmd === 'bench') return runBenchCli(argv);
   if (cmd === 'image' || cmd === 'img') return runImageCli(argv);
   if (cmd === 'voice') return runVoiceCli(argv);

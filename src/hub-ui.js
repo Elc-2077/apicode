@@ -14,6 +14,7 @@
 
 const ansi = require('./tui/ansi');
 const wordmark = require('./wordmark');
+const pluginCreate = require('./plugin-create');
 
 const BG = '#0b0c10';
 const PANEL = '#11141c';
@@ -348,6 +349,97 @@ function renderPublishRows(state, ctx) {
   if (!files.length) put(filesTop, [{ t: ' '.repeat(x0) }, { t: '（目录里没有可发布的文件）', fg: c(DIM) }]);
 }
 
+/* ───────────────────────── 创建面板 ───────────────────────── */
+
+function createButtons() {
+  return [{ id: 'create:go', label: '创建', key: 'Enter' }, { id: 'create:back', label: '返回', key: 'Esc' }];
+}
+
+/** 创建模式主区域：名称 / 类型 / 模板 / 描述，均可鼠标点击 */
+function renderCreateRows(state, ctx) {
+  const { H, listTop, leftPad, fade, c, put, addHit, colA } = ctx;
+  const cr = state.create || {};
+  const x0 = leftPad + 1;
+  const field = cr.field === 'desc' ? 'desc' : 'name';
+  const type = cr.type === 'skill' ? 'skill' : 'plugin';
+  const template = cr.template || (type === 'skill' ? 'skill' : 'tool');
+  let yy = listTop;
+  put(yy++, [{ t: ' '.repeat(x0) }, { t: 'CREATE', fg: c(ACCENT), bold: true }, { t: '  ·  创建你自己的插件 / 技能，创建后回到聊天区继续制作', fg: c(DIM) }]);
+  yy++;
+  // 名称输入框
+  {
+    const on = field === 'name';
+    const val = String(cr.name || '');
+    const segs = [
+      { t: ' '.repeat(x0) },
+      { t: '名称  ', fg: on ? c(TEXT) : c(DIM), bold: on },
+      { t: ' ' + val + (on ? '▌' : '') + ' ', fg: c(TEXT), bg: c(on ? PANEL_SEL : PANEL), bold: true },
+      { t: '  小写字母 / 数字 / - _（创建目录与命令名）', fg: c(FAINT) }
+    ];
+    put(yy, segs, BG);
+    addHit('create:field', 'name', 0, colA - 1, yy);
+    yy++;
+  }
+  // 类型按钮
+  {
+    const segs = [{ t: ' '.repeat(x0) }, { t: '类型  ', fg: c(DIM) }];
+    let cx = x0 + 6;
+    for (const [id, label] of [['plugin', ' 插件 '], ['skill', ' 技能 ']]) {
+      const on = type === id;
+      const w = ansi.visWidth(label);
+      segs.push({ t: label, fg: on ? c(BG) : c(TEXT), bg: on ? c(ACCENT) : c(PANEL), bold: true });
+      addHit('create:type', id, cx, cx + w - 1, yy);
+      cx += w;
+      segs.push({ t: ' ' }); cx += 1;
+    }
+    put(yy, segs, BG);
+    yy++;
+  }
+  // 模板按钮（仅插件）
+  if (type === 'plugin') {
+    const segs = [{ t: ' '.repeat(x0) }, { t: '模板  ', fg: c(DIM) }];
+    let cx = x0 + 6;
+    for (const tpl of pluginCreate.TEMPLATES) {
+      const label = ' ' + tpl.label + ' ';
+      const w = ansi.visWidth(label);
+      if (cx + w > colA - 1) break;
+      const on = template === tpl.id;
+      segs.push({ t: label, fg: on ? c(BG) : c(TEXT), bg: on ? c(ACCENT) : c(PANEL), bold: true });
+      addHit('create:template', tpl.id, cx, cx + w - 1, yy);
+      cx += w;
+      segs.push({ t: ' ' }); cx += 1;
+    }
+    put(yy, segs, BG);
+    yy++;
+  } else {
+    put(yy, [{ t: ' '.repeat(x0) }, { t: '模板  技能：SKILL.md（Markdown 指令）', fg: c(FAINT) }], BG);
+    yy++;
+  }
+  // 描述输入框
+  {
+    const on = field === 'desc';
+    const val = String(cr.desc || '');
+    const maxW = Math.max(10, colA - x0 - 14);
+    const shown = ansi.visWidth(val) > maxW ? ansi.clipPlain(val, maxW).text : val;
+    const segs = [
+      { t: ' '.repeat(x0) },
+      { t: '描述  ', fg: on ? c(TEXT) : c(DIM), bold: on },
+      { t: ' ' + shown + (on ? '▌' : '') + ' ', fg: c(TEXT), bg: c(on ? PANEL_SEL : PANEL) },
+      { t: '  一句话说明插件用途', fg: c(FAINT) }
+    ];
+    put(yy, segs, BG);
+    addHit('create:field', 'desc', 0, colA - 1, yy);
+    yy++;
+  }
+  yy++;
+  // 预览
+  const nm = pluginCreate.normalizeName(cr.name) || 'my-plugin';
+  const files = type === 'skill' ? 'SKILL.md、README.md' : 'apicode-plugin.json、index.js、README.md';
+  put(yy++, [{ t: ' '.repeat(x0) }, { t: '将创建  ', fg: c(DIM) }, { t: './' + nm + '/', fg: c(TEXT), bold: true }, { t: '  ·  ' + files, fg: c(DIM) }]);
+  put(yy++, [{ t: ' '.repeat(x0) }, { t: '创建后 Hub 会关闭并回到聊天区，可直接告诉 apicode 你的需求让它编写；完成后用 /publish 发布到插件市场或自己使用', fg: c(FAINT) }]);
+  if (cr.error) put(yy++, [{ t: ' '.repeat(x0) }, { t: '❌ ' + cr.error, fg: c(ACCENT), bold: true }]);
+}
+
 /* ───────────────────────── 主渲染 ───────────────────────── */
 
 /**
@@ -476,7 +568,7 @@ function renderHub(state, t, W, H) {
   const visible = Math.max(1, Math.floor(listH / rowH));
   const maxScroll = Math.max(0, items.length - visible);
   const scrollTop = Math.max(0, Math.min(maxScroll, Number(state.scrollTop) || 0));
-  const showList = state.mode !== 'detail' && state.mode !== 'publish';
+  const showList = state.mode !== 'detail' && state.mode !== 'publish' && state.mode !== 'create';
   const detailed = state.mode === 'detail' ? (state.detailItem || items[sel]) : null;
 
   if (showList) {
@@ -555,6 +647,8 @@ function renderHub(state, t, W, H) {
 
   if (state.mode === 'publish') {
     renderPublishRows(state, { W, H, listTop, leftPad, fade, c, put, addHit, colA });
+  } else if (state.mode === 'create') {
+    renderCreateRows(state, { W, H, listTop, leftPad, fade, c, put, addHit, colA });
   }
 
   if (state.mode === 'detail' && detailed) {
@@ -578,6 +672,7 @@ function renderHub(state, t, W, H) {
   else if (state.mode === 'action') hint = '↑↓ 选择 · Enter 确认 · Esc 返回列表 · q 退出';
   else if (state.mode === 'detail') hint = '任意键或点击「返回」回到列表 · q 退出';
   else if (state.mode === 'publish') hint = '点击文件或空格勾选 · ←→ 切换目录 · a 全选 · n 全不选 · i 反选 · Enter 发布 · Esc 返回';
+  else if (state.mode === 'create') hint = '输入文字编辑当前字段 · 点击字段 / Tab 切换 · 点击类型与模板 · Enter 创建 · Esc 返回';
   else hint = '点击条目选择（双击操作）· ↑↓ 选择 · Enter 操作 · s 搜索 · p 发布 · q 退出';
   let statusShown = false;
   if (state.status) {
@@ -602,15 +697,12 @@ function renderHub(state, t, W, H) {
     let btns;
     if (state.mode === 'search') btns = [{ id: 'btn:back', label: '取消', key: 'Esc' }, { id: 'btn:enter', label: '确认搜索', key: 'Enter' }];
     else if (state.mode === 'action' || state.mode === 'detail') btns = [{ id: 'btn:back', label: '返回列表', key: 'Esc' }];
-    else if (state.mode === 'publish') btns = [
-      { id: 'pub:all', label: '全选', key: 'a' }, { id: 'pub:none', label: '全不选', key: 'n' },
-      { id: 'pub:invert', label: '反选', key: 'i' }, { id: 'pub:go', label: '发布所选', key: 'Enter' },
-      { id: 'pub:back', label: '返回', key: 'Esc' }
-    ];
+    else if (state.mode === 'publish') btns = publishButtons(state.publish);
+    else if (state.mode === 'create') btns = createButtons();
     else btns = [
       { id: 'btn:search', label: '搜索', key: 's' }, { id: 'btn:type', label: '分类', key: 't' },
       { id: 'btn:refresh', label: '刷新', key: 'r' }, { id: 'btn:install', label: '安装', key: 'i' },
-      { id: 'btn:publish', label: '发布', key: 'p' }, { id: 'btn:quit', label: '退出', key: 'q' }
+      { id: 'btn:create', label: '创建', key: 'n' }, { id: 'btn:publish', label: '发布', key: 'p' }, { id: 'btn:quit', label: '退出', key: 'q' }
     ];
     const fmt = (b, withKey) => ` ${b.label}${withKey && b.key ? ' ' + b.key : ''} `;
     let withKey = true;
@@ -629,7 +721,7 @@ function renderHub(state, t, W, H) {
       const lab = labels[k];
       const w = ansi.visWidth(lab);
       const room = Math.min(w, W - cx);
-      const isGo = btns[k].id === 'pub:go';
+      const isGo = btns[k].id === 'pub:go' || btns[k].id === 'create:go';
       segs.push({ t: room < w ? ansi.clipPlain(lab, room).text : lab, fg: c(isGo ? BG : TEXT), bg: c(isGo ? ACCENT : PANEL), bold: true });
       addHit(btns[k].id, null, cx, cx + room - 1, H - 1);
       cx += w;
@@ -696,7 +788,8 @@ function playHub(opts = {}) {
       nowMs: Date.now(),
       detailItem: null,
       hits: [],
-      publish: null
+      publish: null,
+      create: null
     };
     const pendingEnrich = new Set();
     const elapsed = () => (Date.now() - startMs) / 1000;
@@ -895,6 +988,26 @@ function playHub(opts = {}) {
         .catch((e) => { pub.busy = false; setStatus('❌ 发布失败：' + String(e && e.message || e), ACCENT); });
     };
 
+    /* ── 创建面板 ── */
+    const openCreate = () => {
+      state.mode = 'create';
+      state.create = { name: '', desc: '', type: 'plugin', template: 'tool', field: 'name', error: '' };
+    };
+    const doCreate = () => {
+      const cr = state.create;
+      if (!cr) return;
+      const name = pluginCreate.normalizeName(cr.name);
+      if (!name) { cr.error = '请先输入名称'; setStatus('❌ 请先输入名称', ACCENT); return; }
+      const bad = pluginCreate.validateName(name);
+      if (bad) { cr.error = '名称不合法：' + bad; setStatus('❌ 名称不合法：' + bad, ACCENT); return; }
+      if (typeof opts.createPlugin !== 'function') { cr.error = '当前环境不支持创建'; return; }
+      let r;
+      try { r = opts.createPlugin({ name, desc: cr.desc, type: cr.type === 'skill' ? 'skill' : 'plugin', template: cr.template }); } catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+      if (!r || !r.ok) { cr.error = (r && r.error) || '创建失败'; setStatus('❌ 创建失败：' + cr.error, ACCENT); return; }
+      cleanup();
+      resolve({ ok: true, cancelled: false, installed: Array.from(state.installed), created: r });
+    };
+
     /* ── 鼠标点击 ── */
     let lastClick = { idx: -1, at: 0 };
     const dispatchClick = (hit) => {
@@ -922,7 +1035,13 @@ function playHub(opts = {}) {
       if (id === 'btn:install') { doInstall(false); return; }
       if (id === 'btn:uninstall') { doUninstall(); return; }
       if (id === 'btn:publish') { openPublish(); return; }
+      if (id === 'btn:create') { openCreate(); return; }
       if (id === 'btn:quit') { quit(false); return; }
+      if (id === 'create:field') { if (state.create) state.create.field = hit.arg === 'desc' ? 'desc' : 'name'; return; }
+      if (id === 'create:type') { if (state.create) { state.create.type = hit.arg === 'skill' ? 'skill' : 'plugin'; if (state.create.type === 'skill') state.create.template = 'skill'; else if (state.create.template === 'skill') state.create.template = 'tool'; } return; }
+      if (id === 'create:template') { if (state.create) state.create.template = hit.arg; return; }
+      if (id === 'create:go') { doCreate(); return; }
+      if (id === 'create:back') { state.mode = 'list'; return; }
       if (id === 'btn:back') {
         if (state.mode === 'search') state.input = state.query;
         state.mode = 'list';
@@ -968,7 +1087,7 @@ function playHub(opts = {}) {
     const handleKey = (key, ch) => {
       const mode = state.mode;
       if (key === 'CTRL_C') { quit(true); return; }
-      if (key === 'CHAR' && ch === 'q' && mode !== 'search') { quit(false); return; }
+      if (key === 'CHAR' && ch === 'q' && mode !== 'search' && mode !== 'create') { quit(false); return; }
 
       if (mode === 'search') {
         if (key === 'ENTER') {
@@ -997,6 +1116,21 @@ function playHub(opts = {}) {
 
       if (mode === 'detail') {
         if (key === 'ESC' || key === 'ENTER' || key === 'CHAR' || key === 'BACKSPACE') state.mode = 'list';
+        return;
+      }
+
+      if (mode === 'create') {
+        const cr = state.create;
+        if (!cr) { state.mode = 'list'; return; }
+        if (key === 'ESC') { state.mode = 'list'; return; }
+        if (key === 'ENTER') { doCreate(); return; }
+        if (key === 'TAB' || key === 'UP' || key === 'DOWN') { cr.field = cr.field === 'desc' ? 'name' : 'desc'; return; }
+        if (key === 'BACKSPACE') { const f = cr.field === 'desc' ? 'desc' : 'name'; cr[f] = Array.from(String(cr[f] || '')).slice(0, -1).join(''); cr.error = ''; return; }
+        if (key === 'CHAR' && ch && ch >= ' ') {
+          const f = cr.field === 'desc' ? 'desc' : 'name';
+          cr[f] = String(cr[f] || '') + ch;
+          cr.error = '';
+        }
         return;
       }
 
@@ -1053,6 +1187,7 @@ function playHub(opts = {}) {
         if (ch === 'i') { doInstall(false); return; }
         if (ch === 'u') { doUninstall(); return; }
         if (ch === 'p') { openPublish(); return; }
+        if (ch === 'n') { openCreate(); return; }
         if (ch === 'd') { state.detailItem = state.items[state.sel] || null; state.mode = 'detail'; return; }
       }
       if (key === 'TAB') { cycleType(); return; }
@@ -1156,5 +1291,5 @@ function playHub(opts = {}) {
 module.exports = {
   BG, ACCENT, CYAN, GREEN, YELLOW, TEXT, DIM, FAINT, MIN_W, MIN_H,
   relativeTime, formatDateTime, filterItems, layoutFor, wrapByWidth,
-  buildDetailRows, buildActionRows, actionOptions, renderHub, renderPublishRows, publishButtons, playHub
+  buildDetailRows, buildActionRows, actionOptions, renderHub, renderPublishRows, publishButtons, renderCreateRows, createButtons, playHub
 };

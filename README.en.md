@@ -29,6 +29,8 @@
 - **Mouse support**: click an item to select it, double-click to open the action menu, click a menu entry to run it, scroll the list with the wheel; a clickable button bar at the bottom (Search / Type / Refresh / Install / Publish / Quit)
 - **Publish panel**: press `p` or click "Publish" to scan local plugin / skill directories, click a directory to switch, click files (or press Space) to choose what to upload, with Select all / None / Invert; click "Publish selected" or press Enter to open the PR
 - **Selective upload**: `apicode hub publish <dir> --files a,b` (or `hubPublish(dir, { files })`) uploads only the selected files and validates required ones (plugin: `apicode-plugin.json` + entry file; skill: `SKILL.md`)
+- **Create your own plugin**: `apicode create <name> [description] [--type plugin|skill] [--template tool|command|hook] [--publish|--local|--global]` scaffolds a plugin or skill; in chat, `/create <name> [request...]` (alias `/creat`) creates the skeleton and hands the request to apicode to write; in Hub click "Create" (`n`), fill in name / type / template, and continue crafting back in the chat
+- **Publish or keep it**: `/publish [dir]` lets you choose "publish to the marketplace" or "use it myself" (install to current project / global); `apicode create ... --publish` submits the PR right away, `--local` / `--global` installs it for your own use
 
 ## What's new in v1.19.0 (Full-screen Hub UI · contributor / commit time / summary)
 
