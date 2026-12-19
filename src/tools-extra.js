@@ -21,6 +21,9 @@ const video = require('./video');
 const symbolIndex = require('./symbol-index');
 const browser = require('./browser');
 const computer = require('./computer');
+const repoMap = require('./repo-map');
+const notebook = require('./notebook');
+const voice = require('./voice');
 
 const EXTRA_SCHEMAS = [
   {
@@ -217,6 +220,57 @@ const EXTRA_SCHEMAS = [
     }
   },
   {
+    name: 'repo_map',
+    description: '生成仓库结构地图：按重要性列出源码文件及其主要符号、被引用次数与规模（带缓存，二次构建只扫变更文件）。适合在大型仓库里先了解全局结构。',
+    parameters: {
+      type: 'object',
+      properties: {
+        focus: { type: 'string', description: '关注的关键字（空格分隔，匹配文件名或符号名，相关文件排前）' },
+        max_chars: { type: 'integer', description: '输出最大字符数（默认 6000）' },
+        refresh: { type: 'boolean', description: '忽略缓存重新扫描（默认 false）' }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'search_code',
+    description: '按自然语言或关键字做代码语义检索（TF-IDF 余弦相似度，无需 embedding 服务）：返回最相关的文件、相关度与命中行。适合找「某个功能在哪里实现」。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要查找的功能/概念/关键字' },
+        limit: { type: 'integer', description: '最多返回文件数（默认 8，最多 30）' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'notebook_execute',
+    description: '执行 Jupyter Notebook（.ipynb）的全部单元格并把输出写回文件，返回各单元格的 stdout/stderr/错误摘要。需要本机已安装 jupyter（pip install nbconvert ipykernel）。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '.ipynb 文件路径' },
+        timeout: { type: 'integer', description: '单个单元格执行超时秒数（默认 120）' },
+        kernel: { type: 'string', description: '内核名（可选，默认 notebook 元数据中的内核）' }
+      },
+      required: ['path']
+    }
+  },
+  {
+    name: 'transcribe_audio',
+    description: '把音频文件（mp3/wav/m4a/webm/ogg 等）转写为文本（调用 OpenAI 兼容 /audio/transcriptions，如 whisper-1）。用于语音输入或会议/访谈录音整理。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '音频文件路径' },
+        language: { type: 'string', description: '语言代码（如 zh / en，可选）' },
+        prompt: { type: 'string', description: '提示词，引导专有名词/术语写法（可选）' }
+      },
+      required: ['path']
+    }
+  },
+  {
     name: 'browser_open',
     description: '用无头浏览器（Chrome/Edge/Chromium）打开网页并返回标题与 URL。后续可用 browser_snapshot / browser_click / browser_type / browser_screenshot 操作页面。',
     parameters: {
@@ -257,6 +311,70 @@ const EXTRA_SCHEMAS = [
     name: 'browser_close',
     description: '关闭浏览器并清理临时用户目录。',
     parameters: { type: 'object', properties: {}, required: [] }
+  },
+  {
+    name: 'browser_click_text',
+    description: '按页面可见文本（按钮/链接文字，或 aria-label / placeholder / title）查找并点击元素。比记编号更稳，适合点击「登录」「提交」等。危险操作，需确认。',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '要点击元素的可见文本' },
+        exact: { type: 'boolean', description: '是否要求文本完全相等（默认 false，包含即可）' }
+      },
+      required: ['text']
+    }
+  },
+  {
+    name: 'browser_tabs',
+    description: '管理浏览器多标签页：action=list 列出、new 新建并切换（可带 url）、switch 切换（id 或下标）、close 关闭（id 可选，默认当前）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'new', 'switch', 'close'], description: '操作类型（默认 list）' },
+        url: { type: 'string', description: 'new 时打开的地址（可选）' },
+        id: { type: 'string', description: 'switch / close 的标签页 id 或下标' }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'browser_network',
+    description: '浏览器网络监控与请求拦截：action=list 查看捕获的请求（可按 filter 子串 / type / status 过滤）、enable 开始捕获、disable 停止、clear 清空、wait 等待匹配 pattern 的响应、route 设置拦截规则（block 拦截 / mock 返回模拟响应，rules 数组）、clear_routes 清除规则。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'enable', 'disable', 'clear', 'wait', 'route', 'clear_routes'], description: '操作类型（默认 list）' },
+        filter: { type: 'string', description: 'list 时按 URL 子串过滤（可选）' },
+        type: { type: 'string', description: 'list 时按资源类型过滤：XHR / Fetch / Document / Script / Image 等（可选）' },
+        status: { type: 'integer', description: 'list 时按状态码过滤（可选）' },
+        limit: { type: 'integer', description: 'list 最多条数（默认 100）' },
+        pattern: { type: 'string', description: 'wait 时等待的 URL 子串或正则（可选）' },
+        timeout_ms: { type: 'integer', description: 'wait 超时毫秒（默认 15000）' },
+        rules: {
+          type: 'array',
+          description: 'route 时的拦截规则',
+          items: {
+            type: 'object',
+            properties: {
+              urlPattern: { type: 'string', description: 'URL 子串（或配合 regex=true 作正则）' },
+              regex: { type: 'boolean', description: 'urlPattern 是否按正则匹配' },
+              action: { type: 'string', enum: ['block', 'mock', 'continue'], description: 'block 拦截 / mock 返回模拟响应 / continue 放行' },
+              status: { type: 'integer', description: 'mock 的状态码（默认 200）' },
+              body: { type: 'string', description: 'mock 的响应体' },
+              contentType: { type: 'string', description: 'mock 的 Content-Type（默认 application/json）' },
+              headers: { type: 'object', description: 'mock 的额外响应头（可选）' }
+            },
+            required: ['urlPattern']
+          }
+        }
+      },
+      required: []
+    }
+  },
+  {
+    name: 'browser_scroll',
+    description: '滚动当前页面：delta 正数向下、负数向上（像素）；不传则向下滚动约一屏。返回滚动后的位置。',
+    parameters: { type: 'object', properties: { delta: { type: 'integer', description: '滚动像素（可选）' } }, required: [] }
   },
   {
     name: 'computer_screenshot',
@@ -345,7 +463,7 @@ const EXTRA_SCHEMAS = [
   }
 ];
 
-const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'browser_click', 'browser_type', 'browser_eval', 'computer_click', 'computer_type', 'computer_key']);
+const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'notebook_execute', 'browser_click', 'browser_click_text', 'browser_type', 'browser_eval', 'browser_network', 'computer_click', 'computer_type', 'computer_key']);
 
 function formatTodos(todos) {
   if (!todos.length) return '(任务清单为空)';
@@ -512,6 +630,31 @@ async function runExtraTool(name, args, ctx = {}) {
       const r = symbolIndex.searchSymbols({ query: args.query, rootDir, path: args.path, kind: args.kind, lang: args.lang, exact: args.exact, limit: args.limit });
       return symbolIndex.formatSymbols(r, rootDir);
     }
+    case 'repo_map': {
+      const map = repoMap.buildRepoMap(rootDir, { force: args.refresh === true, cacheDir: ctx.cacheDir });
+      return repoMap.renderRepoMap(map, { focus: args.focus, maxChars: args.max_chars || 6000 });
+    }
+    case 'search_code': {
+      const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir });
+      return repoMap.formatSearchCode(r);
+    }
+    case 'notebook_execute': {
+      const p = resolve(args.path);
+      if (ctx.checkpoints && typeof ctx.checkpoints.snapshotFile === 'function') { try { ctx.checkpoints.snapshotFile(p); } catch (e) { /* ignore */ } }
+      if (ctx.backupSession) { try { ensureBackup(ctx.backupSession, p); } catch (e) { /* ignore */ } }
+      const r = notebook.executeNotebook(p, { timeout: args.timeout, kernel: args.kernel });
+      if (!r.ok) return `❌ Notebook 执行失败：${r.error}`;
+      if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(typeof ctx._normPath === 'function' ? ctx._normPath(p) : p);
+      return `✅ 已执行 ${p}（输出已写回文件，原文件已备份）\n${r.text}`;
+    }
+    case 'transcribe_audio': {
+      const p = resolve(args.path);
+      let r;
+      if (typeof ctx.transcribe === 'function') r = await ctx.transcribe(p, { language: args.language, prompt: args.prompt });
+      else r = await voice.transcribeFile(p, { config: ctx.config, language: args.language, prompt: args.prompt });
+      if (!r || !r.ok) return `❌ 音频转写失败：${(r && r.error) || '未知错误'}`;
+      return `🎙 转写结果（${r.model || voice.DEFAULT_MODEL}）：\n${r.text || '（空）'}`;
+    }
     case 'browser_open': {
       try {
         const b = await browser.getBrowser();
@@ -562,6 +705,55 @@ async function runExtraTool(name, args, ctx = {}) {
     case 'browser_close': {
       const r = await browser.closeBrowser();
       return r.closed ? '✅ 浏览器已关闭。' : '浏览器未在运行。';
+    }
+    case 'browser_click_text': {
+      try {
+        const b = await browser.getBrowser();
+        const r = await b.clickByText(args.text, { exact: args.exact === true });
+        return `✅ 已点击 <${r.clicked.tag}>「${r.clicked.label}」(${Math.round(r.clicked.x)}, ${Math.round(r.clicked.y)})`;
+      } catch (e) { return `❌ 按文本点击失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_tabs': {
+      try {
+        const b = await browser.getBrowser();
+        const action = String(args.action || 'list');
+        if (action === 'new') { const r = await b.newTab(args.url); return `✅ 已新建并切换标签页：${r.id} ${r.url}`; }
+        if (action === 'switch') { if (args.id == null) return '❌ switch 需要 id（标签页 id 或下标）'; const r = await b.switchTab(String(args.id)); return `✅ 已切换到：${r.title || '(无标题)'} — ${r.url}`; }
+        if (action === 'close') { const r = await b.closeTab(args.id != null ? String(args.id) : undefined); return `✅ 已关闭标签页 ${r.closed}`; }
+        if (action === 'list') { const tabs = await b.listTabs(); return tabs.length ? tabs.map((t, i) => `${t.current ? '▶' : ' '} [${i}] ${t.id} ${t.title || '(无标题)'} — ${t.url}`).join('\n') : '（没有标签页）'; }
+        return `❌ 未知 action：${action}`;
+      } catch (e) { return `❌ 标签页操作失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_network': {
+      try {
+        const b = await browser.getBrowser();
+        const action = String(args.action || 'list');
+        if (action === 'enable') { await b.enableNetwork(); return '✅ 已开始捕获网络请求（可用 browser_network action=list 查看）。'; }
+        if (action === 'disable') { await b.disableNetwork(); return '✅ 已停止捕获网络请求。'; }
+        if (action === 'clear') { b.clearRequests(); return '✅ 已清空网络请求记录。'; }
+        if (action === 'clear_routes') { await b.clearRoutes(); return '✅ 已清除请求拦截规则。'; }
+        if (action === 'route') {
+          const r = await b.setRoutes(args.rules || []);
+          return `✅ 已设置 ${r.routes} 条拦截规则（block / mock / continue）。`;
+        }
+        if (action === 'wait') {
+          if (!args.pattern) return '❌ wait 需要 pattern（URL 子串或正则）';
+          if (!b.network.enabled) await b.enableNetwork();
+          const r = await b.waitForResponse(String(args.pattern), Number(args.timeout_ms) || 15000);
+          return r ? `✅ 收到响应：${r.status} ${r.mimeType || ''} ${r.url}` : `⌛ 等待超时（${args.pattern} 未出现）`;
+        }
+        if (!b.network.enabled) await b.enableNetwork();
+        const list = b.listRequests({ filter: args.filter, type: args.type, status: args.status, limit: args.limit });
+        if (!list.length) return '（没有捕获到匹配的请求）';
+        return list.map(r => `${r.failed ? '✗' : (r.status || '…')} ${r.method || ''} ${r.type || ''} ${r.url}${r.errorText ? ' — ' + r.errorText : ''}`).join('\n');
+      } catch (e) { return `❌ 网络操作失败：${e && e.message ? e.message : e}`; }
+    }
+    case 'browser_scroll': {
+      try {
+        const b = await browser.getBrowser();
+        const r = await b.scroll(args.delta);
+        return `✅ 已滚动到 y=${r.scrollY} / ${r.scrollHeight}（视口高 ${r.innerHeight}）`;
+      } catch (e) { return `❌ 滚动失败：${e && e.message ? e.message : e}`; }
     }
     case 'computer_screenshot': {
       const r = computer.screenshot(null, { x: args.x, y: args.y, width: args.width, height: args.height });

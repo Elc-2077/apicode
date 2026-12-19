@@ -1,7 +1,9 @@
 /**
  * 浏览器自动化（Chrome DevTools Protocol，零额外依赖）：
  * 启动本机 Chrome / Edge / Chromium 无头实例，通过 WebSocket 直接与 CDP 通信。
- * 提供 navigate / snapshot（页面结构与可交互元素编号）/ click / type / screenshot / eval。
+ * 提供 navigate / snapshot（页面结构与可交互元素编号）/ click / type / screenshot / eval，
+ * 以及多标签页管理（newTab / listTabs / switchTab / closeTab）、网络日志与请求拦截（enableNetwork /
+ * requests / setRoutes）、按文本定位点击（clickByText）与滚动（scroll）。
  *
  * 由 tools-extra 中的 browser_* 工具调用；也可单独 require 使用。
  */
@@ -60,6 +62,12 @@ class BrowserSession {
     this.userDataDir = null;
     this.lastSnapshot = null;
     this.headless = opts.headless !== false;
+    // 多标签页 / 网络监控 / 请求拦截
+    this.currentTabId = null;
+    this.network = { enabled: false, requests: new Map(), order: [] };
+    this.routes = [];
+    this.intercepting = false;
+    this._eventHandlers = new Set();
   }
 
   async launch() {
@@ -105,6 +113,7 @@ class BrowserSession {
     }
     if (!pageInfo) throw new Error('无法创建浏览器页面');
     this.pageWsUrl = pageInfo.webSocketDebuggerUrl;
+    this.currentTabId = pageInfo.id || null;
     await this._connect();
     await this.send('Page.enable');
     await this.send('Runtime.enable');
@@ -126,6 +135,8 @@ class BrowserSession {
           this.pending.delete(msg.id);
           if (msg.error) rej(new Error(msg.error.message || JSON.stringify(msg.error)));
           else res(msg.result);
+        } else if (msg.method) {
+          try { this._handleEvent(msg); } catch (e) { /* 事件处理失败不影响主流程 */ }
         }
       });
       ws.addEventListener('close', () => {
@@ -133,6 +144,184 @@ class BrowserSession {
         this.pending.clear();
       });
     });
+  }
+
+  /** 处理 CDP 事件：网络日志、请求拦截（Fetch.requestPaused）、自定义监听 */
+  _handleEvent(msg) {
+    const p = msg.params || {};
+    if (msg.method === 'Network.requestWillBeSent') {
+      if (this.network.enabled) {
+        const id = p.requestId;
+        if (!this.network.requests.has(id)) this.network.order.push(id);
+        this.network.requests.set(id, { id, url: p.request && p.request.url, method: p.request && p.request.method, type: p.type || '', status: null, mimeType: '', startedAt: Date.now(), failed: false });
+        if (this.network.order.length > 500) { const old = this.network.order.shift(); this.network.requests.delete(old); }
+      }
+    } else if (msg.method === 'Network.responseReceived') {
+      const rec = this.network.requests.get(p.requestId);
+      if (rec && p.response) { rec.status = p.response.status; rec.mimeType = p.response.mimeType || ''; }
+    } else if (msg.method === 'Network.loadingFailed') {
+      const rec = this.network.requests.get(p.requestId);
+      if (rec) { rec.failed = true; rec.errorText = p.errorText || ''; }
+    } else if (msg.method === 'Fetch.requestPaused') {
+      this._handlePaused(p);
+    }
+    for (const h of this._eventHandlers) { try { h(msg); } catch (e) { /* ignore */ } }
+  }
+
+  _findRoute(url) {
+    for (const r of this.routes) {
+      if (!r || !r.urlPattern) continue;
+      if (r.regex) {
+        try { if (new RegExp(r.urlPattern, r.flags || '').test(url)) return r; } catch (e) { /* ignore */ }
+      } else if (String(url || '').includes(r.urlPattern)) return r;
+    }
+    return null;
+  }
+
+  _handlePaused(p) {
+    const url = (p.request && p.request.url) || '';
+    const route = this._findRoute(url);
+    const send = (method, params) => this.send(method, params).catch(() => {});
+    if (route && route.action === 'block') {
+      send('Fetch.failRequest', { requestId: p.requestId, errorReason: route.errorReason || 'BlockedByClient' });
+      this._interceptLog = this._interceptLog || [];
+      this._interceptLog.push({ url, action: 'blocked' });
+      return;
+    }
+    if (route && route.action === 'mock') {
+      const body = Buffer.from(String(route.body == null ? '' : route.body), 'utf8').toString('base64');
+      const headers = [{ name: 'Content-Type', value: route.contentType || 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }];
+      if (route.headers && typeof route.headers === 'object') for (const [k, v] of Object.entries(route.headers)) headers.push({ name: k, value: String(v) });
+      send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: Number(route.status) || 200, responseHeaders: headers, body });
+      this._interceptLog = this._interceptLog || [];
+      this._interceptLog.push({ url, action: 'mocked' });
+      return;
+    }
+    send('Fetch.continueRequest', { requestId: p.requestId });
+  }
+
+  onEvent(fn) { if (typeof fn === 'function') this._eventHandlers.add(fn); return () => this._eventHandlers.delete(fn); }
+
+  async enableNetwork() {
+    if (!this.network.enabled) { await this.send('Network.enable'); this.network.enabled = true; }
+    return { ok: true };
+  }
+
+  async disableNetwork() { if (this.network.enabled) { try { await this.send('Network.disable'); } catch (e) { /* ignore */ } this.network.enabled = false; } return { ok: true }; }
+
+  /** 列出捕获的网络请求（可按 url 子串 / 类型 / 状态码过滤） */
+  listRequests(opts = {}) {
+    const filter = String(opts.filter || '').toLowerCase();
+    let list = this.network.order.map(id => this.network.requests.get(id)).filter(Boolean);
+    if (filter) list = list.filter(r => String(r.url || '').toLowerCase().includes(filter));
+    if (opts.type) list = list.filter(r => String(r.type || '').toLowerCase() === String(opts.type).toLowerCase());
+    if (opts.status) list = list.filter(r => r.status === Number(opts.status));
+    const limit = Math.max(1, Math.min(500, Number(opts.limit) || 100));
+    return list.slice(-limit);
+  }
+
+  clearRequests() { this.network.requests.clear(); this.network.order = []; return { ok: true }; }
+
+  /** 等待匹配的响应（url 子串或正则）；超时返回 null */
+  waitForResponse(pattern, timeoutMs = 15000) {
+    const test = (url) => {
+      const u = String(url || '');
+      if (pattern instanceof RegExp) return pattern.test(u);
+      return u.includes(String(pattern));
+    };
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; clearTimeout(timer); off(); resolve(v); };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      const off = this.onEvent((msg) => {
+        if (msg.method === 'Network.responseReceived' && msg.params && msg.params.response && test(msg.params.response.url)) {
+          const p = msg.params;
+          finish({ requestId: p.requestId, url: p.response.url, status: p.response.status, mimeType: p.response.mimeType });
+        }
+      });
+    });
+  }
+
+  /**
+   * 设置请求拦截规则：rules = [{ urlPattern, regex?, action:'block'|'mock'|'continue', status?, body?, contentType?, headers?, errorReason? }]
+   * 启用后会开启 CDP Fetch 拦截；action='continue' 的请求照常放行。
+   */
+  async setRoutes(rules) {
+    this.routes = Array.isArray(rules) ? rules.filter(r => r && r.urlPattern).map(r => Object.assign({}, r, { action: r.action || 'continue' })) : [];
+    if (this.routes.length && !this.intercepting) {
+      await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+      this.intercepting = true;
+    } else if (!this.routes.length && this.intercepting) {
+      await this.send('Fetch.disable');
+      this.intercepting = false;
+    }
+    return { ok: true, routes: this.routes.length };
+  }
+
+  async clearRoutes() { return this.setRoutes([]); }
+
+  async _listTargets() {
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.port}/json/list`);
+      if (!res.ok) return [];
+      const list = await res.json();
+      return (Array.isArray(list) ? list : []).filter(t => t && t.type === 'page');
+    } catch (e) { return []; }
+  }
+
+  async listTabs() {
+    const list = await this._listTargets();
+    return list.map(t => ({ id: t.id, url: t.url, title: t.title, current: t.id === this.currentTabId }));
+  }
+
+  async _switchToTarget(wsUrl, id) {
+    try { if (this.ws) this.ws.close(); } catch (e) { /* ignore */ }
+    for (const { reject } of this.pending.values()) { try { reject(new Error('已切换标签页')); } catch (e) { /* ignore */ } }
+    this.pending.clear();
+    this.ws = null;
+    this.pageWsUrl = wsUrl;
+    this.currentTabId = id || null;
+    await this._connect();
+    await this.send('Page.enable');
+    await this.send('Runtime.enable');
+    if (this.network.enabled) await this.send('Network.enable');
+    if (this.intercepting) await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  }
+
+  /** 新建标签页并切换过去；url 缺省为 about:blank */
+  async newTab(url) {
+    let target = String(url || 'about:blank').trim();
+    if (target && target !== 'about:blank' && !/^[a-z][a-z0-9+.-]*:/i.test(target)) target = 'https://' + target;
+    const res = await fetch(`http://127.0.0.1:${this.port}/json/new?${encodeURIComponent(target)}`, { method: 'PUT' });
+    if (!res.ok) throw new Error('新建标签页失败：HTTP ' + res.status);
+    const info = await res.json();
+    await this._switchToTarget(info.webSocketDebuggerUrl, info.id);
+    return { ok: true, id: info.id, url: target };
+  }
+
+  /** 切换标签页：id 或列表下标 */
+  async switchTab(idOrIndex) {
+    const list = await this._listTargets();
+    let t = list.find(x => x.id === idOrIndex);
+    if (!t && /^\d+$/.test(String(idOrIndex))) t = list[Number(idOrIndex)];
+    if (!t) throw new Error(`未找到标签页：${idOrIndex}（共 ${list.length} 个）`);
+    if (t.id !== this.currentTabId) await this._switchToTarget(t.webSocketDebuggerUrl, t.id);
+    return { ok: true, id: t.id, url: t.url, title: t.title };
+  }
+
+  /** 关闭标签页（缺省关闭当前；若关的是当前页则切到剩余的第一个） */
+  async closeTab(id) {
+    const list = await this._listTargets();
+    const target = id ? list.find(x => x.id === id) : list.find(x => x.id === this.currentTabId);
+    if (!target) throw new Error('没有可关闭的标签页');
+    const wasCurrent = target.id === this.currentTabId;
+    try { await fetch(`http://127.0.0.1:${this.port}/json/close/${target.id}`); } catch (e) { /* ignore */ }
+    if (wasCurrent) {
+      const rest = (await this._listTargets()).filter(x => x.id !== target.id);
+      if (rest.length) await this._switchToTarget(rest[0].webSocketDebuggerUrl, rest[0].id);
+    }
+    return { ok: true, closed: target.id };
   }
 
   send(method, params = {}) {
@@ -302,6 +491,38 @@ class BrowserSession {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, Buffer.from(r.data, 'base64'));
     return out;
+  }
+
+  /** 按可见文本（或 aria-label / placeholder / title）查找并点击元素；opts.exact 要求完全相等 */
+  async clickByText(text, opts = {}) {
+    const want = String(text == null ? '' : text).trim();
+    if (!want) throw new Error('clickByText 需要文本');
+    const found = await this.eval(`(() => {
+      const want = ${JSON.stringify(want)}.toLowerCase();
+      const exact = ${opts.exact === true ? 'true' : 'false'};
+      const vis = (el) => { if (!el || !el.getBoundingClientRect) return false; const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+      const sel = 'a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[onclick],[contenteditable=true],label,summary';
+      const cands = Array.from(document.querySelectorAll(sel)).filter(vis);
+      const labelOf = (el) => ((el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || el.value || el.getAttribute('alt') || '') + '').trim().replace(/\s+/g, ' ');
+      let hit = cands.find(el => { const l = labelOf(el).toLowerCase(); return exact ? l === want : l.includes(want); });
+      if (!hit) { const any = Array.from(document.querySelectorAll('body *')).filter(vis).filter(el => { const l = labelOf(el).toLowerCase(); return l && (exact ? l === want : l.includes(want)); }); any.sort((a, b) => labelOf(a).length - labelOf(b).length); hit = any[0]; }
+      if (!hit) return null;
+      hit.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = hit.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, tag: hit.tagName.toLowerCase(), label: labelOf(hit).slice(0, 100) };
+    })()`);
+    if (!found) throw new Error(`未找到文本为「${want}」的可点击元素`);
+    await this._mouseClick(found.x, found.y);
+    await sleep(150);
+    return { ok: true, clicked: found };
+  }
+
+  /** 滚动页面：delta 正数向下、负数向上（像素）；缺省滚动一屏 */
+  async scroll(delta) {
+    const dy = Number.isFinite(Number(delta)) && Number(delta) !== 0 ? Number(delta) : null;
+    const r = await this.eval(`(() => { const dy = ${dy == null ? 'Math.round(innerHeight * 0.8)' : dy}; window.scrollBy(0, dy); return { scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement.scrollHeight, innerHeight }; })()`);
+    await sleep(120);
+    return r;
   }
 
   async close() {

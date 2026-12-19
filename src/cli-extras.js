@@ -1,0 +1,174 @@
+/**
+ * 顶层子命令扩展：apicode skill / plugin / bench / image / voice / lsp-install
+ * 由 bin/cli.js 在进入 REPL / -p 模式之前分发。
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'bench', 'image', 'img', 'voice', 'lsp-install']);
+
+function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
+
+function flagValue(argv, name) {
+  const i = argv.indexOf(name);
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : '';
+}
+
+async function runSkillCli(argv) {
+  const mk = require('./marketplace');
+  const sub = (argv[1] || 'list').toLowerCase();
+  const rest = argv.slice(2);
+  const global = rest.includes('--global') || rest.includes('-g');
+  const positional = rest.filter(a => !a.startsWith('-'));
+  if (sub === 'list') {
+    const list = mk.listInstalledSkills(process.cwd());
+    if (!list.length) { console.log('还没有安装任何技能。可用：apicode skill install <本地目录|git地址|npm包>'); return 0; }
+    for (const s of list) console.log(`  ${s.name}${s.description ? ' — ' + s.description : ''}  [${s.source}] ${s.dir}`);
+    return 0;
+  }
+  if (sub === 'search') {
+    const q = positional.join(' ');
+    const r = await mk.fetchIndex({});
+    if (!r.ok) { console.error('获取市场索引失败：' + r.error); return 1; }
+    const rows = mk.searchCatalog(r.index, q, { type: 'skill' });
+    if (!rows.length) { console.log('没有找到匹配的技能。'); return 0; }
+    for (const it of rows) console.log(`  ${it.name}${it.version ? '@' + it.version : ''} — ${it.description || ''}${it.source || it.url ? '  (' + (it.source || it.url) + ')' : ''}`);
+    return 0;
+  }
+  if (sub === 'install' || sub === 'add') {
+    const src = positional[0];
+    if (!src) { console.error('用法：apicode skill install <本地目录|git地址|npm包> [--global]'); return 2; }
+    const r = mk.installSkill(src, { rootDir: process.cwd(), global });
+    if (!r.ok) { console.error('安装失败：' + r.error); return 1; }
+    for (const s of r.installed) console.log(`✅ 已安装技能 ${s.name} → ${s.dir}`);
+    return 0;
+  }
+  if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
+    const name = positional[0];
+    if (!name) { console.error('用法：apicode skill remove <名称>'); return 2; }
+    const r = mk.removeSkill(name, { rootDir: process.cwd() });
+    if (!r.ok) { console.error('卸载失败：' + r.error); return 1; }
+    console.log(`✅ 已卸载技能 ${r.removed}`);
+    return 0;
+  }
+  console.error('用法：apicode skill <list|search|install|remove> ...');
+  return 2;
+}
+
+async function runPluginCli(argv) {
+  const mk = require('./marketplace');
+  const sub = (argv[1] || 'list').toLowerCase();
+  const rest = argv.slice(2);
+  const global = rest.includes('--global') || rest.includes('-g');
+  const positional = rest.filter(a => !a.startsWith('-'));
+  if (sub === 'list') {
+    const list = mk.loadPlugins(process.cwd());
+    if (!list.length) { console.log('还没有安装任何插件。可用：apicode plugin install <本地目录|git地址|npm包>'); return 0; }
+    for (const p of list) console.log(`  ${p.name}${p.version ? '@' + p.version : ''} — ${p.description || ''}  [${p.scope}] 工具 ${p.tools.length} · 命令 ${p.commands.length} · hooks ${Object.keys(p.hooks || {}).length}`);
+    return 0;
+  }
+  if (sub === 'search') {
+    const q = positional.join(' ');
+    const r = await mk.fetchIndex({});
+    if (!r.ok) { console.error('获取市场索引失败：' + r.error); return 1; }
+    const rows = mk.searchCatalog(r.index, q, { type: 'plugin' });
+    if (!rows.length) { console.log('没有找到匹配的插件。'); return 0; }
+    for (const it of rows) console.log(`  ${it.name}${it.version ? '@' + it.version : ''} — ${it.description || ''}`);
+    return 0;
+  }
+  if (sub === 'install' || sub === 'add') {
+    const src = positional[0];
+    if (!src) { console.error('用法：apicode plugin install <本地目录|git地址|npm包> [--global]'); return 2; }
+    const r = mk.installPlugin(src, { rootDir: process.cwd(), global });
+    if (!r.ok) { console.error('安装失败：' + r.error); return 1; }
+    console.log(`✅ 已安装插件 ${r.name} → ${r.dir}`);
+    return 0;
+  }
+  if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
+    const name = positional[0];
+    if (!name) { console.error('用法：apicode plugin remove <名称>'); return 2; }
+    const r = mk.removePlugin(name, { rootDir: process.cwd() });
+    if (!r.ok) { console.error('卸载失败：' + r.error); return 1; }
+    console.log(`✅ 已卸载插件 ${r.removed}`);
+    return 0;
+  }
+  console.error('用法：apicode plugin <list|search|install|remove> ...');
+  return 2;
+}
+
+async function runBenchCli(argv) {
+  const bench = require('./bench');
+  const asJson = argv.includes('--json');
+  if (argv.includes('--live')) {
+    const { loadConfig, listApis } = require('./config');
+    const saved = loadConfig() || {};
+    const apis = listApis();
+    const apiName = flagValue(argv, '--api') || saved.lastApi;
+    const api = apis.find(a => a.name === apiName) || apis[0];
+    const model = flagValue(argv, '--model') || saved.lastModel || (api && api.model) || '';
+    const config = api ? Object.assign({}, api, { model, hooksEnabled: false, memoryEnabled: false }) : { model };
+    const r = await bench.runLiveBench({ config, tasksFile: flagValue(argv, '--tasks') || '' });
+    if (asJson) console.log(JSON.stringify(r, null, 2)); else console.log(bench.formatBenchReport(r));
+    return r.ok ? 0 : 1;
+  }
+  const r = await bench.runOfflineBench({});
+  if (asJson) console.log(JSON.stringify(r, null, 2)); else console.log(bench.formatBenchReport(r));
+  return r.ok ? 0 : 1;
+}
+
+function runImageCli(argv) {
+  const file = argv.slice(1).find(a => !a.startsWith('-'));
+  if (!file) { console.error('用法：apicode image <图片路径> [--width N] [--height N]'); return 2; }
+  const ti = require('./term-image');
+  const r = ti.displayImage(path.resolve(file), {
+    width: Number(flagValue(argv, '--width')) || undefined,
+    height: Number(flagValue(argv, '--height')) || undefined,
+    protocol: flagValue(argv, '--protocol') || undefined,
+    out: process.stdout, isTTY: process.stdout.isTTY
+  });
+  if (!r.shown) { console.error('当前终端不支持内联图片（支持 iTerm2 / Kitty / Sixel；可用 APICODE_IMAGE_PROTOCOL 强制指定）或文件不存在。'); return 1; }
+  return 0;
+}
+
+async function runVoiceCli(argv) {
+  const file = argv.slice(1).find(a => !a.startsWith('-'));
+  if (!file) { console.error('用法：apicode voice <音频文件> [--language zh]'); return 2; }
+  const { loadConfig } = require('./config');
+  const voice = require('./voice');
+  const r = await voice.transcribeFile(path.resolve(file), { config: loadConfig() || {}, language: flagValue(argv, '--language') || undefined });
+  if (!r.ok) { console.error('转写失败：' + r.error); return 1; }
+  console.log(r.text);
+  return 0;
+}
+
+function runLspInstallCli(argv) {
+  const lsp = require('./lsp-client');
+  const global = argv.includes('--global');
+  const root = flagValue(argv, '--cwd') || process.cwd();
+  const langs = lsp.detectProjectLanguages(root);
+  const servers = lsp.defaultServersFor(root, { counts: langs });
+  if (!servers.length) { console.log('未检测到需要语言服务器的源码语言。'); return 0; }
+  let failed = 0;
+  for (const s of servers) {
+    if (lsp.whichBin(s.command)) { console.log(`✔ ${s.name}：已安装（${s.command}）`); continue; }
+    if (!s.packages && !s.install) { console.log(`- ${s.name}：没有自动安装方式，请手动安装 ${s.command}`); continue; }
+    console.log(`… 正在安装 ${s.name}（${s.packages ? 'npm install -g ' + s.packages.join(' ') : s.install.command + ' ' + s.install.args.join(' ')}）`);
+    const r = lsp.installServer(s);
+    if (r.ok) console.log(`✅ ${s.name} 安装完成`); else { failed++; console.error(`❌ ${s.name} 安装失败：${r.error}`); }
+  }
+  return failed ? 1 : 0;
+}
+
+async function run(argv) {
+  const cmd = String(argv[0] || '').toLowerCase();
+  if (cmd === 'skill' || cmd === 'skills') return runSkillCli(argv);
+  if (cmd === 'plugin' || cmd === 'plugins') return runPluginCli(argv);
+  if (cmd === 'bench') return runBenchCli(argv);
+  if (cmd === 'image' || cmd === 'img') return runImageCli(argv);
+  if (cmd === 'voice') return runVoiceCli(argv);
+  if (cmd === 'lsp-install') return runLspInstallCli(argv);
+  return 2;
+}
+
+module.exports = { isExtraCommand, run, COMMANDS };

@@ -17,6 +17,7 @@ const SKILL_FILE = 'SKILL.md';
 
 // 项目根与主目录下都适用的技能根相对路径
 const SKILL_ROOT_SUBDIRS = [
+  path.join('.apicode', 'skills'),
   path.join('.zcode', 'skills'),
   path.join('.agents', 'skills'),
   path.join('.claude', 'skills')
@@ -83,6 +84,9 @@ function skillRoots(rootDir) {
     if (isDirLike(inProject)) project.push(inProject);
     if (isDirLike(inHome)) global.push(inHome);
   }
+  // 市场安装的全局技能目录
+  const marketHome = path.join(os.homedir(), '.api-usage-tracker', 'skills');
+  if (isDirLike(marketHome)) global.push(marketHome);
   return dedupePaths([...project, ...global]);
 }
 

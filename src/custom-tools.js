@@ -60,6 +60,15 @@ function loadCustomTools(rootDir, opts = {}) {
       } catch (e) { /* 加载失败跳过 */ }
     }
   }
+  // 插件（~/.api-usage-tracker/plugins 与 <root>/.apicode/plugins）导出的工具
+  try {
+    for (const p of require('./marketplace').loadPlugins(rootDir)) {
+      for (const d of p.tools || []) {
+        const def = normalizeDef(d, p.dir, 'plugin:' + p.name);
+        if (def) map.set(def.name, def);
+      }
+    }
+  } catch (e) { /* 插件加载失败不影响内置工具 */ }
   return Array.from(map.values());
 }
 

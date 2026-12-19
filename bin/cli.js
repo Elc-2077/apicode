@@ -40,7 +40,13 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode                     交互模式（全屏对话界面）
   apicode -p "<提示词>"        非交互模式：不开界面运行一次并退出（apicode -p --help 查看全部选项）
   apicode lsp                 启动 LSP 服务（stdio，供 IDE 插件对接）
+  apicode lsp-install         为当前项目语言自动安装 LSP 语言服务器
   apicode mcp-serve           把 apicode 作为 MCP Server 暴露（stdio；--read-only 只读 / --auto 自动批准）
+  apicode skill <list|search|install|remove>    技能市场：从本地目录 / git / npm 安装技能
+  apicode plugin <list|search|install|remove>   插件市场：安装带工具 / hooks 的插件
+  apicode bench [--live] [--json]              离线自检 / 在线模型评测
+  apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
+  apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）
   apicode update              检查并更新
   apicode serve [--port N]    启动代理服务器
   apicode monitor             监控模式
@@ -65,6 +71,15 @@ if (args[0] === 'mcp-serve') {
   const server = createMcpServer({ readOnly: args.includes('--read-only'), auto: args.includes('--auto'), rootDir: process.cwd() });
   server.serve(process.stdin, process.stdout);
   return;
+}
+
+// 顶层扩展子命令：skill / plugin / bench / image / voice / lsp-install
+{
+  const extras = require('../src/cli-extras');
+  if (args.length && extras.isExtraCommand(args[0])) {
+    extras.run(args).then((code) => { process.exitCode = code || 0; }).catch((e) => { console.error('apicode: ' + ((e && e.message) || e)); process.exitCode = 1; });
+    return;
+  }
 }
 
 // 非交互模式（-p / --print / --help / --version）
@@ -216,6 +231,22 @@ async function startREPL() {
   config.configFile = path.join(os.homedir(), '.api-usage-tracker', 'config.json');
   config.allowOutsideProject = savedCfg.allowOutsideProject === true;
   config.requireReadBeforeWrite = savedCfg.requireReadBeforeWrite !== false;
+  // v1.16：模型路由 / 提示缓存 / 自动记忆 / 内联图片 / 音频 / LSP 自动安装 / 沙箱与预算等
+  config.routing = savedCfg.routing !== undefined ? savedCfg.routing : savedCfg.modelRouter;
+  config.promptCaching = savedCfg.promptCaching;
+  config.forcePromptCacheKey = savedCfg.forcePromptCacheKey === true;
+  config.autoMemory = savedCfg.autoMemory;
+  config.inlineImages = savedCfg.inlineImages === true;
+  config.audio = savedCfg.audio;
+  config.lsp = savedCfg.lsp;
+  config.lspAutoInstall = savedCfg.lspAutoInstall === true;
+  config.sandbox = savedCfg.sandbox;
+  config.permissionMode = savedCfg.permissionMode;
+  config.protocol = savedCfg.protocol;
+  config.budgetUSD = savedCfg.budgetUSD;
+  config.retry = savedCfg.retry;
+  config.customTools = undefined;
+  config.marketplaceIndex = savedCfg.marketplaceIndex;
   if (savedCfg.maxSteps) config.maxSteps = savedCfg.maxSteps;
   if (savedCfg.maxOutputTokens) config.maxOutputTokens = savedCfg.maxOutputTokens;
   if (savedCfg.deployment || apiConfig.deployment) config.deployment = savedCfg.deployment || apiConfig.deployment;
@@ -1866,6 +1897,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
 
     case '/quit':
+      try { await require('../src/hooks').fireHooks(config.hooksConfig || loadHookConfig(config, process.cwd()), 'SessionEnd', { cwd: process.cwd() }, { cwd: process.cwd() }); } catch (e) { /* ignore */ }
       ui.cleanup();
       term.clear();
       term.cyan('\n再见！👋\n\n');

@@ -36,6 +36,20 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.16.0',
+    title: '补齐全部差距：路由 · 索引 · 沙箱 · 浏览器 · 语音 · 市场 · 基准',
+    items: [
+      { tag: '模型', text: '自动模型路由（routing：简单 / 默认 / 复杂 / 正则规则四档）· OpenAI prompt_cache_key 与 DeepSeek 等前缀缓存优化' },
+      { tag: '代码理解', text: 'repo_map 仓库地图（符号 + 依赖边 + 缓存）· search_code 语义检索 · LSP 自动探测与自动安装（apicode lsp-install）' },
+      { tag: '安全', text: 'Windows 系统级沙箱（PowerShell Job Object：进程数 / 内存上限 + 进程树终止）' },
+      { tag: '浏览器', text: '多标签页 · 网络请求监控与拦截（block / mock）· 按文本点击 · 页面滚动' },
+      { tag: '多模态', text: '终端内联图片（iTerm2 / Kitty / Sixel）· transcribe_audio 音频转写 · notebook_execute 执行 Notebook' },
+      { tag: '扩展', text: '技能 / 插件市场（apicode skill / plugin install，支持本地目录 / git / npm）· 新 hooks 事件（SessionStart / SessionEnd / PreCompact / SubagentStop / Notification）' },
+      { tag: '记忆与持久化', text: '记忆 TF-IDF 语义检索 + 自动记忆 · 后台子 Agent 任务跨重启持久化' },
+      { tag: '质量', text: 'apicode bench 离线自检 / 在线评测 · CI 增加 bench 步骤' }
+    ]
+  },
+  {
     version: '1.15.0',
     title: '更新内容开屏页 · 启动修复',
     items: [

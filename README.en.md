@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.15.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.16.0**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,18 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.16
+
+- **Model routing & prompt cache**: automatic per-turn model routing (`routing: { enabled, simple, default, complex, rules, longChars }`) and stable OpenAI `prompt_cache_key` (system + tools + project root hash) plus prefix ordering for auto-caching gateways such as DeepSeek
+- **Code understanding**: `repo_map` (symbols + import edges + importance ranking + incremental cache), `search_code` TF-IDF semantic search, LSP auto-detection of project languages with auto-install (`lsp.autoInstall`, `apicode lsp-install`)
+- **Windows sandbox**: PowerShell Job Object isolation (process count / memory limits, kill process tree on close) alongside env sanitization and dangerous-command checks
+- **Browser**: multi-tab (`browser_tabs`), network capture and interception (`browser_network`: list / wait / block / mock), click by visible text (`browser_click_text`), scroll (`browser_scroll`)
+- **Multimodal & input**: inline terminal images (iTerm2 / Kitty / Sixel, `apicode image <file>`, `inlineImages: true`), audio transcription (`transcribe_audio`, `apicode voice <file>`), notebook execution (`notebook_execute` via jupyter nbconvert)
+- **Hooks**: new events `SessionStart`, `SessionEnd`, `PreCompact`, `SubagentStop`, `Notification`
+- **Persistence & memory**: background sub-agent jobs survive restarts (`~/.api-usage-tracker/subagent-jobs/`), TF-IDF semantic memory search, automatic memory extraction with de-duplication
+- **Marketplace**: `apicode skill list|search|install|remove` and `apicode plugin list|search|install|remove` from local directories, git repositories or npm packages (`--global` for user scope); `apicode-plugin.json` plugins can contribute tools, commands and hooks
+- **Benchmark**: `apicode bench` (14 offline self-checks) and `apicode bench --live [--tasks file.json] [--json]`; CI runs the offline bench
 
 ## What's new in v1.13 – v1.15
 
@@ -123,6 +135,11 @@ for await (const ev of query('List all TODOs and fix them', { auto: true })) {
 | `todo_write` | Maintain the task list | No |
 | `remember` / `memory_search` | Write / search long-term memory | No |
 | `mcp__<server>__<tool>` | Tools from external MCP servers (stdio, Streamable HTTP, SSE; resources / prompts / sampling / OAuth) | Yes |
+| `repo_map` / `search_code` | Repository map (symbols, import edges, cache) / TF-IDF code search | No |
+| `notebook_execute` | Execute a Jupyter notebook and write outputs back (requires jupyter) | Yes |
+| `transcribe_audio` | Transcribe an audio file (OpenAI-compatible /audio/transcriptions) | No |
+| `browser_click_text` / `browser_scroll` | Click an element by visible text / scroll the page | Yes / No |
+| `browser_tabs` / `browser_network` | Multi-tab management / network log, wait, block and mock routes | No / Yes |
 
 Every write tool automatically backs up the original file; `/rollback` restores it.
 

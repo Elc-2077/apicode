@@ -58,33 +58,65 @@ function appendMemory(text, opts = {}) {
   return { file, scope, line: line.trim() };
 }
 
-/** 在两层的条目中按关键字（不区分大小写）检索 */
-function searchMemories(rootDir, query, limit = 20) {
-  const q = String(query || '').trim().toLowerCase();
+/** 读取两层记忆的全部条目（项目级在前，最新在前） */
+function listMemories(rootDir) {
   const mem = loadMemories(rootDir);
   const rows = [];
   for (const [scope, text] of [['project', mem.project], ['global', mem.global]]) {
     for (const raw of text.split('\n')) {
       const line = raw.trim();
       if (!line.startsWith('- ')) continue;
-      if (q && !line.toLowerCase().includes(q)) continue;
       rows.push({ scope, text: line.slice(2) });
     }
   }
-  // 项目级在前；各自取最新的（倒序）
   const seen = new Set();
   const out = [];
   for (const scope of ['project', 'global']) {
-    const list = rows.filter(r => r.scope === scope).reverse();
-    for (const r of list) {
-      const key = r.text;
-      if (seen.has(key)) continue;
-      seen.add(key);
+    for (const r of rows.filter(x => x.scope === scope).reverse()) {
+      if (seen.has(r.text)) continue;
+      seen.add(r.text);
       out.push(r);
-      if (out.length >= limit) return out;
     }
   }
   return out;
+}
+
+/**
+ * 检索长期记忆：关键字子串 + TF-IDF 语义相似度融合排序（不区分大小写）。
+ * query 为空时按「项目级在前、各自最新在前」返回最近条目。
+ */
+function searchMemories(rootDir, query, limit = 20) {
+  const q = String(query || '').trim();
+  const all = listMemories(rootDir);
+  const max = Math.max(1, Number(limit) || 20);
+  if (!q) return all.slice(0, max);
+  const { rankBySimilarity } = require('./memory-vector');
+  const ranked = rankBySimilarity(all.map(r => r.text), q).filter(r => r.score > 0.05);
+  return ranked.slice(0, max).map(r => all[r.index]);
+}
+
+/**
+ * 自动记忆：从文本里启发式提取「值得记住」的句子并写入项目记忆（去重）。
+ * @returns {Array<{text:string, line:string}>} 新增的条目
+ */
+function autoRemember(rootDir, text, opts = {}) {
+  const scope = opts.scope === 'global' ? 'global' : 'project';
+  const candidates = extractMemoryCandidates(text);
+  if (!candidates.length) return [];
+  const existing = new Set(listMemories(rootDir).map(r => r.text.toLowerCase()));
+  const added = [];
+  for (const c of candidates) {
+    const norm = c.toLowerCase();
+    if (existing.has(norm)) continue;
+    // 子串重复（已有更长记忆包含该句）也跳过
+    let dup = false;
+    for (const e of existing) { if (e.includes(norm) || norm.includes(e)) { dup = true; break; } }
+    if (dup) continue;
+    const r = appendMemory(c, { scope, rootDir, now: opts.now });
+    existing.add(norm);
+    added.push({ text: c, line: r.line });
+  }
+  return added;
 }
 
 /** 拼 system prompt 里的记忆段落（无记忆时返回空串） */
@@ -123,4 +155,4 @@ function parseHashMemory(input) {
   return m[1].trim();
 }
 
-module.exports = { memoryPaths, loadMemories, appendMemory, searchMemories, buildMemoryPrompt, extractMemoryCandidates, parseHashMemory, MAX_PROMPT_CHARS };
+module.exports = { memoryPaths, loadMemories, listMemories, appendMemory, searchMemories, autoRemember, buildMemoryPrompt, extractMemoryCandidates, parseHashMemory, MAX_PROMPT_CHARS };

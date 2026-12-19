@@ -200,6 +200,12 @@ async function resolvePrintConfig(opts = {}) {
     maxOutputTokens: opts.maxTokens > 0 ? opts.maxTokens : undefined,
     // v1.13：沙箱 / 权限模式 / 协议 / 预算 / 重试 / LSP / 定价
     permissionMode: opts.permissionMode || undefined,
+    routing: saved.routing !== undefined ? saved.routing : saved.modelRouter,
+    autoMemory: saved.autoMemory,
+    inlineImages: false,
+    audio: saved.audio,
+    promptCaching: saved.promptCaching,
+    forcePromptCacheKey: saved.forcePromptCacheKey === true,
     sandbox: opts.sandbox ? String(opts.sandbox).toLowerCase() : (saved.sandbox !== undefined ? saved.sandbox : undefined),
     protocol: opts.protocol ? String(opts.protocol).toLowerCase() : saved.protocol,
     budgetUSD: opts.maxCost > 0 ? opts.maxCost : (saved.budgetUSD || saved.maxCostUSD || undefined),
@@ -419,6 +425,10 @@ async function runPrint(opts = {}) {
     return { code: EXIT_OK, result: summary };
   } finally {
     if (opts.cwd || resolved.cwd) { try { process.chdir(prevCwd); } catch (e) { /* ignore */ } }
+    try {
+      const hc = engine && engine.hooksConfig;
+      if (hc) await require('./hooks').fireHooks(hc, 'SessionEnd', { cwd: process.cwd() }, { cwd: process.cwd() });
+    } catch (e) { /* ignore */ }
     try { if (engine && typeof engine.stopMcp === 'function') engine.stopMcp(); } catch (e) { /* ignore */ }
   }
 }

@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.15.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.16.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -172,6 +172,11 @@ You › 读取 chart.png 并总结图表中的数据趋势
 | `browser_click` / `browser_type` / `browser_eval` / `browser_close` 🆕 | 点击元素 / 输入文本 / 执行页面 JS / 关闭浏览器 | ✅（eval / 点击 / 输入需确认） |
 | `computer_screenshot` 🆕 | 截取当前桌面屏幕为 PNG（Computer Use） | ❌ |
 | `computer_click` / `computer_type` / `computer_key` 🆕 | 桌面鼠标点击 / 滚动、输入文本、发送按键组合 | ✅ |
+| `repo_map` / `search_code` 🆕 | 仓库结构地图（符号 + 依赖边 + 缓存，支持 focus 加权）/ TF-IDF 代码语义检索 | ❌ |
+| `notebook_execute` 🆕 | 执行 Jupyter Notebook（nbconvert）并把输出写回文件（需本机 jupyter） | ✅ |
+| `transcribe_audio` 🆕 | 音频转写为文本（OpenAI 兼容 /audio/transcriptions，如 whisper-1） | ❌ |
+| `browser_click_text` / `browser_scroll` 🆕 | 按页面可见文本查找并点击 / 滚动页面 | ✅ / ❌ |
+| `browser_tabs` / `browser_network` 🆕 | 多标签页管理（list / new / switch / close）/ 网络请求监控与拦截（block / mock / wait） | ❌ / ✅ |
 
 > 所有写文件类工具（`write_file` / `edit_file` / `batch_edit`）在执行前都会**自动备份原文件的未改动版本**，可用 `/rollback` 一键回滚。
 
@@ -474,6 +479,21 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
 
+## v1.16.0 新增能力（补齐全部差距：路由 · 索引 · 沙箱 · 浏览器 · 语音 · 市场 · 基准）
+
+- **自动模型路由**：配置 `routing: { enabled, simple, default, complex, rules: [{ pattern, model }], longChars }`，每轮按关键词 / 长度 / 工具轮次自动选择模型（仅作用于本次 run，结束后恢复用户选择的模型）
+- **提示缓存优化**：OpenAI 官方端点自动附带稳定的 `prompt_cache_key`（system + 工具 + 项目根哈希）；DeepSeek / 通义等自动前缀缓存网关保证 system 消息位于首位且稳定
+- **代码理解**：`repo_map` 仓库地图（符号 + import 依赖边 + 重要性排序 + 增量缓存）、`search_code` TF-IDF 语义检索；LSP 自动探测项目语言并选用已安装的默认服务器（`lsp.autoInstall: true` 可自动 `npm install -g`，或运行 `apicode lsp-install`）
+- **Windows 系统级沙箱**：PowerShell 可用时以 Job Object 运行 shell 命令（进程数 / 单进程内存上限、关闭即终止整棵进程树），配合环境变量清洗与危险命令检查；`sandbox: auto|on` 自动启用
+- **浏览器增强**：多标签页（`browser_tabs`）、网络请求捕获与拦截（`browser_network`：block / mock / wait）、按文本点击（`browser_click_text`）、滚动（`browser_scroll`）；截图 + `read_image` + `browser_click` 坐标可实现视觉定位点击
+- **终端内联图片**：`src/term-image.js` 支持 iTerm2（OSC 1337）、Kitty 图形协议与 Sixel（img2sixel / chafa）；`config.inlineImages: true` 时 `read_image` 直接显示给用户；`apicode image <文件>` 可单独预览
+- **语音与视频输入**：`transcribe_audio` 工具与 `apicode voice <文件>`（`config.audio: { baseUrl, apiKey, model, language }`）；麦克风录音支持 ffmpeg / sox / arecord
+- **Notebook 执行**：`notebook_execute` 通过本机 jupyter（nbconvert）执行全部单元格并回写输出
+- **新 hooks 事件**：`SessionStart`、`SessionEnd`、`PreCompact`（可取消压缩 / 追加摘要要求）、`SubagentStop`、`Notification`
+- **持久化与记忆**：后台子 Agent 任务写入 `~/.api-usage-tracker/subagent-jobs/`，重启后仍可 `task_status` 查看（未完成的标记 interrupted）；长期记忆支持 TF-IDF 语义检索，并在用户消息含「记住 / 以后都 / 偏好」等措辞时自动写入项目记忆（去重，`autoMemory: false` 可关闭）
+- **技能 / 插件市场**：`apicode skill list|search|install|remove`、`apicode plugin list|search|install|remove`，来源支持本地目录 / git 仓库 / npm 包（`--global` 安装到用户目录）；插件清单 `apicode-plugin.json` 可声明 tools 与 hooks
+- **基准测试**：`apicode bench`（离线自检 14 项）、`apicode bench --live [--tasks file.json] [--json]`（真实模型评测），CI 增加离线 bench 步骤
+
 ##  配置
 
 配置文件存储在 `~/.api-usage-tracker/config.json`（API Key 写入时自动用 AES-256-GCM 加密为 `enc:v1:...`，读取时透明解密；可用环境变量 `APICODE_CONFIG_KEY` 指定主密钥）
@@ -510,7 +530,13 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 | `protocol` | OpenAI 协议：`chat`（默认）或 `responses` |
 | `budgetUSD` / `maxCostUSD` | 费用预算上限（美元） |
 | `vim` | 启动时是否启用 vim 模式 |
-| `lsp` | LSP 语言服务器配置（`lsp.servers`，用于编辑后诊断回灌与 `diagnostics` 工具） |
+| `lsp` | LSP 语言服务器配置（`lsp.servers` 显式指定；缺省按项目语言自动探测已安装的默认服务器；`lsp.autoInstall: true` 自动安装，`lsp.auto: false` 关闭自动探测） |
+| `routing` | 自动模型路由：`{ enabled, simple, default, complex, rules: [{ pattern, model }], longChars }` |
+| `promptCaching` / `forcePromptCacheKey` | 提示缓存开关；`forcePromptCacheKey: true` 对非官方兼容网关也发送 `prompt_cache_key` |
+| `autoMemory` | 是否自动从用户消息提取并写入记忆（默认开启，`false` 关闭） |
+| `inlineImages` | 设为 `true` 时 `read_image` 在支持的终端（iTerm2 / Kitty / Sixel）内联显示图片 |
+| `audio` | 音频转写配置：`{ baseUrl, apiKey, model, language }`（缺省回退主配置的 baseUrl / apiKey） |
+| `marketplaceIndex` | 技能 / 插件市场索引 URL（也可用环境变量 `APICODE_MARKETPLACE_INDEX`） |
 | `video` | 视频抽帧配置（`video.ffmpeg` 指定 ffmpeg 路径） |
 | `permissions` / `hooks` / `mcpServers` | 权限规则、hooks、MCP 服务（见下文） |
 | `encryptKeys` | 设为 `false` 时明文保存 API Key（不推荐） |
@@ -523,9 +549,11 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 | `.apicode/commands/*.md` | 自定义斜杠命令（正文支持 `$ARGUMENTS` 与 `$1`…`$9` 占位符），会出现在 `/` 面板中 |
 | `.apicode/tools/*.js` | 自定义工具（导出 `name` / `description` / `parameters` / `run` 或 `execute`），自动注册为 `custom_*` 工具 |
 | `.apicode/memory.md` | 项目长期记忆（`remember` 写入，启动时自动注入） |
-| `.apicode/hooks.json` | 项目级 hooks 配置 |
+| `.apicode/hooks.json` | 项目级 hooks 配置（支持 PreToolUse / PostToolUse / UserPromptSubmit / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop / Notification） |
+| `.apicode/skills/<name>/SKILL.md` | 项目技能（`apicode skill install` 默认安装位置） |
+| `.apicode/plugins/<name>/` | 项目插件（`apicode-plugin.json` 清单 + 入口模块导出的 tools / commands 与清单里的 hooks） |
 
-用户级对应目录为 `~/.api-usage-tracker/agents`、`~/.api-usage-tracker/commands`、`~/.api-usage-tracker/tools`（项目级优先）。
+用户级对应目录为 `~/.api-usage-tracker/agents`、`~/.api-usage-tracker/commands`、`~/.api-usage-tracker/tools`、`~/.api-usage-tracker/skills`、`~/.api-usage-tracker/plugins`（项目级优先）。
 
 ## 浏览器自动化与 Computer Use
 
@@ -536,6 +564,7 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 
 - **视频抽帧**（`src/video.js`）：`video_frames` 调用本机 ffmpeg 按时间均匀抽取 1–24 帧（默认 6 帧，可选 `timestamps` 指定时间点，`format` 为 jpg / png），返回帧路径列表后用 `read_image` 逐帧查看。
 - **符号索引**（`src/symbol-index.js`）：`search_symbols` 按名称搜索函数 / 类 / 方法 / 变量 / 类型定义，返回 `文件:行号` 与声明摘要；支持 `kind`、`path`、`lang`、`exact`、`limit` 过滤，覆盖 JS/TS/Python/Go/Rust/Java/C#/Ruby/PHP/C/C++/Swift。
+- **仓库地图与语义检索**（`src/repo-map.js`）：`repo_map` 输出按重要性排序的文件 / 符号 / 依赖概览（缓存于 `~/.api-usage-tracker/cache/repo-map/`，只重扫变更文件）；`search_code` 用 TF-IDF 余弦相似度找「功能实现在哪里」。
 
 ## 会话恢复、检查点与工作树
 

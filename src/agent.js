@@ -18,7 +18,8 @@ const {
 } = require('./context-compact');
 const { computeMaxTokens } = require('./model-limits');
 const { resolveProvider } = require('./providers');
-const { loadHookConfig, runHooks } = require('./hooks');
+const { loadHookConfig, runHooks, fireHooks } = require('./hooks');
+const { routeModel, applyOpenAIPromptCache } = require('./model-router');
 const { loadMemories, buildMemoryPrompt } = require('./memory');
 const { defaultLogger } = require('./logger');
 const media = require('./media');
@@ -27,7 +28,7 @@ const { createSandbox } = require('./sandbox');
 const { createCheckpointStore } = require('./checkpoints');
 const { getSubagent, buildSubagentPrompt } = require('./subagents');
 const { loadCustomTools, customToolSchemas } = require('./custom-tools');
-const { collectDiagnostics } = require('./lsp-client');
+const { collectDiagnostics, effectiveServers } = require('./lsp-client');
 const { withRetry } = require('./retry');
 const { CostTracker } = require('./cost');
 const { streamResponses } = require('./responses-api');
@@ -212,6 +213,11 @@ class Agent {
     this.depth = Number(config.depth) > 0 ? Number(config.depth) : 0;
     this.promptCaching = config.promptCaching !== false;
     this.partialCompactions = 0;
+    // 自动模型路由（config.routing / config.modelRouter）；baseModel 保存用户选择的原始模型
+    this.routing = config.routing !== undefined ? config.routing : (config.modelRouter !== undefined ? config.modelRouter : null);
+    this.baseModel = config.model;
+    this._sessionStarted = false;
+    this._inlineImages = config.inlineImages === true;
 
     // 沙箱 / 权限模式 / 步骤 checkpoint / 自定义工具 / 后台子 Agent / 成本追踪 / 协议
     this.permissionMode = normalizePermissionMode(config.permissionMode || (this.mode === 'auto' ? 'bypassPermissions' : 'default'));
@@ -223,6 +229,19 @@ class Agent {
     this.customTools = config.customTools !== undefined ? config.customTools : loadCustomTools(this.rootDir);
     this.subagentJobs = this.sessionState.subagentJobs instanceof Map ? this.sessionState.subagentJobs : new Map();
     this.sessionState.subagentJobs = this.subagentJobs;
+    // 后台子 Agent 任务持久化（重启后可 task_status 查看已完成结果；上次未完成的标记为 interrupted）
+    try {
+      const store = require('./subagent-jobs').createJobStore(this.rootDir);
+      this.jobStore = store;
+      for (const saved of store.loadAll()) {
+        if (!this.subagentJobs.has(saved.id)) {
+          this.subagentJobs.set(saved.id, Object.assign({}, saved, {
+            status: saved.status === 'running' ? 'interrupted' : saved.status,
+            controller: null
+          }));
+        }
+      }
+    } catch (e) { this.jobStore = null; }
     this.lspConfig = config.lsp !== undefined ? config.lsp : null;
     this.allowedTools = Array.isArray(config.allowedTools) ? config.allowedTools : null;
     this.cost = config.cost || new CostTracker({ budgetUSD: config.budgetUSD || config.maxCostUSD || 0, pricing: config.pricing });
@@ -293,9 +312,17 @@ class Agent {
     }
     Promise.resolve()
       .then(() => this._execSubagent(task, def, desc, Object.assign({}, parentHooks, { signal: controller.signal })))
-      .then((r) => { job.status = 'done'; job.result = r; job.finishedAt = Date.now(); })
-      .catch((e) => { job.status = controller.signal.aborted ? 'cancelled' : 'error'; job.error = String(e && e.message || e); job.finishedAt = Date.now(); });
+      .then((r) => { job.status = 'done'; job.result = r; job.finishedAt = Date.now(); this._persistJob(job); if (this.hooksEnabled) fireHooks(this.hooksConfig, 'Notification', { title: '后台子 Agent 完成', message: desc, job_id: id, cwd: this.rootDir }); })
+      .catch((e) => { job.status = controller.signal.aborted ? 'cancelled' : 'error'; job.error = String(e && e.message || e); job.finishedAt = Date.now(); this._persistJob(job); });
+    this._persistJob(job);
     return `已启动后台子 Agent：${id}（${desc}）。可用 task_status 查询进度与结果，或 task_cancel 取消。`;
+  }
+
+  _persistJob(job) {
+    if (!this.jobStore || !job) return;
+    try {
+      this.jobStore.save({ id: job.id, description: job.description, subagent_type: job.subagent_type || null, status: job.status, startedAt: job.startedAt, finishedAt: job.finishedAt || null, result: job.result || '', error: job.error || '' });
+    } catch (e) { /* 持久化失败不影响主流程 */ }
   }
 
   _cancelSubagent(id) {
@@ -305,6 +332,7 @@ class Agent {
     try { job.controller.abort(); } catch (e) { /* ignore */ }
     job.status = 'cancelled';
     job.finishedAt = Date.now();
+    this._persistJob(job);
     return `已取消后台任务 ${id}（${job.description}）。`;
   }
 
@@ -369,13 +397,22 @@ class Agent {
     this.usage.outputTokens += sub.usage.outputTokens || 0;
     this.usage.totalTokens += sub.usage.totalTokens || 0;
     if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 完成：${desc}\n`);
+    if (this.hooksEnabled) {
+      try {
+        await runHooks(this.hooksConfig, 'SubagentStop', { event: 'SubagentStop', subagent: def ? def.name : null, description: desc, result: String((res && res.content) || '').slice(0, 4000), cwd: this.rootDir }, { cwd: this.rootDir });
+      } catch (e) { /* ignore */ }
+    }
     return (res && res.content) || '';
   }
 
   /** 编辑后自动收集 LSP 诊断 */
   async _collectDiagnosticsForTool(name, args) {
-    const cfg = this.lspConfig;
-    if (!cfg || cfg.enabled === false || !Array.isArray(cfg.servers) || !cfg.servers.length) return '';
+    let cfg = this.lspConfig;
+    if (!cfg || cfg.enabled === false) return '';
+    // 未显式配置 servers 时按项目语言自动探测（必要时自动安装）
+    const servers = effectiveServers(cfg, this.rootDir, { autoInstall: this.lspAutoInstall === true });
+    if (!servers.length) return '';
+    cfg = Object.assign({}, cfg, { servers });
     const files = [];
     if (name === 'batch_edit') {
       for (const e of Array.isArray(args.edits) ? args.edits : []) if (e && e.path) files.push(e.path);
@@ -425,9 +462,10 @@ class Agent {
       customTools: this.customTools,
       allowedTools: this.allowedTools,
       lspConfig: this.lspConfig,
-      diagnostics: (this.lspConfig && this.lspConfig.enabled !== false && Array.isArray(this.lspConfig.servers) && this.lspConfig.servers.length)
+      diagnostics: (this.lspConfig && this.lspConfig.enabled !== false)
         ? (info) => this._collectDiagnosticsForTool(info.name, info.args)
         : undefined,
+      config: this.config,
       subagentJobs: this.subagentJobs,
       cancelSubagent: (id) => this._cancelSubagent(id),
       logger: this.logger,
@@ -487,6 +525,12 @@ class Agent {
    */
   async run(userMessage, hooks = {}) {
     hooks = hooks || {};
+    // SessionStart hook：会话首次运行前触发，可附加上下文
+    if (this.hooksEnabled && !this._sessionStarted) {
+      this._sessionStarted = true;
+      const start = await fireHooks(this.hooksConfig, 'SessionStart', { cwd: this.rootDir, model: this.model }, { cwd: this.rootDir });
+      if (start.contexts && start.contexts.length && typeof userMessage === 'string') userMessage = userMessage + '\n\n' + start.contexts.join('\n');
+    }
     // UserPromptSubmit hook：可拦截提示词或附加上下文
     if (this.hooksEnabled && typeof userMessage === 'string') {
       try {
@@ -497,9 +541,25 @@ class Agent {
     }
     await this._ensureClient();
     if (!this.trace) { try { this.trace = this.logger.startTrace('run'); } catch (e) { /* ignore */ } }
-    const res = this.type === 'anthropic'
-      ? await this._runAnthropic(userMessage, hooks)
-      : (this.protocol === 'responses' ? await this._runResponses(userMessage, hooks) : await this._runOpenAI(userMessage, hooks));
+    // 自动模型路由：仅影响本次 run，结束后恢复用户选择的模型
+    let routedFrom = null;
+    try {
+      const routed = routeModel({ prompt: typeof userMessage === 'string' ? userMessage : '', messages: this.messages, config: { routing: this.routing, model: this.baseModel || this.model }, currentModel: this.baseModel || this.model });
+      if (routed.tier !== 'none' && routed.model && routed.model !== this.model) {
+        routedFrom = this.model;
+        this.model = routed.model;
+        this._syncSystemPrompt();
+        if (hooks.onNotice) hooks.onNotice(`\n🔀 自动路由模型：${routed.model}（${routed.reason}）\n`);
+      }
+    } catch (e) { /* 路由失败按原模型 */ }
+    let res;
+    try {
+      res = this.type === 'anthropic'
+        ? await this._runAnthropic(userMessage, hooks)
+        : (this.protocol === 'responses' ? await this._runResponses(userMessage, hooks) : await this._runOpenAI(userMessage, hooks));
+    } finally {
+      if (routedFrom) { this.model = routedFrom; this._syncSystemPrompt(); }
+    }
     if (this.hooksEnabled) {
       try {
         const stop = await runHooks(this.hooksConfig, 'Stop', { event: 'Stop', response: String((res && res.content) || '').slice(0, 4000), cwd: this.rootDir });
@@ -587,6 +647,14 @@ class Agent {
       if (this.reasoningEffort !== 'off') {
         requestOptions.reasoning_effort = this.reasoningEffort;
       }
+      // 提示缓存前缀优化：OpenAI 官方端点加稳定 prompt_cache_key；自动前缀缓存网关保证 system 在首位
+      applyOpenAIPromptCache(requestOptions, {
+        promptCaching: this.promptCaching,
+        baseUrl: this.config && this.config.baseUrl,
+        systemPrompt: this.systemPrompt,
+        rootDir: this.rootDir,
+        forceCacheKey: this.config && this.config.forcePromptCacheKey === true
+      });
 
       // 组合信号：用户中断 + 空闲超时（每收到 chunk 重置）
       const reqSig = this._makeRequestSignal(hooks);
@@ -1193,8 +1261,14 @@ class Agent {
     await this._ensureClient();
     const beforeTokens = this.contextTokens();
     const beforeMessages = this.messages.length;
-    const prompt = buildSummaryPrompt(this.messages);
+    let prompt = buildSummaryPrompt(this.messages);
     const signal = hooks && hooks.signal;
+    // PreCompact hook：可取消本次压缩，或用 additionalContext 补充摘要要求
+    if (this.hooksEnabled) {
+      const pre = await fireHooks(this.hooksConfig, 'PreCompact', { trigger: hooks.trigger || 'manual', tokens: beforeTokens, messages: beforeMessages, cwd: this.rootDir }, { cwd: this.rootDir });
+      if (pre.blocked) throw new Error(`上下文压缩被 PreCompact hook 拦截：${pre.reason}`);
+      if (pre.contexts && pre.contexts.length) prompt += '\n\n【PreCompact hook 附加要求】\n' + pre.contexts.join('\n');
+    }
     const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let summary = '';
 

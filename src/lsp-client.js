@@ -6,12 +6,16 @@
  *      { "extensions": [".ts", ".tsx"], "command": "typescript-language-server", "args": ["--stdio"], "languageId": "typescript" },
  *      { "extensions": [".py"], "command": "pyright-langserver", "args": ["--stdio"], "languageId": "python" }
  *   ] }
- * 未配置 servers 时不做任何事（不会自动下载/启动语言服务器）。
+ * 未配置 servers 时（或 config.lsp.auto !== false）会按项目语言自动探测默认语言服务器：
+ *   - 只使用本机已安装的服务器（在 PATH 中能找到）；
+ *   - 设置 lsp.autoInstall: true（或环境变量 APICODE_LSP_AUTO_INSTALL=1）时，缺失的 npm 服务器会自动
+ *     执行 npm install -g 安装（pyright / typescript-language-server / vscode-langservers-extracted 等）。
+ * 也可手动运行 `apicode lsp-install` 一次性安装项目语言对应的服务器。
  */
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const LANG_BY_EXT = {
   '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jsx': 'javascriptreact',
@@ -20,6 +24,116 @@ const LANG_BY_EXT = {
   '.cpp': 'cpp', '.cc': 'cpp', '.cs': 'csharp', '.rb': 'ruby', '.php': 'php', '.json': 'json',
   '.css': 'css', '.html': 'html', '.md': 'markdown', '.yml': 'yaml', '.yaml': 'yaml', '.sh': 'shellscript'
 };
+
+/** 默认语言服务器表（按顺序匹配扩展名）；packages 为 npm 全局包名，install 为其他安装命令 */
+const DEFAULT_SERVERS = [
+  { name: 'typescript', extensions: ['.ts', '.tsx', '.mts', '.cts'], command: 'typescript-language-server', args: ['--stdio'], languageId: 'typescript', packages: ['typescript-language-server', 'typescript'] },
+  { name: 'javascript', extensions: ['.js', '.jsx', '.mjs', '.cjs'], command: 'typescript-language-server', args: ['--stdio'], languageId: 'javascript', packages: ['typescript-language-server', 'typescript'] },
+  { name: 'python', extensions: ['.py'], command: 'pyright-langserver', args: ['--stdio'], languageId: 'python', packages: ['pyright'] },
+  { name: 'go', extensions: ['.go'], command: 'gopls', args: ['serve'], languageId: 'go', install: { command: 'go', args: ['install', 'golang.org/x/tools/gopls@latest'] } },
+  { name: 'rust', extensions: ['.rs'], command: 'rust-analyzer', args: [], languageId: 'rust', install: { command: 'rustup', args: ['component', 'add', 'rust-analyzer'] } },
+  { name: 'json', extensions: ['.json'], command: 'vscode-json-language-server', args: ['--stdio'], languageId: 'json', packages: ['vscode-langservers-extracted'] },
+  { name: 'css', extensions: ['.css', '.scss', '.less'], command: 'vscode-css-language-server', args: ['--stdio'], languageId: 'css', packages: ['vscode-langservers-extracted'] },
+  { name: 'html', extensions: ['.html', '.htm'], command: 'vscode-html-language-server', args: ['--stdio'], languageId: 'html', packages: ['vscode-langservers-extracted'] }
+];
+
+/** 在 PATH 中查找可执行文件（Windows 自动补 .exe/.cmd/.bat） */
+function whichBin(bin, env) {
+  if (!bin) return null;
+  if (path.isAbsolute(bin)) { try { return fs.existsSync(bin) ? bin : null; } catch (e) { return null; } }
+  const pathVar = (env || process.env).PATH || (env || process.env).Path || '';
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of pathVar.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, bin + ext);
+      try { if (fs.existsSync(p) && fs.statSync(p).isFile()) return p; } catch (e) { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+/** 扫描项目用到的语言（按扩展名计数，忽略依赖/构建目录） */
+function detectProjectLanguages(rootDir, opts = {}) {
+  const IGNORE = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'target', 'vendor', '.next', '.cache', 'coverage', '__pycache__', '.venv', 'venv']);
+  const counts = {};
+  const maxFiles = opts.maxFiles || 4000;
+  let seen = 0;
+  const stack = [path.resolve(rootDir || process.cwd())];
+  while (stack.length && seen < maxFiles) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { continue; }
+    for (const ent of entries) {
+      if (seen >= maxFiles) break;
+      if (ent.isDirectory()) { if (!IGNORE.has(ent.name)) stack.push(path.join(dir, ent.name)); continue; }
+      if (!ent.isFile()) continue;
+      seen++;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (LANG_BY_EXT[ext]) counts[ext] = (counts[ext] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
+/** 根据项目语言给出默认服务器候选（未安装的也会列出，由调用方决定是否自动安装） */
+function defaultServersFor(rootDir, opts = {}) {
+  const counts = opts.counts || detectProjectLanguages(rootDir, opts);
+  const out = [];
+  const seenCmd = new Set();
+  for (const srv of DEFAULT_SERVERS) {
+    const used = srv.extensions.some(e => counts[e] > 0);
+    if (!used) continue;
+    const key = srv.command + '|' + srv.languageId;
+    if (seenCmd.has(key)) continue;
+    seenCmd.add(key);
+    out.push({ extensions: srv.extensions, command: srv.command, args: srv.args.slice(), languageId: srv.languageId, name: srv.name, packages: srv.packages || null, install: srv.install || null });
+  }
+  return out;
+}
+
+/** 安装一个语言服务器（npm 全局包或自定义 install 命令） */
+function installServer(srv, opts = {}) {
+  const run = opts.run || ((cmd, args) => spawnSync(cmd, args, { encoding: 'utf-8', timeout: opts.timeoutMs || 180000, shell: process.platform === 'win32', windowsHide: true }));
+  const attempts = [];
+  if (Array.isArray(srv.packages) && srv.packages.length) attempts.push({ command: opts.npm || 'npm', args: ['install', '-g'].concat(srv.packages) });
+  else if (srv.install && srv.install.command) attempts.push({ command: srv.install.command, args: srv.install.args || [] });
+  if (!attempts.length) return { ok: false, installed: false, error: '该服务器没有可用的自动安装方式，请手动安装 ' + srv.command };
+  const a = attempts[0];
+  const r = run(a.command, a.args);
+  const ok = r && r.status === 0;
+  return { ok, installed: ok, command: a.command + ' ' + a.args.join(' '), error: ok ? '' : String((r && (r.stderr || r.error || r.stdout)) || '安装失败').slice(0, 500) };
+}
+
+/**
+ * 计算本次实际生效的 LSP 服务器列表：
+ *   - 显式配置的 servers 优先；
+ *   - 未显式配置时（且 lsp.auto !== false）按项目语言自动选用本机已安装的默认服务器；
+ *   - autoInstall 为真时，对缺失的默认服务器自动安装。
+ */
+function effectiveServers(lspConfig, rootDir, opts = {}) {
+  const cfg = lspConfig || {};
+  if (cfg.enabled === false) return [];
+  const explicit = Array.isArray(cfg.servers) ? cfg.servers.filter(Boolean) : [];
+  const autoInstall = cfg.autoInstall === true || opts.autoInstall === true || process.env.APICODE_LSP_AUTO_INSTALL === '1';
+  const which = opts.which || whichBin;
+  const list = explicit.slice();
+  const covered = new Set();
+  for (const s of list) for (const e of (Array.isArray(s.extensions) ? s.extensions : [])) covered.add(String(e).toLowerCase());
+  if (cfg.auto !== false) {
+    for (const srv of defaultServersFor(rootDir || process.cwd(), opts)) {
+      if (srv.extensions.some(e => covered.has(e.toLowerCase()))) continue;
+      if (!which(srv.command)) {
+        if (!autoInstall) continue;
+        const inst = installServer(srv, opts);
+        if (!inst.ok || !which(srv.command)) continue;
+      }
+      list.push({ extensions: srv.extensions, command: srv.command, args: srv.args, languageId: srv.languageId, name: srv.name });
+      for (const e of srv.extensions) covered.add(e.toLowerCase());
+    }
+  }
+  return list;
+}
 
 function languageIdFor(file) {
   return LANG_BY_EXT[path.extname(String(file || '')).toLowerCase()] || 'plaintext';
@@ -246,4 +360,4 @@ async function collectDiagnostics(opts = {}) {
   }
 }
 
-module.exports = { LspClient, languageIdFor, pathToUri, uriToPath, extractMessages, frame, findServerFor, formatDiagnostics, collectDiagnostics };
+module.exports = { LspClient, languageIdFor, pathToUri, uriToPath, extractMessages, frame, findServerFor, formatDiagnostics, collectDiagnostics, DEFAULT_SERVERS, whichBin, detectProjectLanguages, defaultServersFor, installServer, effectiveServers };

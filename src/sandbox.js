@@ -5,8 +5,9 @@
  *   - Linux：bwrap（bubblewrap）存在时，只读绑定 /usr /bin /lib 等系统目录，可写绑定项目根与 /tmp，
  *     共享网络默认关闭（--unshare-net）；找不到 bwrap 时退化为「软沙箱」。
  *   - macOS：sandbox-exec 存在时，用 seatbelt profile 允许读全部、写仅限项目根与临时目录。
- *   - Windows：无系统级沙箱工具，使用「软沙箱」：过滤环境变量（去掉密钥类变量）、
- *     拒绝明显破坏性命令模式（rm -rf /、format、diskpart、shutdown 等），并提示用户确认。
+ *   - Windows：PowerShell 可用时使用「Job Object 沙箱」（win-job）：子进程放进 Job Object，
+ *     限制进程数与单进程内存、关闭即杀掉整棵进程树，并配合环境变量清洗与危险命令检查；
+ *     PowerShell 不可用时退化为软沙箱。
  *
  * 软沙箱（所有平台均可通过 mode='soft' 启用）：不改变进程权限，只做环境变量清洗 + 危险命令模式检查。
  *
@@ -85,7 +86,25 @@ function detectSandboxTools(opts = {}) {
     try { ok = ok || fs.existsSync('/usr/bin/sandbox-exec'); } catch (e) { /* ignore */ }
     return { kind: ok ? 'sandbox-exec' : 'none', path: se, platform };
   }
+  if (platform === 'win32') {
+    const ps = which('powershell') || which('powershell.exe') || which('pwsh');
+    return { kind: ps ? 'win-job' : 'none', path: ps || '', platform };
+  }
   return { kind: 'none', path: '', platform };
+}
+
+/** 构造 Windows Job Object 沙箱的 PowerShell 参数（纯函数，便于测试） */
+function winJobArgs(command, opts = {}) {
+  const script = opts.scriptPath || path.join(__dirname, 'sandbox-win.ps1');
+  const args = [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+    '-CommandText', String(command),
+    '-WorkingDirectory', opts.cwd || opts.rootDir || process.cwd()
+  ];
+  if (Number(opts.memoryMB) > 0) args.push('-MemoryMB', String(Math.floor(Number(opts.memoryMB))));
+  if (Number(opts.processLimit) > 0) args.push('-ProcessLimit', String(Math.floor(Number(opts.processLimit))));
+  if (Number(opts.timeoutSec) > 0) args.push('-TimeoutSec', String(Math.floor(Number(opts.timeoutSec))));
+  return args;
 }
 
 /** 生成 macOS seatbelt profile */
@@ -128,10 +147,10 @@ function createSandbox(opts = {}) {
     if (mode === 'soft') kind = 'soft';
     else {
       const det = (opts.hasBwrap !== undefined || opts.hasSandboxExec !== undefined)
-        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : 'none', path: '' }
+        ? { kind: (opts.hasBwrap && platform === 'linux') ? 'bwrap' : (opts.hasSandboxExec && platform === 'darwin') ? 'sandbox-exec' : ((opts.hasWinJob && platform === 'win32') ? 'win-job' : 'none'), path: '' }
         : detectSandboxTools({ platform, which: opts.which });
       if (det.kind !== 'none') kind = det.kind;
-      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec），sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
+      else if (mode === 'on') return { mode, kind: 'none', reason: '当前平台没有可用的系统级沙箱（bwrap / sandbox-exec / PowerShell Job Object），sandbox=on 拒绝执行', wrap: (c) => ({ command: c, args: null, shell: true, env: process.env, refused: true }) };
       else kind = 'soft';
     }
   }
@@ -140,7 +159,7 @@ function createSandbox(opts = {}) {
   return {
     mode,
     kind,
-    reason: kind === 'none' ? '沙箱已关闭' : kind === 'soft' ? '使用软沙箱（环境变量清洗 + 危险命令模式检查）' : '使用系统级沙箱 ' + kind,
+    reason: kind === 'none' ? '沙箱已关闭' : kind === 'soft' ? '使用软沙箱（环境变量清洗 + 危险命令模式检查）' : '使用系统级沙箱 ' + kind + (kind === 'win-job' ? '（Job Object：进程数/内存限制 + 进程树终止）' : ''),
     wrap(command, cwd) {
       const cmd = String(command);
       const work = cwd || rootDir;
@@ -153,10 +172,17 @@ function createSandbox(opts = {}) {
         const profile = seatbeltProfile(rootDir);
         return { command: opts.sandboxExecPath || '/usr/bin/sandbox-exec', args: ['-p', profile, '/bin/sh', '-c', cmd], shell: false, env, sandboxed: true };
       }
+      if (kind === 'win-job') {
+        const args = winJobArgs(cmd, {
+          cwd: work, scriptPath: opts.winSandboxScript,
+          memoryMB: opts.memoryMB, processLimit: opts.processLimit, timeoutSec: opts.timeoutSec
+        });
+        return { command: opts.powershellPath || 'powershell.exe', args, shell: false, env, sandboxed: true };
+      }
       // soft / none：仍是 shell 字符串
       return { command: cmd, args: null, shell: true, env, sandboxed: false };
     }
   };
 }
 
-module.exports = { createSandbox, bwrapArgs, seatbeltProfile, sanitizeEnv, isDangerousCommand, detectSandboxTools, SECRET_ENV_RE, DANGEROUS_PATTERNS };
+module.exports = { createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, sanitizeEnv, isDangerousCommand, detectSandboxTools, SECRET_ENV_RE, DANGEROUS_PATTERNS };

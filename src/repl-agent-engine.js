@@ -97,7 +97,15 @@ class REPLAgentEngine {
       maxCostUSD: c.maxCostUSD,
       pricing: c.pricing,
       retry: c.retry,
-      customTools: c.customTools
+      customTools: c.customTools,
+      // v1.16：自动模型路由 / 提示缓存 / 自动记忆 / 终端内联图片 / 音频转写 / LSP 自动安装
+      routing: c.routing !== undefined ? c.routing : c.modelRouter,
+      promptCaching: c.promptCaching,
+      forcePromptCacheKey: c.forcePromptCacheKey,
+      inlineImages: c.inlineImages === true,
+      autoMemory: c.autoMemory,
+      audio: c.audio,
+      lspAutoInstall: c.lspAutoInstall
     };
   }
 
@@ -261,10 +269,11 @@ class REPLAgentEngine {
    */
   async compact(hooks = {}) {
     if (!this.agent || typeof this.agent.compact !== 'function') throw new Error('当前引擎不支持上下文压缩');
+    const trigger = hooks.trigger || 'manual';
     const list = this.agent.messages || [];
     const nonSystem = list.filter(m => m && m.role !== 'system').length;
     if (nonSystem === 0) throw new Error('当前会话没有可压缩的对话内容');
-    const res = await this.agent.compact({ signal: hooks.signal });
+    const res = await this.agent.compact({ signal: hooks.signal, trigger });
     const usage = res.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     this.sessionStats.inputTokens += usage.inputTokens || 0;
     this.sessionStats.outputTokens += usage.outputTokens || 0;
@@ -286,7 +295,7 @@ class REPLAgentEngine {
     if (nonSystem < 2) return null;
     if (hooks.onNotice) hooks.onNotice(`\n🗜 上下文约 ${Math.round(before / 1000)}K tokens，已达自动压缩阈值 ${Math.round(threshold / 1000)}K，正在压缩为摘要…\n`);
     try {
-      const res = await this.compact({ signal: hooks.signal });
+      const res = await this.compact({ signal: hooks.signal, trigger: 'auto' });
       if (hooks.onNotice) hooks.onNotice(`✅ 已自动压缩上下文：约 ${Math.round(res.beforeTokens / 1000)}K → ${Math.round(res.afterTokens / 1000)}K tokens（${res.beforeMessages} 条消息 → ${res.afterMessages} 条）\n`);
       return res;
     } catch (e) {
@@ -314,6 +323,16 @@ class REPLAgentEngine {
         signal: hooks.signal  // 传递 AbortSignal
       });
       this.logger.info('turn.complete', { model: this.agent.model, tokens: result.usage && result.usage.totalTokens, todos: this.todos.length });
+      // 自动记忆：从用户消息里提取「记住 / 以后都 / 偏好」等指令性句子写入项目记忆（去重）
+      if (this.config && this.config.autoMemory !== false && typeof userMessage === 'string') {
+        try {
+          const added = require('./memory').autoRemember(process.cwd(), userMessage, { scope: 'project' });
+          if (added.length) {
+            if (hooks.onNotice) hooks.onNotice(`\n📌 已自动记住 ${added.length} 条：${added.map(a => a.text).join('；').slice(0, 160)}\n`);
+            this.refreshMemory();
+          }
+        } catch (e) { /* 自动记忆失败不影响主流程 */ }
+      }
 
       const usage = result.usage;
 

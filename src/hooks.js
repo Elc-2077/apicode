@@ -7,8 +7,23 @@
  *     "PreToolUse":  [{ "matcher": "run_shell|write_file", "command": "node scripts/audit.js", "timeout": 10000 }],
  *     "PostToolUse": [{ "matcher": "*", "command": "node scripts/format-log.js" }],
  *     "UserPromptSubmit": [{ "command": "node scripts/prompt-guard.js" }],
- *     "Stop": [{ "command": "node scripts/notify.js" }]
+ *     "Stop": [{ "command": "node scripts/notify.js" }],
+ *     "SessionStart": [{ "command": "node scripts/load-context.js" }],
+ *     "SessionEnd": [{ "command": "node scripts/save-context.js" }],
+ *     "PreCompact": [{ "command": "node scripts/backup-before-compact.js" }],
+ *     "SubagentStop": [{ "command": "node scripts/log-subagent.js" }],
+ *     "Notification": [{ "command": "node scripts/notify.js" }]
  *   }
+ *
+ * 事件说明：
+ *   PreToolUse / PostToolUse  工具执行前后（matcher 匹配工具名）
+ *   UserPromptSubmit          用户提交提示词后、发给模型前（可拦截 / 附加上下文）
+ *   Stop                      一轮回答结束
+ *   SessionStart              会话首次运行前（附加上下文注入首条消息）
+ *   SessionEnd                会话退出时（仅记录，不拦截）
+ *   PreCompact                上下文压缩前（退出码 2 可取消本次压缩；additionalContext 追加进摘要提示）
+ *   SubagentStop              子 Agent 完成时（payload: subagent / description / result）
+ *   Notification              需要提醒用户时（后台任务完成等）
  *
  * 运行时给 hook 进程：stdin = JSON 事件数据；环境变量 APICODE_HOOK_EVENT、APICODE_HOOK_TOOL。
  * 约定与 Claude Code 一致：
@@ -39,8 +54,13 @@ function loadHookConfig(config, rootDir) {
       if (fs.existsSync(f)) proj = JSON.parse(fs.readFileSync(f, 'utf8'));
     } catch (e) { proj = null; }
   }
+  // 插件清单里声明的 hooks
+  let fromPlugins = [];
+  try {
+    for (const p of require('./marketplace').loadPlugins(rootDir)) if (p.hooks) fromPlugins.push(p.hooks);
+  } catch (e) { fromPlugins = []; }
   const merged = {};
-  for (const src of [fromCfg, fromFile, proj]) {
+  for (const src of [fromCfg, fromFile, proj, ...fromPlugins]) {
     if (!src || typeof src !== 'object') continue;
     const obj = src.hooks && typeof src.hooks === 'object' ? src.hooks : src;
     for (const [ev, list] of Object.entries(obj)) {
@@ -132,4 +152,10 @@ async function runHooks(hooksConfig, event, payload, opts = {}) {
   return out;
 }
 
-module.exports = { loadHookConfig, runHooks, matcherMatches, runOne };
+/** 触发事件 hooks（不抛异常；供 SessionStart / SessionEnd / Notification 等旁路事件使用） */
+async function fireHooks(hooksConfig, event, payload, opts = {}) {
+  try { return await runHooks(hooksConfig, event, Object.assign({ event }, payload || {}), opts); }
+  catch (e) { return { blocked: false, reason: '', contexts: [], results: [], error: String(e && e.message || e) }; }
+}
+
+module.exports = { loadHookConfig, runHooks, fireHooks, matcherMatches, runOne };

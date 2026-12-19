@@ -814,6 +814,10 @@ async function executeTool(name, args, ctx = {}) {
         if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
         if (m.kind === 'video') return media.unsupportedText(m, '当前对话');
         if (m.kind === 'image') {
+          // 终端支持内联图片协议（iTerm2 / Kitty / Sixel）且开启 inlineImages 时直接显示给用户
+          if (ctx.inlineImages === true) {
+            try { require('./term-image').displayImage(p, { out: ctx.imageOut || process.stderr }); } catch (e) { /* 纯展示层，失败忽略 */ }
+          }
           // 保持旧格式（type: 'image'），兼容既有 agent 处理分支
           return JSON.stringify({ type: 'image', source: { type: 'base64', media_type: m.mime, data: m.data }, path: p });
         }
