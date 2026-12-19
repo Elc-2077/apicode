@@ -105,6 +105,46 @@ function inspectLocal(dir) {
   return { ok: false, error: '目录里既没有 apicode-plugin.json 也没有 SKILL.md' };
 }
 
+/** 扫描本地可发布的插件 / 技能目录（当前目录、子目录、marketplace/ 与 examples/ 下） */
+function findPublishDirs(startDir) {
+  const root = path.resolve(String(startDir || process.cwd()));
+  const out = [];
+  const seen = new Set();
+  const isPub = (dir) => fs.existsSync(path.join(dir, 'apicode-plugin.json')) || fs.existsSync(path.join(dir, 'SKILL.md'));
+  const add = (dir, label) => {
+    const abs = path.resolve(dir);
+    if (seen.has(abs) || !isPub(abs)) return;
+    seen.add(abs);
+    out.push({ label: label || path.basename(abs), dir: abs });
+  };
+  add(root, path.basename(root) + '（当前目录）');
+  const scanChildren = (dir, depth) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of ents) {
+      if (!ent.isDirectory() || IGNORE_PUBLISH.has(ent.name) || ent.name.startsWith('.')) continue;
+      const full = path.join(dir, ent.name);
+      if (isPub(full)) { add(full, ent.name); continue; }
+      if (depth > 0 && (ent.name === 'marketplace' || ent.name === 'examples' || ent.name === 'plugins' || ent.name === 'skills')) scanChildren(full, depth - 1);
+    }
+  };
+  scanChildren(root, 2);
+  return out;
+}
+
+/** 给发布面板用：inspectLocal + 每个文件的字节数 */
+function inspectPublishDir(dir) {
+  const info = inspectLocal(dir);
+  if (!info.ok) return info;
+  const sizes = {};
+  try {
+    const all = [];
+    collectFiles(info.dir, '', all, 80, 512 * 1024);
+    for (const f of all) sizes[f.rel] = f.size;
+  } catch (e) { /* ignore */ }
+  return Object.assign({}, info, { sizes });
+}
+
 function validateName(name, type) {
   const n = String(name || '');
   if (!/^[a-z0-9][a-z0-9._-]{1,40}$/i.test(n)) return '名称只能包含字母、数字、点、下划线、连字符（2-41 个字符）';
@@ -149,9 +189,21 @@ async function hubPublish(dir, opts = {}) {
     if (!Array.isArray(index.plugins)) index.plugins = [];
     if (!Array.isArray(index.skills)) index.skills = [];
 
-    // 3) 本地文件 → blob
-    const localFiles = [];
+    // 3) 本地文件 → blob（opts.files 可只发布勾选的文件）
+    let localFiles = [];
     collectFiles(info.dir, '', localFiles, 80, 512 * 1024);
+    if (Array.isArray(opts.files) && opts.files.length) {
+      const want = new Set(opts.files.map(String));
+      localFiles = localFiles.filter(f => want.has(f.rel));
+    }
+    if (!localFiles.length) return { ok: false, error: '没有可发布的文件' };
+    if (type === 'plugin') {
+      if (!localFiles.some(f => f.rel === 'apicode-plugin.json')) return { ok: false, error: '发布插件必须包含 apicode-plugin.json' };
+      const mainRel = String((mk.readPluginManifest(info.dir) || {}).main || 'index.js').replace(/^\.\//, '');
+      if (!localFiles.some(f => f.rel === mainRel)) return { ok: false, error: '发布插件必须包含入口文件 ' + mainRel };
+    } else if (!localFiles.some(f => f.rel === 'SKILL.md')) {
+      return { ok: false, error: '发布技能必须包含 SKILL.md' };
+    }
     const tree = [];
     for (const f of localFiles) {
       const blob = await gh('POST', `/repos/${repo}/git/blobs`, Object.assign({}, api, { body: { content: fs.readFileSync(f.full).toString('base64'), encoding: 'base64' } }));
@@ -301,9 +353,11 @@ async function runHubCli(argv = [], opts = {}) {
   const direct = argv.includes('--direct');
   const typeIdx = argv.indexOf('--type');
   const type = typeIdx >= 0 ? argv[typeIdx + 1] : '';
+  const filesIdx = argv.indexOf('--files');
+  const files = filesIdx >= 0 && argv[filesIdx + 1] ? String(argv[filesIdx + 1]).split(',').map(s => s.trim()).filter(Boolean) : null;
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('-')) { if (argv[i] === '--type' || argv[i] === '--token' || argv[i] === '--repo' || argv[i] === '--branch') i++; continue; }
+    if (argv[i].startsWith('-')) { if (argv[i] === '--type' || argv[i] === '--token' || argv[i] === '--repo' || argv[i] === '--branch' || argv[i] === '--files') i++; continue; }
     positional.push(argv[i]);
   }
   const sub = (positional[0] || '').toLowerCase();
@@ -335,8 +389,8 @@ async function runHubCli(argv = [], opts = {}) {
     return r.ok ? 0 : 1;
   }
   if (sub === 'publish' || sub === 'upload') {
-    if (!arg) { err('用法：apicode hub publish <本地插件或技能目录> [--direct] [--type plugin|skill]'); return 2; }
-    const r = await hubPublish(arg, Object.assign({}, baseOpts, { direct }));
+    if (!arg) { err('用法：apicode hub publish <本地插件或技能目录> [--files a,b] [--direct] [--type plugin|skill]'); return 2; }
+    const r = await hubPublish(arg, Object.assign({}, baseOpts, { direct, files: files || undefined }));
     if (asJson) out(JSON.stringify(r, null, 2));
     else if (r.ok) {
       out(`✅ 已提交 ${r.type === 'plugin' ? '插件' : '技能'} ${r.name}@${r.version}`);
@@ -375,7 +429,10 @@ async function runHubCli(argv = [], opts = {}) {
       install: (it, o) => hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type, global: !!(o && o.global) })),
       uninstall: (it) => hubUninstall(it.name, baseOpts),
       getInstalled: () => installedNames(rootDir),
-      fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) })
+      fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) }),
+      scanPublishDirs: () => findPublishDirs(opts.publishDir || rootDir),
+      inspectPublishDir: (dir) => inspectPublishDir(dir),
+      publish: (dir, o) => hubPublish(dir, Object.assign({}, baseOpts, { files: o && o.files, type: o && o.type, name: o && o.name }))
     });
     return res && res.ok ? 0 : 1;
   }
@@ -565,7 +622,10 @@ async function runHubFullscreen(ui, opts = {}) {
       },
       uninstall: (it) => hubUninstall(it.name, baseOpts),
       getInstalled: () => installedNames(rootDir),
-      fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) })
+      fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) }),
+      scanPublishDirs: () => findPublishDirs(opts.publishDir || rootDir),
+      inspectPublishDir: (dir) => inspectPublishDir(dir),
+      publish: (dir, o) => hubPublish(dir, Object.assign({}, baseOpts, { files: o && o.files, type: o && o.type, name: o && o.name }))
     });
   } finally {
     try { ui.resume(); } catch (e) { /* ignore */ }
@@ -626,5 +686,5 @@ function reloadEnginePlugins(engine) {
 module.exports = {
   gh, resolveToken, inspectLocal, hubPublish, loadCatalog, hubInstall, hubUninstall, installedSummary,
   runHubCli, runHubForUI, runHubFullscreen, runPluginForUI, reloadEnginePlugins, formatItemDetail, itemLabel, validateName,
-  fetchCommitInfo, installedNames
+  fetchCommitInfo, installedNames, findPublishDirs, inspectPublishDir
 };

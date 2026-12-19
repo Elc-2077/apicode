@@ -5,7 +5,9 @@
  *   - 大字 HUB 流水灯字标 + 中心展开强调线 + 微动光点背景
  *   - 左侧列表：插件 / 技能、版本、贡献者、提交时间、简要内容
  *   - 右侧详情面板：完整描述、贡献者、提交时间（GitHub 最新提交）、提交说明、标签、目录、文件、安装状态
- *   - 键位：↑↓ / j k 选择 · Enter 操作 · i 安装到当前项目 · u 卸载 · s 搜索 · t 分类 · r 刷新 · p 发布提示 · q / Esc 退出
+ *   - 键位：↑↓ / j k 选择 · Enter 操作 · i 安装到当前项目 · u 卸载 · s 搜索 · t 分类 · r 刷新 · p 发布 · q / Esc 退出
+ *   - 鼠标：底部按钮栏（搜索 / 分类 / 刷新 / 安装 / 发布 / 退出）、单击条目选中、双击打开操作菜单、点击菜单项执行
+ *   - 发布面板：选择本地插件目录、点击（或空格）勾选要发布的文件，点击「发布所选」提交 PR
  *
  * renderHub() 是纯函数（state + 时间 → H 行 ANSI 字符串），playHub() 负责备用屏、原始按键与异步加载 / 安装。
  */
@@ -248,6 +250,104 @@ function buildActionRows(item, width, state, fade) {
   return out;
 }
 
+/* ───────────────────────── 发布面板 ───────────────────────── */
+
+function formatSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+
+function publishButtons(pub) {
+  const busy = !!(pub && pub.busy);
+  return [
+    { id: 'pub:all', label: '全选', key: 'a' }, { id: 'pub:none', label: '全不选', key: 'n' },
+    { id: 'pub:invert', label: '反选', key: 'i' },
+    { id: 'pub:go', label: busy ? '发布中…' : '发布所选', key: 'Enter' },
+    { id: 'pub:back', label: '返回', key: 'Esc' }
+  ];
+}
+
+/** 发布模式主区域：目录选择 + 文件勾选列表（行号从 listTop 开始，全部可点击） */
+function renderPublishRows(state, ctx) {
+  const { H, listTop, leftPad, fade, c, put, addHit, colA } = ctx;
+  const pub = state.publish || {};
+  const x0 = leftPad + 1;
+  let yy = listTop;
+  put(yy++, [{ t: ' '.repeat(x0) }, { t: 'PUBLISH', fg: c(ACCENT), bold: true }, { t: '  ·  选择要发布的本地插件 / 技能与文件', fg: c(DIM) }]);
+  if (pub.loading) {
+    put(yy++, [{ t: ' '.repeat(x0) }, { t: '正在扫描本地插件目录 …', fg: c(DIM) }]);
+    return;
+  }
+  const dirs = Array.isArray(pub.dirs) ? pub.dirs : [];
+  if (!dirs.length) {
+    put(yy++, [{ t: ' '.repeat(x0) }, { t: '没有找到可发布的插件目录：目录里需要 apicode-plugin.json 或 SKILL.md', fg: c(ACCENT), bold: true }]);
+    put(yy++, [{ t: ' '.repeat(x0) }, { t: '在插件目录里运行 apicode -hub，或用 apicode hub publish <目录> 发布', fg: c(DIM) }]);
+    return;
+  }
+  // 目录切换按钮（chips）
+  {
+    const segs = [{ t: ' '.repeat(x0) }, { t: '目录  ', fg: c(DIM) }];
+    let cx = x0 + 6;
+    dirs.forEach((d, i) => {
+      const label = ' ' + (d.label || d.name || d.dir || ('目录 ' + (i + 1))) + ' ';
+      const w = ansi.visWidth(label);
+      if (cx + w > colA - 1) return;
+      const on = i === (pub.dirIdx || 0);
+      segs.push({ t: label, fg: on ? c(BG) : c(TEXT), bg: on ? c(ACCENT) : c(PANEL), bold: on });
+      addHit('pub:dir', i, cx, cx + w - 1, yy);
+      cx += w;
+      segs.push({ t: ' ' }); cx += 1;
+    });
+    put(yy++, segs);
+  }
+  // 选中目录信息
+  const info = pub.info;
+  if (pub.error && !(info && info.ok)) {
+    put(yy++, [{ t: ' '.repeat(x0) }, { t: '无法读取：' + pub.error, fg: c(ACCENT) }]);
+    return;
+  }
+  if (info && info.ok) {
+    const files = Array.isArray(pub.files) ? pub.files : [];
+    const checkedN = files.filter(f => f.checked).length;
+    put(yy++, [
+      { t: ' '.repeat(x0) },
+      { t: (info.type === 'skill' ? '技能' : '插件') + ' ' + info.name + (info.version ? '@' + info.version : ''), fg: c(itTypeColor(info)), bold: true },
+      { t: '  ·  ' + (info.author || '匿名') + '  ·  共 ' + files.length + ' 个文件  ·  已选 ' + checkedN + ' 个', fg: c(DIM) }
+    ]);
+  }
+  yy++;
+  // 文件列表（可滚动）
+  const files = Array.isArray(pub.files) ? pub.files : [];
+  const filesTop = yy;
+  const visible = Math.max(1, H - 2 - filesTop);
+  const fileSel = Math.max(0, Math.min(files.length - 1, Number(pub.fileSel) || 0));
+  let scroll = Math.max(0, Number(pub.fileScroll) || 0);
+  if (fileSel < scroll) scroll = fileSel;
+  if (fileSel >= scroll + visible) scroll = fileSel - visible + 1;
+  scroll = Math.max(0, Math.min(Math.max(0, files.length - visible), scroll));
+  if (pub.fileScroll !== scroll) pub.fileScroll = scroll;
+  for (let j = 0; j < visible; j++) {
+    const idx = scroll + j;
+    const f = files[idx];
+    if (!f) break;
+    const on = idx === fileSel;
+    const rowBg = on ? ansi.mixHex(BG, PANEL_SEL, 0.9 * fade) : BG;
+    const box = f.checked ? '[x]' : '[ ]';
+    const segs = [
+      { t: ' '.repeat(x0) },
+      { t: box + ' ', fg: f.checked ? c(GREEN) : c(FAINT), bold: true },
+      { t: f.rel, fg: f.checked ? c(TEXT) : c(DIM), bold: on },
+      { t: '  ' + (f.size != null ? formatSize(f.size) : ''), fg: c(FAINT) }
+    ];
+    const yy2 = filesTop + j;
+    put(yy2, segs, rowBg);
+    addHit('pub:file', idx, 0, colA - 1, yy2);
+  }
+  if (!files.length) put(filesTop, [{ t: ' '.repeat(x0) }, { t: '（目录里没有可发布的文件）', fg: c(DIM) }]);
+}
+
 /* ───────────────────────── 主渲染 ───────────────────────── */
 
 /**
@@ -264,6 +364,14 @@ function renderHub(state, t, W, H) {
   const bg = BG;
   const time = Math.max(0, Number(t) || 0);
   const rows = new Array(H).fill(null).map(() => paintRow([{ t: ' '.repeat(W) }], W, bg));
+  // 可点击区域（鼠标命中测试用）：由 playHub 传入 state.hits 数组并在此填充
+  const hits = Array.isArray(state.hits) ? state.hits : null;
+  if (hits) hits.length = 0;
+  const addHit = (id, arg, x0, x1, y0, y1) => {
+    if (!hits) return;
+    const ya = y0 == null ? y1 : y0, yb = y1 == null ? y0 : y1;
+    if (x1 >= x0 && yb >= ya) hits.push({ id, arg, x0, x1, y0: ya, y1: yb });
+  };
   if (W < 24 || H < 6) return rows;
 
   const now = state.nowMs || Date.now();
@@ -368,7 +476,7 @@ function renderHub(state, t, W, H) {
   const visible = Math.max(1, Math.floor(listH / rowH));
   const maxScroll = Math.max(0, items.length - visible);
   const scrollTop = Math.max(0, Math.min(maxScroll, Number(state.scrollTop) || 0));
-  const showList = state.mode !== 'detail';
+  const showList = state.mode !== 'detail' && state.mode !== 'publish';
   const detailed = state.mode === 'detail' ? (state.detailItem || items[sel]) : null;
 
   if (showList) {
@@ -387,6 +495,7 @@ function renderHub(state, t, W, H) {
       const on = idx === sel;
       const yy = listTop + j * rowH;
       if (yy >= H - 2) break;
+      addHit('item', idx, 0, colA - 1, yy, yy + 1);
       const pulse = on ? 0.82 + 0.18 * Math.sin(time * 4 + idx) : 0;
       const rowBg = on ? ansi.mixHex(bg, PANEL_SEL, 0.92 * fade) : bg;
       const slide = Math.round((1 - enterP) * 8);
@@ -438,6 +547,14 @@ function renderHub(state, t, W, H) {
       if (!paintedLeft.has(yy)) rows[yy] = paintRow([{ t: ' '.repeat(colA) }], colA, bg);
       rows[yy] = rows[yy] + paintRow([{ t: '  ' }].concat(rightRows[i]), colB, bg);
     }
+    if (state.mode === 'action') {
+      const n = actionOptions(items[sel], state).length;
+      for (let k = 0; k < n; k++) addHit('action', k, colA, W - 1, listTop + 2 + k * 2);
+    }
+  }
+
+  if (state.mode === 'publish') {
+    renderPublishRows(state, { W, H, listTop, leftPad, fade, c, put, addHit, colA });
   }
 
   if (state.mode === 'detail' && detailed) {
@@ -451,9 +568,18 @@ function renderHub(state, t, W, H) {
     for (let i = 0; i < aRows.length && listTop + i < H - 2; i++) {
       rows[listTop + i] = paintRow([{ t: ' '.repeat(leftPad + 2) }].concat(aRows[i]), W, bg);
     }
+    const n = actionOptions(items[sel], state).length;
+    for (let k = 0; k < n; k++) addHit('action', k, leftPad + 2, W - 1, listTop + 2 + k * 2);
   }
 
-  // ── 状态提示（安装结果 / 发布提示等，4 秒渐隐）──
+  // ── 状态提示（安装结果 / 发布提示等，4 秒渐隐）或键位提示 ──
+  let hint;
+  if (state.mode === 'search') hint = '输入关键字过滤 · Enter 确认 · Esc 取消 · Backspace 删除';
+  else if (state.mode === 'action') hint = '↑↓ 选择 · Enter 确认 · Esc 返回列表 · q 退出';
+  else if (state.mode === 'detail') hint = '任意键或点击「返回」回到列表 · q 退出';
+  else if (state.mode === 'publish') hint = '点击文件或空格勾选 · ←→ 切换目录 · a 全选 · n 全不选 · i 反选 · Enter 发布 · Esc 返回';
+  else hint = '点击条目选择（双击操作）· ↑↓ 选择 · Enter 操作 · s 搜索 · p 发布 · q 退出';
+  let statusShown = false;
   if (state.status) {
     const age = time - (Number(state.statusAt) || 0);
     if (age >= 0 && age < 4.5) {
@@ -462,19 +588,54 @@ function renderHub(state, t, W, H) {
       const msg = ' ' + String(state.status) + ' ';
       const seg = ansi.visWidth(msg) > W - 4 ? ansi.clipPlain(msg, W - 5).text + '…' : msg;
       rows[H - 2] = paintRow(padCenter([{ t: seg.trim(), fg: col, bold: true }], W), W, bg);
+      statusShown = true;
     }
   }
-
-  // ── 底部键位提示 ──
-  let hint;
-  if (state.mode === 'search') hint = '输入关键字过滤 · Enter 确认 · Esc 取消 · Backspace 删除';
-  else if (state.mode === 'action') hint = '↑↓ 选择 · Enter 确认 · Esc 返回列表 · q 退出';
-  else if (state.mode === 'detail') hint = '任意键返回列表 · q 退出';
-  else hint = '↑↓ 选择 · Enter 操作 · i 安装 · u 卸载 · s 搜索 · t 分类 · r 刷新 · p 发布 · q 退出';
-  if (H - 1 >= 0) {
+  if (!statusShown && H - 2 >= 0) {
     const hw = ansi.visWidth(hint);
     const hSegs = hw > W - 4 ? [{ t: ansi.clipPlain(hint, W - 5).text + '…', fg: c(FAINT) }] : [{ t: hint, fg: c(FAINT) }];
-    rows[H - 1] = paintRow(padCenter(hSegs, W), W, bg);
+    rows[H - 2] = paintRow(padCenter(hSegs, W), W, bg);
+  }
+
+  // ── 底部按钮栏（可鼠标点击）──
+  if (H - 1 >= 0) {
+    let btns;
+    if (state.mode === 'search') btns = [{ id: 'btn:back', label: '取消', key: 'Esc' }, { id: 'btn:enter', label: '确认搜索', key: 'Enter' }];
+    else if (state.mode === 'action' || state.mode === 'detail') btns = [{ id: 'btn:back', label: '返回列表', key: 'Esc' }];
+    else if (state.mode === 'publish') btns = [
+      { id: 'pub:all', label: '全选', key: 'a' }, { id: 'pub:none', label: '全不选', key: 'n' },
+      { id: 'pub:invert', label: '反选', key: 'i' }, { id: 'pub:go', label: '发布所选', key: 'Enter' },
+      { id: 'pub:back', label: '返回', key: 'Esc' }
+    ];
+    else btns = [
+      { id: 'btn:search', label: '搜索', key: 's' }, { id: 'btn:type', label: '分类', key: 't' },
+      { id: 'btn:refresh', label: '刷新', key: 'r' }, { id: 'btn:install', label: '安装', key: 'i' },
+      { id: 'btn:publish', label: '发布', key: 'p' }, { id: 'btn:quit', label: '退出', key: 'q' }
+    ];
+    const fmt = (b, withKey) => ` ${b.label}${withKey && b.key ? ' ' + b.key : ''} `;
+    let withKey = true;
+    let labels = btns.map(b => fmt(b, true));
+    let total = labels.reduce((n, s) => n + ansi.visWidth(s), 0) + (btns.length - 1);
+    if (total > W - 2) {
+      withKey = false;
+      labels = btns.map(b => fmt(b, false));
+      total = labels.reduce((n, s) => n + ansi.visWidth(s), 0) + (btns.length - 1);
+    }
+    let startX = Math.max(0, Math.floor((W - total) / 2));
+    const segs = [{ t: ' '.repeat(startX) }];
+    let cx = startX;
+    for (let k = 0; k < btns.length; k++) {
+      if (cx >= W) break;
+      const lab = labels[k];
+      const w = ansi.visWidth(lab);
+      const room = Math.min(w, W - cx);
+      const isGo = btns[k].id === 'pub:go';
+      segs.push({ t: room < w ? ansi.clipPlain(lab, room).text : lab, fg: c(isGo ? BG : TEXT), bg: c(isGo ? ACCENT : PANEL), bold: true });
+      addHit(btns[k].id, null, cx, cx + room - 1, H - 1);
+      cx += w;
+      if (k < btns.length - 1) { segs.push({ t: ' ', bg: c(BG) }); cx += 1; }
+    }
+    rows[H - 1] = paintRow(segs, W, bg);
   }
   return rows;
 }
@@ -533,7 +694,9 @@ function playHub(opts = {}) {
       commitCache: {},
       actionSel: 0,
       nowMs: Date.now(),
-      detailItem: null
+      detailItem: null,
+      hits: [],
+      publish: null
     };
     const pendingEnrich = new Set();
     const elapsed = () => (Date.now() - startMs) / 1000;
@@ -661,6 +824,147 @@ function playHub(opts = {}) {
       state.mode = 'list';
     };
 
+    /* ── 发布面板 ── */
+    const openPublish = () => {
+      state.mode = 'publish';
+      state.publish = { loading: true, dirs: [], dirIdx: 0, dir: '', info: null, files: [], fileSel: 0, fileScroll: 0, busy: false, error: '' };
+      const pub = state.publish;
+      Promise.resolve()
+        .then(() => (typeof opts.scanPublishDirs === 'function' ? opts.scanPublishDirs() : []))
+        .then((dirs) => {
+          if (state.publish !== pub) return;
+          pub.loading = false;
+          pub.dirs = Array.isArray(dirs) ? dirs : [];
+          if (pub.dirs.length) selectPublishDir(0);
+        })
+        .catch((e) => { if (state.publish === pub) { pub.loading = false; pub.error = String(e && e.message || e); } });
+    };
+    const selectPublishDir = (i) => {
+      const pub = state.publish;
+      if (!pub || !pub.dirs[i]) return;
+      pub.dirIdx = i; pub.dir = pub.dirs[i].dir; pub.info = null; pub.files = []; pub.fileSel = 0; pub.fileScroll = 0; pub.error = '';
+      let insp = null;
+      try { insp = typeof opts.inspectPublishDir === 'function' ? opts.inspectPublishDir(pub.dir) : null; } catch (e) { insp = { ok: false, error: String(e && e.message || e) }; }
+      if (insp && insp.ok) {
+        pub.info = insp;
+        const sizes = insp.sizes || {};
+        pub.files = (insp.files || []).map(rel => ({ rel, checked: true, size: sizes[rel] }));
+      } else {
+        pub.error = (insp && insp.error) || '无法读取目录';
+      }
+    };
+    const publishFiles = () => {
+      const pub = state.publish;
+      return pub && Array.isArray(pub.files) ? pub.files : [];
+    };
+    const togglePublishFile = (i) => {
+      const f = publishFiles()[i];
+      if (f) f.checked = !f.checked;
+    };
+    const setAllPublishFiles = (fn) => { publishFiles().forEach((f, i) => { f.checked = !!fn(f, i); }); };
+    const doPublish = () => {
+      const pub = state.publish;
+      if (!pub || pub.busy) return Promise.resolve();
+      if (!pub.info || !pub.info.ok) { setStatus('❌ 没有可发布的目录', ACCENT); return Promise.resolve(); }
+      const selected = pub.files.filter(f => f.checked).map(f => f.rel);
+      if (!selected.length) { setStatus('❌ 请至少勾选一个文件', ACCENT); return Promise.resolve(); }
+      if (pub.info.type === 'plugin') {
+        const need = ['apicode-plugin.json'];
+        const miss = need.filter(n => !selected.includes(n));
+        if (miss.length) { setStatus('❌ 必须勾选：' + miss.join('、'), ACCENT); return Promise.resolve(); }
+      } else if (!selected.includes('SKILL.md')) {
+        setStatus('❌ 必须勾选：SKILL.md', ACCENT); return Promise.resolve();
+      }
+      if (typeof opts.publish !== 'function') { setStatus('❌ 当前环境不支持发布', ACCENT); return Promise.resolve(); }
+      pub.busy = true;
+      setStatus(`正在发布 ${pub.info.name}（${selected.length} 个文件）…`, YELLOW);
+      return Promise.resolve()
+        .then(() => opts.publish(pub.dir, { files: selected, type: pub.info.type, name: pub.info.name }))
+        .then((r) => {
+          pub.busy = false;
+          if (r && r.ok) {
+            setStatus(`✅ 已发布 ${pub.info.name}${r.version ? '@' + r.version : ''}：${r.prUrl || r.branch || r.commit || '已提交'}`, GREEN);
+            if (state.publish === pub) state.mode = 'list';
+            refresh(true);
+          } else {
+            const msg = '❌ 发布失败：' + ((r && r.error) || '未知错误');
+            pub.result = msg;
+            setStatus(msg, ACCENT);
+          }
+        })
+        .catch((e) => { pub.busy = false; setStatus('❌ 发布失败：' + String(e && e.message || e), ACCENT); });
+    };
+
+    /* ── 鼠标点击 ── */
+    let lastClick = { idx: -1, at: 0 };
+    const dispatchClick = (hit) => {
+      if (!hit) return;
+      const id = hit.id;
+      if (id === 'item') {
+        const idx = hit.arg;
+        if (!state.items[idx]) return;
+        const now = Date.now();
+        const dbl = state.sel === idx && lastClick.idx === idx && now - lastClick.at < 450;
+        lastClick = { idx, at: now };
+        if (dbl) { state.mode = 'action'; state.actionSel = 0; return; }
+        if (state.sel !== idx) { state.sel = idx; ensureVisible(); requestEnrich(); }
+        return;
+      }
+      if (id === 'action') {
+        const opts2 = actionOptions(state.items[state.sel], state);
+        const op = opts2[hit.arg];
+        if (op) { state.actionSel = hit.arg; runAction(op.id); }
+        return;
+      }
+      if (id === 'btn:search') { state.mode = 'search'; state.input = state.query || ''; return; }
+      if (id === 'btn:type') { cycleType(); return; }
+      if (id === 'btn:refresh') { setStatus('正在刷新市场索引 …', YELLOW); refresh(true).then(() => setStatus('已刷新市场索引', GREEN)); return; }
+      if (id === 'btn:install') { doInstall(false); return; }
+      if (id === 'btn:uninstall') { doUninstall(); return; }
+      if (id === 'btn:publish') { openPublish(); return; }
+      if (id === 'btn:quit') { quit(false); return; }
+      if (id === 'btn:back') {
+        if (state.mode === 'search') state.input = state.query;
+        state.mode = 'list';
+        if (state.mode === 'list' && state.detailItem) state.detailItem = null;
+        return;
+      }
+      if (id === 'btn:enter') { handleKey('ENTER'); return; }
+      if (id === 'pub:dir') { selectPublishDir(hit.arg); return; }
+      if (id === 'pub:file') {
+        togglePublishFile(hit.arg);
+        if (state.publish) state.publish.fileSel = hit.arg;
+        return;
+      }
+      if (id === 'pub:all') { setAllPublishFiles(() => true); return; }
+      if (id === 'pub:none') { setAllPublishFiles(() => false); return; }
+      if (id === 'pub:invert') { setAllPublishFiles((f) => !f.checked); return; }
+      if (id === 'pub:go') { doPublish(); return; }
+      if (id === 'pub:back') { state.mode = 'list'; return; }
+    };
+    const handleMouse = (b, x, y, press) => {
+      if (b === 64 || b === 65) { // 滚轮
+        const d = b === 64 ? -3 : 3;
+        if (state.mode === 'list') moveSel(d);
+        else if (state.mode === 'publish' && state.publish && state.publish.files && state.publish.files.length) {
+          state.publish.fileSel = Math.max(0, Math.min(state.publish.files.length - 1, (state.publish.fileSel || 0) + d));
+        }
+        return;
+      }
+      if (!press) return;
+      if ((b & 32) || (b & 64)) return; // 移动 / 扩展滚轮忽略
+      if (b === 2) { // 右键：返回列表 / 退出
+        if (state.mode !== 'list' && state.mode !== 'search') { state.mode = 'list'; return; }
+        return;
+      }
+      if (b !== 0) return;
+      const hits = Array.isArray(state.hits) ? state.hits : [];
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const h = hits[i];
+        if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) { dispatchClick(h); return; }
+      }
+    };
+
     const handleKey = (key, ch) => {
       const mode = state.mode;
       if (key === 'CTRL_C') { quit(true); return; }
@@ -693,6 +997,25 @@ function playHub(opts = {}) {
 
       if (mode === 'detail') {
         if (key === 'ESC' || key === 'ENTER' || key === 'CHAR' || key === 'BACKSPACE') state.mode = 'list';
+        return;
+      }
+
+      if (mode === 'publish') {
+        const pub = state.publish;
+        if (!pub) { state.mode = 'list'; return; }
+        const files = Array.isArray(pub.files) ? pub.files : [];
+        if (key === 'UP' || (key === 'CHAR' && ch === 'k')) { if (files.length) pub.fileSel = Math.max(0, (pub.fileSel || 0) - 1); return; }
+        if (key === 'DOWN' || (key === 'CHAR' && ch === 'j')) { if (files.length) pub.fileSel = Math.min(files.length - 1, (pub.fileSel || 0) + 1); return; }
+        if (key === 'LEFT' || (key === 'CHAR' && ch === '[')) { if (pub.dirs && pub.dirs.length) selectPublishDir((pub.dirIdx - 1 + pub.dirs.length) % pub.dirs.length); return; }
+        if (key === 'RIGHT' || (key === 'CHAR' && ch === ']')) { if (pub.dirs && pub.dirs.length) selectPublishDir((pub.dirIdx + 1) % pub.dirs.length); return; }
+        if (key === 'ENTER') { doPublish(); return; }
+        if (key === 'ESC') { state.mode = 'list'; return; }
+        if (key === 'CHAR') {
+          if (ch === ' ') { togglePublishFile(pub.fileSel || 0); return; }
+          if (ch === 'a') { setAllPublishFiles(() => true); return; }
+          if (ch === 'n') { setAllPublishFiles(() => false); return; }
+          if (ch === 'i') { setAllPublishFiles((f) => !f.checked); return; }
+        }
         return;
       }
 
@@ -729,7 +1052,7 @@ function playHub(opts = {}) {
         if (ch === 'r') { setStatus('正在刷新市场索引 …', YELLOW); refresh(true).then(() => setStatus('已刷新市场索引', GREEN)); return; }
         if (ch === 'i') { doInstall(false); return; }
         if (ch === 'u') { doUninstall(); return; }
-        if (ch === 'p') { setStatus('发布：在终端运行 apicode hub publish <本地插件或技能目录> [--direct]（需要 GITHUB_TOKEN）', YELLOW); return; }
+        if (ch === 'p') { openPublish(); return; }
         if (ch === 'd') { state.detailItem = state.items[state.sel] || null; state.mode = 'detail'; return; }
       }
       if (key === 'TAB') { cycleType(); return; }
@@ -744,8 +1067,11 @@ function playHub(opts = {}) {
         if (ch === '\x1b') {
           const rest = s.slice(i);
           let m;
-          if ((m = /^\x1b\[<[0-9;]*[Mm]/.exec(rest))) { i += m[0].length; continue; }          // 鼠标上报：忽略
-          if ((m = /^\x1b\[(A|B|H|F)/.exec(rest))) { handleKey({ A: 'UP', B: 'DOWN', H: 'HOME', F: 'END' }[m[1]]); i += m[0].length; continue; }
+          if ((m = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(rest))) {                               // SGR 鼠标
+            handleMouse(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 1, m[4] === 'M');
+            i += m[0].length; continue;
+          }
+          if ((m = /^\x1b\[(A|B|C|D|H|F)/.exec(rest))) { handleKey({ A: 'UP', B: 'DOWN', C: 'RIGHT', D: 'LEFT', H: 'HOME', F: 'END' }[m[1]]); i += m[0].length; continue; }
           if ((m = /^\x1b\[(5~|6~)/.exec(rest))) { handleKey(m[1] === '5~' ? 'PAGEUP' : 'PAGEDOWN'); i += m[0].length; continue; }
           if ((m = /^\x1bO(A|B|H|F)/.exec(rest))) { handleKey({ A: 'UP', B: 'DOWN', H: 'HOME', F: 'END' }[m[1]]); i += m[0].length; continue; }
           if ((m = /^\x1b\[[0-9;?]*[A-Za-z~]/.exec(rest))) { i += m[0].length; continue; }
@@ -772,7 +1098,7 @@ function playHub(opts = {}) {
         if (inp.isTTY && typeof inp.setRawMode === 'function') inp.setRawMode(!!opts._wasRaw);
       } catch (e) { /* ignore */ }
       try { process.removeListener('exit', onExit); } catch (e) { /* ignore */ }
-      let seq = '\x1b[0m\x1b[?7h\x1b[?25h';
+      let seq = '\x1b[0m\x1b[?1000l\x1b[?1006l\x1b[?7h\x1b[?25h';
       if (altScreen) seq += '\x1b[?1049l';
       else seq += '\x1b[2J\x1b[H';
       write(seq);
@@ -781,7 +1107,7 @@ function playHub(opts = {}) {
       if (done) return;
       done = true;
       if (timer) clearInterval(timer);
-      try { write('\x1b[0m\x1b[?7h\x1b[?25h' + (altScreen ? '\x1b[?1049l' : '')); } catch (e) { /* ignore */ }
+      try { write('\x1b[0m\x1b[?1000l\x1b[?1006l\x1b[?7h\x1b[?25h' + (altScreen ? '\x1b[?1049l' : '')); } catch (e) { /* ignore */ }
     };
 
     const frame = () => {
@@ -809,7 +1135,8 @@ function playHub(opts = {}) {
 
     // 启动：进入全屏 → 监听按键 → 首次加载
     try { opts._wasRaw = !!(inp.isTTY && inp.isRaw); } catch (e) { opts._wasRaw = false; }
-    write(altScreen ? '\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J' : '\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J');
+    const mouseOn = opts.mouse !== false;
+    write((altScreen ? '\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J' : '\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J') + (mouseOn ? '\x1b[?1000h\x1b[?1006h' : ''));
     process.on('exit', onExit);
     try {
       if (inp.isTTY && typeof inp.setRawMode === 'function') inp.setRawMode(true);
@@ -829,5 +1156,5 @@ function playHub(opts = {}) {
 module.exports = {
   BG, ACCENT, CYAN, GREEN, YELLOW, TEXT, DIM, FAINT, MIN_W, MIN_H,
   relativeTime, formatDateTime, filterItems, layoutFor, wrapByWidth,
-  buildDetailRows, buildActionRows, actionOptions, renderHub, playHub
+  buildDetailRows, buildActionRows, actionOptions, renderHub, renderPublishRows, publishButtons, playHub
 };

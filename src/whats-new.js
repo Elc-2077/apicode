@@ -36,6 +36,16 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.0',
+    title: 'Hub 支持鼠标点击与底部按钮 · 发布面板可选择要发布的文件',
+    items: [
+      { tag: '鼠标', text: 'Hub 全屏界面开启 SGR 鼠标上报：单击条目选中、双击打开操作菜单、点击菜单项直接执行、滚轮滚动列表；底部新增可点击按钮栏（搜索 / 分类 / 刷新 / 安装 / 发布 / 退出）' },
+      { tag: '发布', text: '按 p 或点击「发布」进入发布面板：自动扫描本地可发布的插件 / 技能目录（当前目录、子目录、marketplace/ 与 examples/），点击目录切换，点击文件（或空格）勾选要上传的文件，支持全选 / 全不选 / 反选' },
+      { tag: '发布', text: '点击「发布所选」或 Enter 提交 PR；hubPublish 只上传勾选的文件并校验必需文件（插件需 apicode-plugin.json 与入口文件，技能需 SKILL.md），成功后自动刷新市场索引' },
+      { tag: '兼容', text: '退出全屏时恢复 REPL 的鼠标上报；键盘操作仍全部可用（←→ 切换目录、空格勾选、a 全选、n 全不选、i 反选）' }
+    ]
+  },
+  {
     version: '1.19.0',
     title: '插件市场 Hub 全屏新界面 · 贡献者 / 提交时间 / 简要内容',
     items: [

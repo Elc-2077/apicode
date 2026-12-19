@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.19.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.0**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,12 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.0 (Mouse clicks and buttons in Hub · choose files when publishing)
+
+- **Mouse support**: click an item to select it, double-click to open the action menu, click a menu entry to run it, scroll the list with the wheel; a clickable button bar at the bottom (Search / Type / Refresh / Install / Publish / Quit)
+- **Publish panel**: press `p` or click "Publish" to scan local plugin / skill directories, click a directory to switch, click files (or press Space) to choose what to upload, with Select all / None / Invert; click "Publish selected" or press Enter to open the PR
+- **Selective upload**: `apicode hub publish <dir> --files a,b` (or `hubPublish(dir, { files })`) uploads only the selected files and validates required ones (plugin: `apicode-plugin.json` + entry file; skill: `SKILL.md`)
 
 ## What's new in v1.19.0 (Full-screen Hub UI · contributor / commit time / summary)
 

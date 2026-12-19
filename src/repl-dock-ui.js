@@ -244,7 +244,7 @@ class REPLDockUI {
     this._suspended = false;
     this._lastRows = null;
     this._dirty = true;
-    try { this.out.write('\x1b[0m\x1b[2J\x1b[H\x1b[?25l'); } catch (e) { /* ignore */ }
+    try { this.out.write('\x1b[0m\x1b[2J\x1b[H\x1b[?25l\x1b[?1003h\x1b[?1006h'); } catch (e) { /* ignore */ }
     this._setFrameRate(this.intro ? INTRO_FRAME_MS : FRAME_MS);
     this._renderNow();
   }

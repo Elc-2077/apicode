@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.19.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -488,6 +488,12 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.20.0 新增能力（Hub 鼠标点击与按钮 · 发布时选择要上传的文件）
+
+- **鼠标操作**：Hub 全屏界面支持鼠标点击——单击条目选中，双击打开操作菜单，点击菜单项直接执行，滚轮滚动列表；底部新增按钮栏（搜索 / 分类 / 刷新 / 安装 / 发布 / 退出），无需只靠键盘
+- **发布面板**：按 `p` 或点击「发布」进入，自动扫描本地可发布的插件 / 技能目录，点击目录切换，点击文件（或空格）勾选要上传的文件，支持全选 / 全不选 / 反选；点击「发布所选」或 Enter 提交 PR
+- **按需上传**：`apicode hub publish <目录> --files a,b`（或 `hubPublish(dir, { files })`）只上传勾选的文件，并校验必需文件（插件需 `apicode-plugin.json` 与入口文件，技能需 `SKILL.md`）
 
 ## v1.19.0 新增能力（插件市场 Hub 全屏新界面 · 贡献者 / 提交时间 / 简要内容）
 
