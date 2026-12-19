@@ -210,11 +210,11 @@ function drawInputRow(W, st, t) {
     segs.push({ t: label, fg: PAL.dim, bg: PAL.inputBg, dim: true });
     segs.push({ t: ' '.repeat(fieldW), bg: PAL.inputBg });
   } else {
+    const inp = st.input || { text: '', caret: 0, scrollCol: 0 };
     const vim = inp.vimMode === 'normal';
     segs.push({ t: vim ? 'N' : '>', fg: vim ? PAL.green : (act > 0.25 ? PAL.accent : PAL.accent2), bg: PAL.inputBg, bold: true });
     segs.push({ t: ' ', bg: PAL.inputBg });
 
-    const inp = st.input || { text: '', caret: 0, scrollCol: 0 };
     const text = inp.text || '';
     const view = inputView(text, inp.caret || 0, fieldW, inp.scrollCol || 0);
     const showCaret = st.caretVisible !== false;

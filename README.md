@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.14.0**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.15.0**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -419,6 +419,13 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **推理续传**：OpenAI 兼容推理模型（DeepSeek reasoner 等）在工具回合回传 `reasoning_content`；Anthropic 扩展思考保留 thinking 块（`preserveReasoning: false` 可关闭）
 - **GitHub Action PR 评审**：`.github/workflows/pr-review.yml` 在 PR 打开/更新或评论 `/apicode review` 时用 apicode 生成评审并回帖
 - **stream-json 格式文档**：见 [docs/stream-json.md](docs/stream-json.md)
+
+## v1.15.0 新增能力（更新内容开屏页）
+
+- **更新内容页**：每次版本更新后，开屏动画结束会紧接着播放 lusion 风格的「WHAT'S NEW」页（大字流水灯字标 + 逐条缓入的版本亮点 + 底部进度条，任意键跳过），每个版本只展示一次
+- **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
+- **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
+- **修复**：输入行 vim 指示器导致的启动报错
 
 ##  配置
 

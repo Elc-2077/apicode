@@ -131,7 +131,11 @@ async function bootScreen(opts = {}) {
   if (out.isTTY && shouldAnimate() && cols >= 80 && rows >= 24) {
     try {
       const played = await require('./splash-intro').playSplash({ version, out, inp: opts.inp });
-      if (played) return;
+      if (played) {
+        // 版本更新后：开屏动画结束紧接着播放「更新内容」页（每个版本只展示一次）
+        try { await require('./whats-new').maybePlay({ version, out, inp: opts.inp }); } catch (e) { /* 观感层异常忽略 */ }
+        return;
+      }
     } catch (e) { /* 纯观感层：异常静默降级 */ }
   }
   out.write('APICode v' + version + ' · AI 对话 CLI\n');

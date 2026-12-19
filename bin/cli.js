@@ -1747,6 +1747,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/whats-new': {
+      const wn = require('../src/whats-new');
+      ui.print(chalk.cyan('\n' + wn.formatPlain(require('../package.json').version)));
+      break;
+    }
+
     case '/vim': {
       const on = typeof ui.toggleVim === 'function' ? ui.toggleVim() : false;
       ui.showInfo(on ? 'vim 模式已开启：Esc 进入 normal，i/a/A/I/o/O 回到插入；Ctrl+J 换行' : 'vim 模式已关闭');
@@ -2012,6 +2018,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/history', desc: '历史对话：查看并恢复' },
   { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
   { cmd: '/vim', desc: '切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）' },
+  { cmd: '/whats-new', desc: '查看本版本更新内容' },
   { cmd: '/fork', desc: '分叉当前会话（复制上下文，后续互不影响）' },
   { cmd: '/retry', desc: '重跑上一条用户消息' },
   { cmd: '/edit', desc: '编辑上一条用户消息并重跑（/edit <新内容>）' },

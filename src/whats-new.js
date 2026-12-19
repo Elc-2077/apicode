@@ -1,0 +1,438 @@
+/**
+ * 「更新内容」开屏页（lusion.co 风格）：每次版本变化后，在开屏动画结束之后播放一次。
+ *
+ *   - 备用屏内播放（ESC[?1049h），不污染主屏与对话记录
+ *   - 大字流水灯标题 WHAT'S NEW + 版本号 + 从中心展开的强调线
+ *   - 各版本亮点按卡片分组，逐条从右侧缓入、颜色渐显（强调色 / 青 / 紫 / 黄）
+ *   - 底部进度条，任意键跳过，Ctrl+C 退出；播放（或跳过）后把当前版本写入状态文件
+ *
+ * 状态文件：~/.api-usage-tracker/whats-new-state.json（{ lastVersion }）
+ * 关闭：--no-whats-new / APICODE_NO_WHATS_NEW=1 / APICODE_NO_ANIM=1 / APICODE_NO_SPLASH=1
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const ansi = require('./tui/ansi');
+const wordmark = require('./wordmark');
+
+const BG = '#0b0c10';
+const PANEL = '#11131a';
+const ACCENT = '#ff6a2b';
+const CYAN = '#5ce1e6';
+const MAGENTA = '#c05cff';
+const GREEN = '#3ddc97';
+const YELLOW = '#ffd166';
+const TEXT = '#e9e7e2';
+const DIM = '#7a8394';
+const FAINT = '#4a5263';
+const MIN_W = 80;
+const MIN_H = 24;
+const DUR_DEFAULT = 6.0;
+const FPS = 30;
+
+const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
+
+/** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
+const CHANGELOG = [
+  {
+    version: '1.15.0',
+    title: '更新内容开屏页 · 启动修复',
+    items: [
+      { tag: '开屏', text: '每次版本更新后在开屏动画之后播放 lusion 风格更新内容页，任意键跳过，每个版本只展示一次' },
+      { tag: '命令', text: '新增 /whats-new 随时查看当前版本与历史更新内容' },
+      { tag: '修复', text: '修复 vim 指示器导致输入行渲染时 inp 未初始化的启动报错' },
+      { tag: '工程', text: 'CI 矩阵调整为 Node 22 / 24（Windows 仅 Node 24），stream-json 文档补齐' }
+    ]
+  },
+  {
+    version: '1.14.0',
+    title: '浏览器 · 桌面 · 视频 · 符号索引 · TUI 增强',
+    items: [
+      { tag: '浏览器', text: 'browser_open / snapshot / click / type / screenshot / eval，CDP 驱动本机 Chrome / Edge' },
+      { tag: '桌面', text: 'computer_screenshot / click / type / key，跨平台 Computer Use' },
+      { tag: '多模态', text: 'video_frames 调用 ffmpeg 抽帧；search_symbols 多语言符号索引' },
+      { tag: 'TUI', text: '@ 文件补全 · 常驻任务清单面板 · vim 模式（/vim）· Ctrl+J 多行输入' },
+      { tag: '协议', text: '推理续传（reasoning_content / thinking 块）· GitHub Action PR 评审' }
+    ]
+  },
+  {
+    version: '1.13.0',
+    title: '安全隔离 · 会话恢复 · 子 Agent · 可观测性',
+    items: [
+      { tag: '安全', text: 'bubblewrap / seatbelt 沙箱 · API Key 加密 · 日志脱敏 · npm provenance · 权限分级' },
+      { tag: '会话', text: '-p --resume / --continue · 会话导出导入 · 步骤检查点 /rollback · git worktree' },
+      { tag: '子 Agent', text: '.apicode/agents/*.md 类型化定义 · 后台任务与取消 · parallel_tasks 并行编排' },
+      { tag: '编辑', text: 'LSP 诊断回灌 · 确认框 diff 预览 · apply_patch · notebook_edit' },
+      { tag: '协议与成本', text: 'OpenAI Responses API · 429/5xx 退避 · --max-cost 预算 · OTLP 导出 · /cost' }
+    ]
+  },
+  {
+    version: '1.12.0',
+    title: '27 项体验升级',
+    items: [
+      { tag: '界面改版', text: 'lusion 风格开屏动画与对话衔接 · 固定底部输入框的全屏 TUI' },
+      { tag: '交互', text: '工具调用折叠 · 思考链展开 · 剪贴板图片 · 拖拽文件 · 并行工具调用' },
+      { tag: '能力', text: 'MCP 外部工具 · Skills 技能 · 长期记忆 · /fork /retry /edit · 提示缓存' }
+    ]
+  },
+  {
+    version: '改版',
+    title: '界面与体验重做',
+    items: [
+      { tag: '开屏', text: '大字彩色流水灯字标 + 备用屏无闪烁衔接' },
+      { tag: '对话区', text: '固定底部输入区 · 可点击状态栏 chips · 候选面板平滑高亮' },
+      { tag: '细节', text: 'token 统计改为灰色字体 · 修复鼠标移动时的区域闪烁' }
+    ]
+  }
+];
+
+function stateFile() {
+  return path.join(os.homedir(), '.api-usage-tracker', 'whats-new-state.json');
+}
+
+function readState() {
+  try { return JSON.parse(fs.readFileSync(stateFile(), 'utf-8')) || {}; } catch (e) { return {}; }
+}
+
+function markShown(version) {
+  try {
+    const dir = path.dirname(stateFile());
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(stateFile(), JSON.stringify({ lastVersion: String(version || ''), shownAt: Date.now() }, null, 2));
+  } catch (e) { /* 写状态失败不影响启动 */ }
+}
+
+/** 是否应该显示更新内容：版本与上次展示的不同（首次安装也展示一次） */
+function shouldShow(version, opts = {}) {
+  if (!version) return false;
+  if (process.env.APICODE_NO_WHATS_NEW === '1' || process.env.APICODE_NO_ANIM === '1' || process.env.APICODE_NO_SPLASH === '1') return false;
+  const argv = process.argv.slice(2);
+  if (argv.includes('--no-whats-new') || argv.includes('--no-anim') || argv.includes('--no-animation') || argv.includes('--no-splash')) return false;
+  if (opts.force) return true;
+  const st = readState();
+  return String(st.lastVersion || '') !== String(version);
+}
+
+/** 取当前版本的条目（找不到时返回最近一条，保证页面上总有内容） */
+function entryFor(version) {
+  const v = String(version || '');
+  return CHANGELOG.find(e => e.version === v) || CHANGELOG[0];
+}
+
+/** 纯文本版（用于 /whats-new 命令与非 TTY 场景） */
+function formatPlain(version) {
+  const lines = [];
+  const cur = entryFor(version);
+  lines.push(`apicode v${version} · 更新内容`);
+  lines.push('');
+  const list = CHANGELOG.filter(e => e.version !== cur.version).slice(0, 3);
+  for (const e of [cur].concat(list)) {
+    lines.push(`v${e.version} — ${e.title}`);
+    for (const it of e.items) lines.push(`  [${it.tag}] ${it.text}`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+function resolveDuration(opts = {}) {
+  const ok = (n) => Number.isFinite(n) && n >= 0.5 && n <= 30;
+  if (ok(Number(opts.duration))) return Number(opts.duration);
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--whats-new-duration' && i + 1 < argv.length) {
+      const n = Number(argv[i + 1]);
+      if (ok(n)) return n;
+    } else if (argv[i].startsWith('--whats-new-duration=')) {
+      const n = Number(argv[i].split('=')[1]);
+      if (ok(n)) return n;
+    }
+  }
+  const env = Number(process.env.APICODE_WHATS_NEW_DURATION);
+  if (ok(env)) return env;
+  return DUR_DEFAULT;
+}
+
+const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp01(x), 3);
+const easeOutExpo = (x) => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp01(x)));
+const easeInOutCubic = (x) => {
+  x = clamp01(x);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
+
+function paintRow(segs, W, bg) {
+  if (ansi.colorLevel() <= 0) {
+    let s = '';
+    for (const x of segs) if (x && x.t) s += x.t;
+    s = ansi.clipPlain(s, W).text;
+    return s + ' '.repeat(Math.max(0, W - ansi.visWidth(s)));
+  }
+  let out = ansi.bgSeq(bg);
+  let used = 0;
+  for (const x of segs) {
+    if (!x || !x.t) continue;
+    const remain = W - used;
+    if (remain <= 0) break;
+    const t = ansi.visWidth(x.t) > remain ? ansi.clipAnsi(x.t, remain) : x.t;
+    if (x.fg) {
+      out += ansi.RESET + ansi.bgSeq(x.bg || bg) + ansi.fgSeq(x.fg) + (x.bold ? '\x1b[1m' : '') + t;
+    } else {
+      out += t;
+    }
+    used += ansi.visWidth(t);
+  }
+  if (used < W) out += ' '.repeat(W - used);
+  out += ansi.RESET;
+  return out;
+}
+
+function padSegs(segs, W) {
+  const w = wordmark.segsTextWidth(segs);
+  const left = Math.max(0, Math.floor((W - w) / 2));
+  const right = Math.max(0, W - w - left);
+  return (left ? [{ t: ' '.repeat(left) }] : []).concat(segs, right ? [{ t: ' '.repeat(right) }] : []);
+}
+
+/** 把更新条目排版成逻辑行（不含动画），返回 [{segs:[...], kind}] */
+function layoutLines(entries, W) {
+  const maxW = Math.max(20, Math.min(96, W - 6));
+  const lines = [];
+  for (const e of entries) {
+    lines.push({ kind: 'head', segs: [{ t: 'v' + e.version, fg: ACCENT, bold: true }, { t: '  ' + e.title, fg: TEXT, bold: true }] });
+    let ci = 0;
+    for (const it of e.items) {
+      const col = TAG_COLORS[ci++ % TAG_COLORS.length];
+      const tag = ' ' + it.tag + ' ';
+      const tagW = ansi.visWidth(tag);
+      const prefixW = 2 + tagW + 2;
+      const text = String(it.text || '');
+      const room = Math.max(10, maxW - prefixW);
+      // 按显示宽度折行
+      const parts = [];
+      let cur = '';
+      let cw = 0;
+      for (const ch of text) {
+        const w = ansi.visWidth(ch);
+        if (cw + w > room && cur) { parts.push(cur); cur = ''; cw = 0; }
+        cur += ch; cw += w;
+      }
+      if (cur) parts.push(cur);
+      for (let k = 0; k < parts.length; k++) {
+        const segs = [];
+        if (k === 0) segs.push({ t: '  ' }, { t: tag, fg: BG, bg: col, bold: true }, { t: '  ' });
+        else segs.push({ t: ' '.repeat(prefixW) });
+        segs.push({ t: parts[k], fg: TEXT });
+        lines.push({ kind: 'item', color: col, segs });
+      }
+    }
+    lines.push({ kind: 'gap', segs: [] });
+  }
+  return lines;
+}
+
+/**
+ * 更新内容页纯函数：返回 H 行、每行恰好 W 列的 ANSI 字符串数组。
+ * @param {number} t 秒
+ * @param {number} W 列
+ * @param {number} H 行
+ * @param {{duration?:number, version?:string, entries?:Array}} [o]
+ */
+function renderWhatsNew(t, W, H, o = {}) {
+  W = Math.max(1, W | 0);
+  H = Math.max(1, H | 0);
+  const dur = resolveDuration({ duration: o.duration });
+  const time = Math.max(0, Math.min(dur, Number(t) || 0));
+  const bg = o.bg || BG;
+  const rows = new Array(H).fill(null).map(() => paintRow([{ t: ' '.repeat(W) }], W, bg));
+  const fadeOut = 1 - easeInOutCubic(clamp01((time - (dur - 0.5)) / 0.5));
+  const fadeIn = easeOutCubic(clamp01(time / 0.4));
+  const alpha = fadeIn * fadeOut;
+  if (alpha <= 0.01) return rows;
+
+  // 背景：缓慢漂移的细网格光点（lusion 式微动背景）
+  if (ansi.colorLevel() > 0 && W >= 60 && H >= 16) {
+    const dot = '·';
+    for (let gy = 2; gy < H - 1; gy += 3) {
+      let line = '';
+      const shift = Math.floor(time * 3) % 6;
+      for (let gx = 0; gx < W; gx++) {
+        const cx = gx + shift;
+        const lit = ((cx * 7 + gy * 13) % 41 === 0) || ((cx * 3 + gy * 5) % 67 === 0);
+        line += lit ? dot : ' ';
+      }
+      const c = ansi.mixHex(bg, '#2a3040', 0.55 * alpha);
+      rows[gy] = paintRow([{ t: line, fg: c }], W, bg);
+    }
+  }
+
+  const title = 'APICODE';
+  const version = o.version ? String(o.version) : '';
+  const big = wordmark.bigFits(W, title) && H >= 16;
+  const riseF = (1 - easeOutExpo(clamp01(time / 0.55))) * 3;
+  const headerTop = Math.max(1, Math.round(Math.min(4, H * 0.06) + riseF));
+  let y = headerTop;
+  if (big) {
+    const half = wordmark.bigHalfSegRows(title, {
+      top: Math.round(headerTop * 2) / 2, t: time, animate: true, fade: alpha, bg, accent: ACCENT
+    });
+    for (let r = 0; r < half.rows.length; r++) {
+      const yy = half.start + r;
+      if (yy < 0 || yy >= H) continue;
+      rows[yy] = paintRow(padSegs(half.rows[r], W), W, bg);
+    }
+    y = headerTop + wordmark.BIG_H + 1;
+  } else {
+    const segs = wordmark.flowSegs(title, { t: time, animate: true, fade: alpha, bg, bold: true, span: 12, speed: 0.8 });
+    if (y >= 0 && y < H) rows[y] = paintRow(padSegs(segs, W), W, bg);
+    y += 2;
+  }
+
+  // 强调线：从中心向两侧展开
+  const lineP = easeOutExpo(clamp01((time - 0.2) / 0.55));
+  const lineW = Math.round(lineP * Math.min(54, Math.max(8, W - 12)));
+  if (lineW > 0 && y < H && fadeOut > 0.02) {
+    rows[y] = paintRow(padSegs([{ t: '─'.repeat(lineW), fg: ansi.mixHex(bg, ACCENT, 0.85 * fadeOut) }], W), W, bg);
+  }
+  y += 1;
+
+  // 版本徽标
+  const verA = easeOutCubic(clamp01((time - 0.35) / 0.4)) * fadeOut;
+  if (verA > 0.02 && y < H) {
+    const vText = ' v' + version + ' ';
+    const segs = [{ t: vText, fg: BG, bg: ansi.mixHex(bg, ACCENT, verA), bold: true }];
+    segs.push({ t: "   WHAT'S NEW · 更新内容", fg: ansi.mixHex(bg, DIM, verA) });
+    if (o.subtitle) segs.push({ t: '   ' + o.subtitle, fg: ansi.mixHex(bg, FAINT, verA) });
+    rows[y] = paintRow(padSegs(segs, W), W, bg);
+  }
+  y += 2;
+
+  // 条目区域：逐行从右侧缓入 + 颜色渐显
+  const entries = Array.isArray(o.entries) && o.entries.length ? o.entries : [entryFor(version)];
+  const lines = layoutLines(entries, W);
+  const avail = H - y - 2;
+  const shown = lines.slice(0, Math.max(0, avail));
+  const startAt = 0.6;
+  const stagger = Math.min(0.085, Math.max(0.03, (dur - 2.2) / Math.max(1, shown.length)));
+  const leftPad = Math.max(2, Math.floor((W - Math.min(96, W - 6)) / 2));
+  for (let i = 0; i < shown.length; i++) {
+    const ln = shown[i];
+    const yy = y + i;
+    if (yy < 0 || yy >= H) continue;
+    if (ln.kind === 'gap') continue;
+    const p = easeOutCubic(clamp01((time - (startAt + i * stagger)) / 0.45));
+    if (p <= 0.01) continue;
+    const slide = Math.round((1 - p) * 10);
+    const segs = [{ t: ' '.repeat(leftPad + slide) }];
+    for (const s of ln.segs) {
+      if (!s.t) continue;
+      if (s.bg) segs.push({ t: s.t, fg: ansi.mixHex(bg, s.fg || BG, p * fadeOut), bg: ansi.mixHex(bg, s.bg, p * fadeOut), bold: !!s.bold });
+      else segs.push({ t: s.t, fg: s.fg ? ansi.mixHex(bg, s.fg, p * fadeOut) : undefined, bold: !!s.bold });
+    }
+    rows[yy] = paintRow(segs, W, bg);
+  }
+
+  // 底部：进度条 + 提示
+  const hintY = H - 2;
+  if (hintY >= 0 && hintY < H) {
+    const barW = Math.min(40, Math.max(10, W - 20));
+    const filled = Math.round(clamp01(time / dur) * barW);
+    const bar = '━'.repeat(filled) + '─'.repeat(Math.max(0, barW - filled));
+    const segs = [
+      { t: bar, fg: ansi.mixHex(bg, ACCENT, 0.9 * fadeOut) },
+      { t: '  任意键跳过 · 自动继续', fg: ansi.mixHex(bg, FAINT, fadeOut) }
+    ];
+    rows[hintY] = paintRow(padSegs(segs, W), W, bg);
+  }
+  return rows;
+}
+
+/**
+ * 播放更新内容页（备用屏）。不满足条件时 resolve(false)。
+ * @param {{version?:string, out?:object, inp?:object, duration?:number, fps?:number, entries?:Array}} [opts]
+ * @returns {Promise<boolean>}
+ */
+function playWhatsNew(opts = {}) {
+  const out = opts.out || process.stdout;
+  const inp = opts.inp || process.stdin;
+  const dur = resolveDuration(opts);
+  const cols = Number(out.columns) || 0;
+  const rowsN = Number(out.rows) || 0;
+  if (!out.isTTY || ansi.colorLevel() <= 0 || cols < MIN_W || rowsN < MIN_H) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let W = cols, H = rowsN;
+    let done = false, timer = null, skip = false, lastRows = null;
+    const startedAt = Date.now();
+    const write = (s) => { try { out.write(s); } catch (e) { /* 输出流已关闭 */ } };
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearInterval(timer);
+      try { inp.removeListener('data', onKey); } catch (e) { /* ignore */ }
+      try { if (inp.isTTY && typeof inp.setRawMode === 'function') inp.setRawMode(false); } catch (e) { /* ignore */ }
+      try { inp.pause && inp.pause(); } catch (e) { /* ignore */ }
+      process.removeListener('exit', cleanup);
+      write('\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l');
+    };
+    const finish = () => { cleanup(); resolve(true); };
+    const onKey = (buf) => {
+      const s = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf || '');
+      if (s.includes('\x03')) { cleanup(); process.exit(130); }
+      skip = true;
+    };
+    const frame = () => {
+      if (done) return;
+      if (out.columns !== W || out.rows !== H) { W = out.columns; H = out.rows; lastRows = null; }
+      const elapsed = (Date.now() - startedAt) / 1000;
+      if (skip || elapsed >= dur) return finish();
+      let rows;
+      try { rows = renderWhatsNew(elapsed, W, H, { duration: dur, version: opts.version, entries: opts.entries, subtitle: opts.subtitle }); }
+      catch (e) { return finish(); }
+      if (rows.length !== H) return finish();
+      let buf = '';
+      if (!lastRows || lastRows.length !== H) buf += '\x1b[0m\x1b[2J';
+      for (let r = 0; r < H; r++) {
+        if (lastRows && lastRows[r] === rows[r]) continue;
+        const needErase = ansi.visWidth(rows[r]) < W ? '\x1b[2K' : '';
+        buf += `\x1b[${r + 1};1H${needErase}${rows[r]}`;
+      }
+      if (buf) write(ansi.SYNC_ON + buf + ansi.SYNC_OFF);
+      lastRows = rows;
+    };
+    write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J');
+    process.on('exit', cleanup);
+    try {
+      if (inp.isTTY && typeof inp.setRawMode === 'function') inp.setRawMode(true);
+      if (typeof inp.resume === 'function') inp.resume();
+      inp.on('data', onKey);
+    } catch (e) { /* ignore */ }
+    timer = setInterval(frame, Math.round(1000 / (opts.fps || FPS)));
+    if (timer && timer.unref) timer.unref();
+    frame();
+  });
+}
+
+/**
+ * 启动钩子：版本有变化时播放更新内容页，并记录已展示版本。
+ * 非 TTY / 终端过小 / 显式关闭 → 不播放、不记录。
+ * @returns {Promise<boolean>}
+ */
+async function maybePlay(opts = {}) {
+  const version = opts.version || '';
+  if (!shouldShow(version, opts)) return false;
+  const out = opts.out || process.stdout;
+  const inp = opts.inp || process.stdin;
+  const cols = Number(out.columns) || 0;
+  const rowsN = Number(out.rows) || 0;
+  if (!out.isTTY || ansi.colorLevel() <= 0 || cols < MIN_W || rowsN < MIN_H) return false;
+  let played = false;
+  try { played = await playWhatsNew({ version, out, inp, duration: opts.duration }); } catch (e) { played = false; }
+  if (played) markShown(version);
+  return played;
+}
+
+module.exports = {
+  BG, ACCENT, CHANGELOG, MIN_W, MIN_H,
+  stateFile, readState, markShown, shouldShow, entryFor, formatPlain,
+  resolveDuration, renderWhatsNew, playWhatsNew, maybePlay
+};
