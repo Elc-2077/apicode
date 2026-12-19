@@ -28,7 +28,9 @@
 -  **Agent 能力**: 子 Agent（`task`，可并行、上下文隔离）、`todo_write` 任务清单、`maxSteps` 默认上限 100、消息编辑重跑（`/edit`、`/retry`）与会话分叉（`/fork`）
 -  **成本与上下文**: Anthropic 提示缓存、真实 BPE tokenizer（gpt-tokenizer）、`max_tokens` 自适应、局部压缩（`/compact partial`）、分层长期记忆（`remember` / `memory_search`）
 -  **安全与权限**: 细粒度权限规则（allow / deny / ask）、权限分级（`--permission-mode`）、bubblewrap / seatbelt 沙箱、API Key AES-256-GCM 加密、日志 / trace / 工具输出脱敏、hooks 系统、路径边界校验、强制先读后写、SRI 与 npm provenance 校验
--  **编辑质量**: 模糊匹配回退、按行号替换、AST 级结构化修改（`ast_edit`，基于 acorn）
+-  **编辑质量**: 模糊匹配回退、按行号替换、AST 级结构化修改（`ast_edit`，基于 acorn）、会话界面内联 diff 与逐 hunk 接受 / 拒绝
+-  **任务编排与 PR 闭环**: `orchestrate` DAG 多步骤编排、`apicode pr-fix` 自动修复失败的 CI 检查与 PR 评审意见、`apicode visual` 视觉回归验证
+-  **跨平台沙箱**: Linux bubblewrap / macOS seatbelt / Windows AppContainer，默认禁网 + 写白名单，启动时实际探测可用性（`apicode sandbox` 查看状态）
 -  **可观测性**: 日志分级（`/log`）、请求 trace 与工具 / 模型耗时 span（`/trace`）
 -  **多模态输入**: 截图粘贴（剪贴板图片）、图像 / PDF / 音频、视频抽帧（`video_frames`，调用 ffmpeg）
 -  **浏览器与桌面**: 无头浏览器自动化（`browser_*`，CDP 驱动 Chrome / Edge）与 Computer Use 桌面控制（`computer_*`）
@@ -181,6 +183,9 @@ You › 读取 chart.png 并总结图表中的数据趋势
 | `transcribe_audio` 🆕 | 音频转写为文本（OpenAI 兼容 /audio/transcriptions，如 whisper-1） | ❌ |
 | `browser_click_text` / `browser_scroll` 🆕 | 按页面可见文本查找并点击 / 滚动页面 | ✅ / ❌ |
 | `browser_tabs` / `browser_network` 🆕 | 多标签页管理（list / new / switch / close）/ 网络请求监控与拦截（block / mock / wait） | ❌ / ✅ |
+| `orchestrate` 🆕 | 复杂任务编排：用 DAG 描述多步骤任务（`depends_on` 依赖），按拓扑层级并行执行、失败重试、上游结论注入下游，支持 `on_failure` 与 `worktree` 隔离 | ❌（子 Agent 内工具照常确认） |
+| `visual_check` 🆕 | 视觉回归：用无头浏览器截图并与 `.apicode/visual/` 基线逐像素对比，返回差异比例、区域 bbox 与高亮 diff 图 | ❌ |
+| `visual_approve` 🆕 | 把最近一次截图批准为视觉回归基线 | ✅ |
 
 > 所有写文件类工具（`write_file` / `edit_file` / `batch_edit`）在执行前都会**自动备份原文件的未改动版本**，可用 `/rollback` 一键回滚。
 
@@ -219,6 +224,20 @@ apicode -hub                      # 交互式：浏览 / 搜索 / 下载 / 上�
 apicode hub list | search <关键字> | install <名称> | remove <名称> | installed
 apicode hub publish ./my-plugin   # 提交插件/技能到市场（自动开 PR，只改 marketplace/；--direct 直接提交主分支）
 apicode plugin enable|disable <名称>
+
+# PR 自动修复闭环（检查失败 / 评审意见 → Agent 修复 → 提交推送 → 复查）
+apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds 3] [--reply] [--no-reviews] [--dry-run] [--json]
+#   --reply       推送修复后逐条回复评审意见（行内评论走 replies 接口，其余合并为一条评论）
+#   --no-reviews  只处理失败的 CI 检查，不读取 / 不修复 PR 评审意见
+#   --dry-run     只查看失败检查与待处理评审意见，以及将发送给 Agent 的修复指令
+
+# 视觉回归验证（无头浏览器截图 vs .apicode/visual/ 基线）
+apicode visual test [--name 页面] [--url 地址] [--threshold 0.01] [--pixel-threshold 16] [--update]
+apicode visual approve [名称]
+apicode visual list
+
+# 查看当前平台的 shell 沙箱状态（Linux bubblewrap / macOS sandbox-exec / Windows AppContainer）
+apicode sandbox [--mode auto|on|off|soft] [--network] [--json]
 
 # 作为 MCP Server 供其他客户端调用（stdio，JSON-RPC）
 apicode mcp-serve
@@ -594,7 +613,7 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 | `model` / `reasoningEffort` / `style` / `mode` | 默认模型、思考强度、风格、运行模式 |
 | `permissionMode` | 权限分级：`default` / `acceptEdits` / `plan` / `bypassPermissions` |
 | `sandbox` | shell 沙箱：`off` / `soft` / `on` / `auto`（Linux bubblewrap、macOS seatbelt、Windows AppContainer 文件系统级隔离） |
-| `sandboxNetwork` | Windows AppContainer 是否允许网络（默认 `false`：无网络能力；设为 `true` 授予 internetClient） |
+| `sandboxNetwork` | 沙箱是否允许网络（默认 `false`）：Linux bwrap 默认加 `--unshare-net`、macOS seatbelt 默认 `(deny network*)`、Windows AppContainer 不授予 internetClient；设为 `true` 放开 |
 | `sandboxFsIsolation` | 设为 `false` 时 Windows 退回仅 Job Object 沙箱（`win-job`，不做文件系统隔离）；默认 `true` |
 | `protocol` | OpenAI 协议：`chat`（默认）或 `responses` |
 | `budgetUSD` / `maxCostUSD` | 费用预算上限（美元） |
@@ -672,7 +691,8 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **Hooks 系统**：在 `config.json` 的 `hooks`、`~/.api-usage-tracker/hooks.json` 或 `<项目>/.apicode/hooks.json` 配置 PreToolUse / PostToolUse / UserPromptSubmit / Stop 命令；退出码 2 或输出 `{"decision":"deny","reason":"..."}` 可拦截，`{"additionalContext":"..."}` 可向对话注入上下文。`--no-hooks` 或 `/hooks off` 可禁用。
 - **npm provenance**：自动更新时校验 npm attestations 证明与 tarball 摘要，不一致则拒绝安装（`requireProvenance` 可强制要求）。
 - **权限分级**：`--permission-mode default|acceptEdits|plan|bypassPermissions`（或配置 `permissionMode`）。`acceptEdits` 自动放行文件编辑、shell 仍需确认；`plan` 只读；`bypassPermissions` 等同自动模式。
-- **沙箱执行**：`--sandbox off|soft|on|auto`（或配置 `sandbox`）。`soft` 拦截 `rm -rf /` 等危险命令并剥离含密钥的环境变量；`on` / `auto` 在 Linux 使用 bubblewrap、macOS 使用 seatbelt 隔离 shell 命令（不可用时降级为 soft）。
+- **沙箱执行**：`--sandbox off|soft|on|auto`（或配置 `sandbox`），`apicode sandbox` 可查看当前平台实际生效的沙箱类型。`soft` 拦截 `rm -rf /` 等危险命令并剥离含密钥的环境变量；`on` / `auto` 在 Linux 使用 bubblewrap（只读根文件系统、仅项目根与临时目录可写、独立 IPC/UTS/PID 命名空间、默认 `--unshare-net` 禁网）、macOS 使用 sandbox-exec（seatbelt 写白名单 + 默认 `(deny network*)`）、Windows 使用 AppContainer。启动时会实际探测 `bwrap` / `sandbox-exec` 是否可运行：`on` 探测失败拒绝执行，`auto` 回退 soft（`sandboxNetwork: true` 放开网络）。
+- **内联 diff 评审**：AI 修改文件后，会话界面直接显示彩色 diff 与每个 hunk 的 `[接受]` `[拒绝]` 按钮——拒绝立即从文件回退该块并保留其余已接受改动，再点接受可恢复；所有写文件工具仍会先备份原文件，可用 `/rollback` 整体回滚。
 - **密钥保护**：配置文件中的 API Key 以 AES-256-GCM（`enc:v1:`）加密存储；日志、trace、工具输出自动对 API Key / Token / Bearer 等做脱敏。
 - **自定义工具限制**：子 Agent 可用 frontmatter `tools` 限定可用工具集；`apply_patch` / `notebook_edit` / `browser_click` / `browser_type` / `browser_eval` / `computer_*` 均需确认。
 - **自动更新校验**：启动时自动更新会先从 npm registry 下载 tarball 并做 SRI（sha512/sha256/sha1）完整性校验，校验失败绝不安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭。

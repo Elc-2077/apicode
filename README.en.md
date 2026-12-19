@@ -21,7 +21,9 @@
 - **Agent capabilities**: sub-agents (`task`, parallel, isolated context), `todo_write` task list, default `maxSteps` cap of 100, edit-and-rerun (`/edit`, `/retry`) and session forking (`/fork`)
 - **Cost & context**: Anthropic prompt caching, real BPE tokenizer (`gpt-tokenizer`), adaptive `max_tokens`, partial compaction (`/compact partial`), layered long-term memory (`remember` / `memory_search`)
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
-- **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
+- **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn), inline diff with per-hunk accept / reject in the chat UI
+- **Orchestration & PR loop**: `orchestrate` DAG multi-step orchestration, `apicode pr-fix` auto-fixes failing CI checks and PR review comments, `apicode visual` visual regression checks
+- **Cross-platform sandbox**: Linux bubblewrap / macOS seatbelt / Windows AppContainer, network blocked by default with a write allowlist, availability probed at startup (`apicode sandbox` to inspect)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
 
 ## What's new in v1.20.3 (Hardened cross-platform sandbox · PR review comments · per-hunk accept/reject)
@@ -138,6 +140,24 @@ apicode -p "Fix the failing tests" --auto --max-steps 30
 Options: `--output-format text|json|stream-json`, `--api`, `--model`, `--auto`/`--yolo`, `--mode default|auto|plan`, `--style`, `--think`, `--max-steps`, `--max-tokens <n|max>`, `--allow-outside`, `--no-hooks`, `--no-memory`, `--no-mcp`, `--cwd`, `--timeout`.
 Exit codes: `0` success, `1` runtime error, `2` usage/config error, `130` interrupted.
 
+### Automated PR fix loop, visual regression & sandbox status
+
+```bash
+# Fix failing checks / review comments on a PR: agent fixes → commit & push → re-check
+apicode pr-fix [PR number] [--repo owner/name] [--max-rounds 3] [--reply] [--no-reviews] [--dry-run] [--json]
+#   --reply       reply to each review comment after pushing (inline comments via the replies API, others combined)
+#   --no-reviews  only handle failing CI checks; ignore PR review comments
+#   --dry-run     show failing checks, pending review comments and the prompt that would be sent
+
+# Visual regression: headless-browser screenshot vs the baseline in .apicode/visual/
+apicode visual test [--name page] [--url URL] [--threshold 0.01] [--pixel-threshold 16] [--update]
+apicode visual approve [name]
+apicode visual list
+
+# Show the shell sandbox active on this platform (Linux bubblewrap / macOS sandbox-exec / Windows AppContainer)
+apicode sandbox [--mode auto|on|off|soft] [--network] [--json]
+```
+
 ### LSP server
 
 ```bash
@@ -193,6 +213,9 @@ for await (const ev of query('List all TODOs and fix them', { auto: true })) {
 | `transcribe_audio` | Transcribe an audio file (OpenAI-compatible /audio/transcriptions) | No |
 | `browser_click_text` / `browser_scroll` | Click an element by visible text / scroll the page | Yes / No |
 | `browser_tabs` / `browser_network` | Multi-tab management / network log, wait, block and mock routes | No / Yes |
+| `orchestrate` | DAG task orchestration: steps with `depends_on`, parallel topological levels, retries, upstream results injected downstream, `on_failure` and `worktree` isolation | No |
+| `visual_check` | Visual regression: headless screenshot compared pixel-by-pixel with the `.apicode/visual/` baseline (diff ratio, bbox, highlighted diff image) | No |
+| `visual_approve` | Promote the latest screenshot to the visual regression baseline | Yes |
 
 Every write tool automatically backs up the original file; `/rollback` restores it.
 
@@ -240,6 +263,8 @@ Run? (y=yes / n=no / a=yes to all this turn / s=always allow & remember):
 - **Read before write**: an existing file must be read with `read_file` before it can be modified (`requireReadBeforeWrite: false` to disable).
 - **Hooks**: configure PreToolUse / PostToolUse / UserPromptSubmit / Stop commands in `config.json` → `hooks`, `~/.api-usage-tracker/hooks.json`, or `<project>/.apicode/hooks.json`. Exit code 2 or stdout `{"decision":"deny","reason":"..."}` blocks the action; `{"additionalContext":"..."}` injects context.
 - **Verified auto-update**: tarballs are downloaded and checked against the npm SRI integrity value before installation.
+- **Shell sandbox**: `--sandbox off|soft|on|auto` (or `sandbox` in config); `apicode sandbox` shows what is active. `soft` blocks dangerous commands such as `rm -rf /` and strips secret env vars. `on` / `auto` use bubblewrap on Linux (read-only root, writable only project root and temp dir, separate IPC/UTS/PID namespaces, `--unshare-net` by default), sandbox-exec on macOS (seatbelt write allowlist, `(deny network*)` by default) and AppContainer on Windows. Availability of `bwrap` / `sandbox-exec` is probed at startup: `on` refuses to run if probing fails, `auto` falls back to soft (`sandboxNetwork: true` allows network).
+- **Inline diff review**: after the AI edits a file, the chat UI shows the colored diff inline with `[接受]` / `[拒绝]` buttons for every hunk — rejecting immediately reverts that hunk in the file while keeping accepted changes; accepting restores it. All write tools still back up the original file first, and `/rollback` restores everything.
 
 ## Development
 
