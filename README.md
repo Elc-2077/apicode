@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.5**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.6**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -507,6 +507,28 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.20.6 新增能力（大仓库语义向量索引 · 跨文件理解）
+
+- **真正的语义向量索引**：新增 `src/vector-index.js`，按函数 / 类 / 方法符号边界把源码切成带行号的块（超大符号按 60 行窗口、10 行重叠切分），调用 OpenAI 兼容的 `/embeddings` 接口生成向量（默认 `text-embedding-3-small`，可用 `config.embeddings` 或环境变量 `APICODE_EMBEDDINGS_API_KEY` / `APICODE_EMBEDDINGS_BASE_URL` / `APICODE_EMBEDDINGS_MODEL` 自定义端点、模型、维度、批量大小与并发请求数）
+- **增量持久化缓存**：向量以 Float32 base64 紧凑存储在 `~/.api-usage-tracker/cache/vector-index/<rootHash>.json`，按文件 mtime + size 与块内容哈希复用——无改动时零 embedding 请求，改动文件只重嵌变化的块；单次运行默认最多新嵌入 600 块（`embeddings.maxChunksPerRun` 或 `vector_index` 工具的 `max_chunks` 可调），大仓库分批构建、剩余块下次自动继续
+- **`search_code` 接入向量检索**：`mode=auto`（默认）在已配置 embedding 时走向量余弦相似度，返回最相似的文件、行号范围与符号名，并沿 import 依赖补充「相关文件」（谁引用它 / 它引用谁），增强跨文件理解；`refresh: true` 强制重建索引；`mode=keyword` 保持原 TF-IDF 检索
+- **自动回退**：未配置 embedding、鉴权失败或接口不可用时自动回退 TF-IDF 并给出提示，完全离线可用；Anthropic 主 API 的 key 不会自动用于 embeddings，需要在 `config.embeddings` 中单独配置
+- **索引管理工具 `vector_index`**：`status` 查看模型 / 维度 / 块数量与配置，`build` 增量（`refresh: true` 全量）建立索引，`clear` 清空该仓库缓存
+
+配置示例（`~/.api-usage-tracker/config.json`）：
+
+```json
+{
+  "embeddings": {
+    "apiKey": "sk-...",
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "text-embedding-3-small"
+  }
+}
+```
+
+> 不配置 `embeddings` 时，若当前对话使用的是 OpenAI 兼容 API，会自动复用其 `apiKey` / `baseUrl` 作为 embedding 端点。
 
 ## v1.20.5 新增能力（代码完成能力与工程质量保障升级 · 测试随仓库提交）
 

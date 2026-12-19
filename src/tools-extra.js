@@ -23,6 +23,7 @@ const codeIndex = require('./code-index');
 const browser = require('./browser');
 const computer = require('./computer');
 const repoMap = require('./repo-map');
+const vectorIndex = require('./vector-index');
 const notebook = require('./notebook');
 const voice = require('./voice');
 const orchestrator = require('./orchestrator');
@@ -257,14 +258,29 @@ const EXTRA_SCHEMAS = [
   },
   {
     name: 'search_code',
-    description: '按自然语言或关键字做代码语义检索（TF-IDF 余弦相似度，无需 embedding 服务）：返回最相关的文件、相关度与命中行。适合找「某个功能在哪里实现」。',
+    description: '代码语义检索：配置了 embedding 时使用真正的语义向量索引（按函数/类分块 + 余弦相似度 + import 关联的跨文件相关文件），未配置时自动回退 TF-IDF 词袋检索。适合找「某个功能在哪里实现」「哪些文件需要一起改」。',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '要查找的功能/概念/关键字' },
-        limit: { type: 'integer', description: '最多返回文件数（默认 8，最多 30）' }
+        query: { type: 'string', description: '要查找的功能/概念/关键字（自然语言即可）' },
+        limit: { type: 'integer', description: '最多返回文件数（默认 8，最多 30）' },
+        mode: { type: 'string', enum: ['auto', 'vector', 'keyword'], description: 'auto（默认）：有向量索引用向量，否则/TF-IDF 补充；vector：只用语义向量；keyword：只用 TF-IDF 关键字' },
+        refresh: { type: 'boolean', description: '忽略已有向量缓存，重新建立/更新索引（默认 false，自动增量更新）' }
       },
       required: ['query']
+    }
+  },
+  {
+    name: 'vector_index',
+    description: '管理仓库的语义向量索引：action=status 查看索引状态（模型、文件/块数量、待索引数）；action=build 建立或增量更新索引（把符号分块送去 embeddings 接口）；action=clear 清空该仓库的向量缓存。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'build', 'clear'], description: '操作类型（默认 status）' },
+        max_chunks: { type: 'integer', description: '本次最多新嵌入的块数（默认 600，大仓库可分批构建）' },
+        refresh: { type: 'boolean', description: 'build 时忽略已有缓存全部重建（默认 false 增量）' }
+      },
+      required: []
     }
   },
   {
@@ -813,8 +829,60 @@ async function runExtraTool(name, args, ctx = {}) {
       return repoMap.renderRepoMap(map, { focus: args.focus, maxChars: args.max_chars || 6000 });
     }
     case 'search_code': {
+      const mode = args.mode === 'vector' || args.mode === 'keyword' ? args.mode : 'auto';
+      if (mode !== 'keyword') {
+        const vopts = { limit: args.limit, cacheDir: ctx.cacheDir, refresh: args.refresh === true, config: ctx.config };
+        try {
+          const vr = await vectorIndex.searchVector(rootDir, args.query, vopts);
+          if (vr.ok && vr.results && vr.results.length) return vectorIndex.formatVectorResults(vr);
+          if (vr.ok) {
+            // 向量没有命中：auto 模式回退关键字检索补充
+            const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir });
+            const text = repoMap.formatSearchCode(r);
+            return `语义向量检索未命中，已回退关键字检索（TF-IDF）：\n${text}`;
+          }
+          if (mode === 'vector') {
+            const why = vr.reason === 'no-api-key' || vr.reason === 'disabled'
+              ? '未配置 embedding（可在 config.json 设置 embeddings.apiKey/baseUrl/model，或环境变量 APICODE_EMBEDDINGS_API_KEY）'
+              : `${vr.reason || '不可用'}${vr.error ? ': ' + vr.error : ''}`;
+            return `❌ 语义向量检索不可用：${why}`;
+          }
+        } catch (e) {
+          if (mode === 'vector') return `❌ 语义向量检索失败：${String(e && e.message || e)}`;
+        }
+      }
       const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir });
-      return repoMap.formatSearchCode(r);
+      const text = repoMap.formatSearchCode(r);
+      if (mode !== 'keyword' && !vectorIndex.resolveEmbeddingConfig(ctx.config).available) {
+        return text + '\n（提示：未配置 embeddings，当前为 TF-IDF 词袋检索；配置后可启用语义向量索引）';
+      }
+      return text;
+    }
+    case 'vector_index': {
+      const action = args.action || 'status';
+      const cacheOpts = { cacheDir: ctx.cacheDir };
+      if (action === 'clear') {
+        const file = vectorIndex.indexFileFor(rootDir, cacheOpts);
+        let removed = false;
+        try { if (fs.existsSync(file)) { fs.unlinkSync(file); removed = true; } } catch (e) {}
+        return removed ? `已清空向量索引缓存：${file}` : `没有可清空的向量索引缓存（${file}）`;
+      }
+      const cfg = vectorIndex.resolveEmbeddingConfig(ctx.config);
+      if (action === 'build') {
+        if (!cfg.available) return `❌ 无法建立向量索引：${cfg.reason === 'disabled' ? 'embeddings.enabled=false' : '未配置 embedding（config.json 的 embeddings.apiKey/baseUrl/model 或环境变量 APICODE_EMBEDDINGS_API_KEY）'}`;
+        const info = await vectorIndex.updateVectorIndex(rootDir, {
+          cacheDir: ctx.cacheDir,
+          config: ctx.config,
+          refresh: args.refresh === true,
+          maxChunksPerRun: args.max_chunks
+        });
+        if (!info.ok && !info.chunks && info.failed) return `❌ 建立向量索引失败：${info.error || info.reason}`;
+        return `向量索引已${args.refresh ? '重建' : '更新'}：模型 ${info.model}，${info.files} 个文件 / ${info.chunks} 个块（本次新嵌入 ${info.embeddedChunks}，复用 ${info.reusedChunks}${info.pending ? `，仍有 ${info.pending} 个块待下次继续` : ''}${info.failed ? `，失败 ${info.failed} 个块` : ''}）`;
+      }
+      const idx = vectorIndex.loadIndex(rootDir, cacheOpts);
+      const configured = cfg.available ? `已配置（模型 ${cfg.model}，端点 ${cfg.baseUrl}）` : `未配置（${cfg.reason}）`;
+      if (!idx) return `向量索引：尚未建立。embedding 配置：${configured}。可用 vector_index action=build 或 search_code 自动建立。`;
+      return `向量索引：模型 ${idx.model}，维度 ${idx.dimensions}，${idx.entries.length} 个块，更新于 ${new Date(idx.updatedAt).toLocaleString()}。embedding 配置：${configured}。`;
     }
     case 'file_outline': {
       const idx = getCodeIndex(ctx, rootDir);

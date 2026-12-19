@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.5**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.6**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -25,6 +25,14 @@
 - **Orchestration & PR loop**: `orchestrate` DAG multi-step orchestration, `apicode pr-fix` auto-fixes failing CI checks and PR review comments, `apicode visual` visual regression checks
 - **Cross-platform sandbox**: Linux bubblewrap / macOS seatbelt / Windows AppContainer, network blocked by default with a write allowlist, availability probed at startup (`apicode sandbox` to inspect)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.6 (Semantic vector index for large repos · cross-file understanding)
+
+- **A real semantic vector index**: new `src/vector-index.js` chunks source files along function / class / method symbol boundaries (oversized symbols are split into 60-line windows with 10-line overlap), then embeds them through an OpenAI-compatible `/embeddings` endpoint (default `text-embedding-3-small`; customize endpoint, model, dimensions, batch size with `config.embeddings` or `APICODE_EMBEDDINGS_API_KEY` / `APICODE_EMBEDDINGS_BASE_URL` / `APICODE_EMBEDDINGS_MODEL`)
+- **Incremental persistent cache**: vectors are stored compactly as Float32 base64 in `~/.api-usage-tracker/cache/vector-index/<rootHash>.json` and reused by file mtime + size and chunk content hash — zero embedding requests when nothing changed, and only changed chunks are re-embedded when a file is edited; at most 600 new chunks per run by default (`embeddings.maxChunksPerRun` or the `max_chunks` argument of the `vector_index` tool), so large repos build in batches and resume automatically
+- **Vector search in `search_code`**: `mode=auto` (default) uses cosine similarity when embeddings are configured, returning the best files with line ranges, symbol names and import-related files (who imports it / what it imports) for cross-file understanding; `refresh: true` rebuilds the index; `mode=keyword` keeps the original TF-IDF search
+- **Automatic fallback**: with no embedding config, a rejected key or an unreachable endpoint, search falls back to TF-IDF with a notice and stays fully usable offline; an Anthropic chat API key is never reused for embeddings — configure `config.embeddings` explicitly
+- **`vector_index` tool**: `status` shows model / dimensions / chunk count and config, `build` creates or incrementally updates the index (`refresh: true` rebuilds from scratch), `clear` removes the repo's cache
 
 ## What's new in v1.20.5 (Code completion & engineering quality upgrade · tests committed to the repo)
 

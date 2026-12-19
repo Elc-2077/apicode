@@ -36,6 +36,17 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.6',
+    title: '大仓库语义向量索引 · 真正的 embeddings 检索与跨文件理解',
+    items: [
+      { tag: '语义向量', text: '新增语义向量索引（src/vector-index.js）：按函数/类/方法符号边界把源码切成带行号的块（超大符号按行窗口重叠切分），调用 OpenAI 兼容的 /embeddings 接口生成向量（默认 text-embedding-3-small，可用 config.embeddings 或 APICODE_EMBEDDINGS_* 自定义端点 / 模型 / 维度）' },
+      { tag: '增量缓存', text: '向量与块元数据以 Float32 base64 紧凑持久化到 ~/.api-usage-tracker/cache/vector-index/，按文件 mtime + size 与块内容哈希增量复用：无改动零请求、改动文件只重嵌变化的块；单次最多嵌入 600 块（可调），大仓库分批构建，剩余块下次自动继续' },
+      { tag: '跨文件理解', text: 'search_code 接入向量检索：余弦相似度取 Top-K 代码块并按文件聚合，结果直接给出文件行号范围、符号名以及沿 import 依赖关系的「相关文件」（谁引用它 / 它引用谁）；可用 mode=vector/keyword 切换，refresh 强制重建' },
+      { tag: '回退策略', text: '未配置 embedding 或接口不可用时自动回退原有 TF-IDF 检索并给出提示，离线环境不受影响；Anthropic 主 API 的 key 不会自动用于 embeddings（需在 config.embeddings 单独配置）' },
+      { tag: '索引管理', text: '新增 vector_index 工具：status 查看模型 / 维度 / 块数量与配置，build 增量或全量建立索引（可传 max_chunks 分批），clear 清空缓存' }
+    ]
+  },
+  {
     version: '1.20.5',
     title: '代码完成能力与工程质量保障升级 · 测试随仓库提交',
     items: [

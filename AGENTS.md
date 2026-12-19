@@ -1,6 +1,6 @@
 # AGENTS.md
 
-api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.3.1。
+api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.20.6。
 
 ## 常用命令
 
@@ -58,6 +58,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
   - `sdk.js`：`createClient` / `query` / `run`；事件流 `text/reasoning/notice/tool_start/tool_result/result/error`；`client.fork()` 分叉。
   - `lsp-server.js`：`apicode lsp` 子命令；Content-Length 分帧 JSON-RPC；`workspace/executeCommand`（`apicode.ask/explain/fix`）与自定义 `apicode/run`。
 - **工具扩展** `tools-extra.js`：`web_search` / `web_fetch`（`web-tools.js`）、`git_status/diff/log/blame/commit`（`git-tools.js`）、`task`（子 Agent）、`todo_write`、`remember` / `memory_search`（`memory.js`）、`ast_edit`（`ast-edit.js`，acorn）；`EXTRA_SCHEMAS` 并入 `TOOL_SCHEMAS`，`EXTRA_DANGEROUS` 含 `git_commit` / `ast_edit`。
+- **语义向量索引** `vector-index.js`：按符号分块、调用 OpenAI 兼容 `/embeddings` 生成向量、Float32 base64 缓存到 `~/.api-usage-tracker/cache/vector-index/<rootHash>.json`、按 mtime+size 与块哈希增量更新；`search_code` 在有 embedding 配置时走向量余弦相似度并附带 import 相关文件，否则回退 `repo-map.js` 的 TF-IDF；`vector_index` 工具管理 status/build/clear。配置在 `config.embeddings`（或 `APICODE_EMBEDDINGS_*` 环境变量）。
 - **Agent 能力**（`agent.js` / `repl-agent-engine.js`）：`DEFAULT_MAX_STEPS=100`（`config.maxSteps` / `APICODE_MAX_STEPS`，`Infinity` 不限）；`_runSubagent`（最大嵌套 2 层、token 计入父 Agent、共享 readFiles/todos/sessionState）；`compactPartial`（局部压缩）、`editLastUser` / `lastUserText`、`fork`、`refreshMemory`、`setPermissions` / `setHooks` / `getTodos`；引擎侧 `forkSession` / `editLastUser` / `getTrace` / `setLogLevel` / `enableOutsideProject` / `reloadHooks`。
 - **成本与上下文**：`tokenizer.js`（gpt-tokenizer 真实 BPE，`countTokens`；缺失时退回字符估算）、`model-limits.js`（模型窗口表 + `computeMaxTokens`：cap 含思考预算，先扣预算再取可见输出）、`context-compact.js` 的 `partialCompactMessages`、`agent.js` 的 `applyAnthropicCache`（system / 最后一个工具 / 最后一条消息 `cache_control`）。
 - **安全与权限**：`permissions.js`（规则 `[动作:]工具[(模式)]`，deny > allow > ask；`loadRules` 同时接受 `{permissions:{...}}` 与扁平 `{allow,deny,ask}`；路径目标含绝对路径、原始路径与项目相对路径；`batch_edit` 沿用 write_file/edit_file 规则；`rememberRule` / `persistRule` 写回 config.json）。`hooks.js`（PreToolUse / PostToolUse / UserPromptSubmit / Stop；配置项为扁平的 `{matcher, command}`；合并 config.hooks、`~/.api-usage-tracker/hooks.json`、`<root>/.apicode/hooks.json`）。`agent-tools.js` 执行顺序：MCP → PreToolUse → 路径边界（`isInsideRoot`，`allowOutside` 或 allow 规则可放行）→ 权限规则 → 先读后写（`readFiles` + `normPath`）→ plan 拒绝危险 → confirm（支持 `{approved, remember}` / `'remember'` / `'allow_always'`，remember 写规则并回调 `onRemember`）→ 执行 → PostToolUse。确认框四个按钮 `y/n/a/s`，`s` = 始终允许并记住。`updater.js`：`verifyIntegrity`（SRI sha1/256/384/512，timingSafeEqual）、`downloadVerifiedTarball`；`checkAndAutoUpdate` 除 `skipVerify` 外一律先下载校验再安装（即便注入了 `install`）。
