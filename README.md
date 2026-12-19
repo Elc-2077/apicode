@@ -27,11 +27,21 @@
 -  **可编程集成**: Node SDK（`src/sdk.js`）与 LSP 服务（`apicode lsp`），可供 IDE 插件对接
 -  **Agent 能力**: 子 Agent（`task`，可并行、上下文隔离）、`todo_write` 任务清单、`maxSteps` 默认上限 100、消息编辑重跑（`/edit`、`/retry`）与会话分叉（`/fork`）
 -  **成本与上下文**: Anthropic 提示缓存、真实 BPE tokenizer（gpt-tokenizer）、`max_tokens` 自适应、局部压缩（`/compact partial`）、分层长期记忆（`remember` / `memory_search`）
--  **安全与权限**: 细粒度权限规则（allow / deny / ask，可按工具 / 路径 / 命令匹配，确认框按 `s` 记住选择）、hooks 系统（PreToolUse / PostToolUse / UserPromptSubmit / Stop）、路径边界校验、强制先读后写、更新包 SRI 完整性校验
+-  **安全与权限**: 细粒度权限规则（allow / deny / ask）、权限分级（`--permission-mode`）、bubblewrap / seatbelt 沙箱、API Key AES-256-GCM 加密、日志 / trace / 工具输出脱敏、hooks 系统、路径边界校验、强制先读后写、SRI 与 npm provenance 校验
 -  **编辑质量**: 模糊匹配回退、按行号替换、AST 级结构化修改（`ast_edit`，基于 acorn）
 -  **可观测性**: 日志分级（`/log`）、请求 trace 与工具 / 模型耗时 span（`/trace`）
--  **多模态输入**: 截图粘贴（剪贴板图片）、图像 / PDF / 音频（视频给出抽帧提示）
--  **工程质量**: `npm test` 测试套件、GitHub Actions CI、Issue / PR 模板
+-  **多模态输入**: 截图粘贴（剪贴板图片）、图像 / PDF / 音频、视频抽帧（`video_frames`，调用 ffmpeg）
+-  **浏览器与桌面**: 无头浏览器自动化（`browser_*`，CDP 驱动 Chrome / Edge）与 Computer Use 桌面控制（`computer_*`）
+-  **代码智能**: 多语言符号索引搜索（`search_symbols`）、编辑后 LSP 诊断回灌、确认框 diff 预览、`apply_patch`、`notebook_edit`
+-  **会话与检查点**: `-p` 支持 `--resume` / `--continue`、会话导出导入、步骤检查点与 `/rollback step-N`、git worktree
+-  **子 Agent 编排**: `.apicode/agents/*.md` 类型化子 Agent、按类型指定模型与工具集、后台任务（`task_status` / `task_cancel`）、`parallel_tasks` 并行扇出
+-  **可扩展**: `apicode mcp-serve` 作为 MCP Server、自定义斜杠命令 `.apicode/commands/*.md`、自定义工具 `.apicode/tools/*.js`、自定义工具注册
+-  **协议与成本**: OpenAI Responses API（`--protocol responses`）、429/5xx 指数退避 + Retry-After、推理续传、`--max-cost` 费用预算、`/cost` 明细、OpenTelemetry OTLP 导出
+-  **CI 与非交互**: `--json-schema` 结构化输出校验、`--save-session`、`--permission-mode`、`--sandbox`、GitHub Action PR 评审工作流、stream-json 格式文档
+-  **TUI 增强**: `@` 文件补全、常驻任务清单面板、vim 模式（`/vim`）、多行输入（Ctrl+J / Shift+Enter）、Markdown 代码高亮、彩色 diff、可点击文件链接（OSC 8）
+-  **更新内容页**: 每次版本更新后在开屏动画之后播放 lusion 风格「WHAT'S NEW」页，`/whats-new` 可随时查看
+-  **SDK 与类型**: `exports` 入口、`index.d.ts` / `sdk.d.ts` 类型声明
+-  **工程质量**: GitHub Actions CI（Linux / macOS / Windows）、Issue / PR 模板、本地测试套件
 -  **安全机制**: 危险操作需用户确认
 -  **交互模式**: 类似 Claude Code 的对话式编程体验
 
@@ -151,6 +161,17 @@ You › 读取 chart.png 并总结图表中的数据趋势
 | `todo_write` 🆕 | 维护任务清单（pending / in_progress / completed），`/todo` 查看 | ❌ |
 | `remember` / `memory_search` 🆕 | 写入 / 检索长期记忆（全局 + 项目两层，`/memory` 查看） | ❌ |
 | `ast_edit` 🆕 | JS/TS 的 AST 级结构化修改：list / replace / insert_after / insert_before / delete | ✅ |
+| `parallel_tasks` 🆕 | 并行启动多个子 Agent 处理互不依赖的子任务，全部完成后汇总结论 | ❌（子 Agent 内工具照常确认） |
+| `task_status` / `task_cancel` 🆕 | 查询 / 取消后台运行的子 Agent（`task` 的 `background=true`） | ❌ |
+| `apply_patch` 🆕 | 应用标准 unified diff 补丁到指定文件（多处小改动一次落盘） | ✅ |
+| `notebook_edit` 🆕 | 编辑 Jupyter Notebook（.ipynb）单元格：replace / insert_after / append / delete | ✅ |
+| `diagnostics` 🆕 | 对指定文件运行 LSP 诊断（语法 / 类型错误），返回错误与警告 | ❌ |
+| `search_symbols` 🆕 | 按名称搜索函数 / 类 / 方法 / 变量 / 类型定义（JS/TS/Python/Go/Rust/Java/C#/Ruby/PHP/C/C++/Swift） | ❌ |
+| `video_frames` 🆕 | 调用本机 ffmpeg 从视频均匀抽帧（默认 6 帧），再用 `read_image` 查看 | ❌ |
+| `browser_open` / `browser_snapshot` / `browser_screenshot` 🆕 | 无头浏览器打开网页、获取页面结构与可交互元素编号、截取页面 PNG | ❌ |
+| `browser_click` / `browser_type` / `browser_eval` / `browser_close` 🆕 | 点击元素 / 输入文本 / 执行页面 JS / 关闭浏览器 | ✅（eval / 点击 / 输入需确认） |
+| `computer_screenshot` 🆕 | 截取当前桌面屏幕为 PNG（Computer Use） | ❌ |
+| `computer_click` / `computer_type` / `computer_key` 🆕 | 桌面鼠标点击 / 滚动、输入文本、发送按键组合 | ✅ |
 
 > 所有写文件类工具（`write_file` / `edit_file` / `batch_edit`）在执行前都会**自动备份原文件的未改动版本**，可用 `/rollback` 一键回滚。
 
@@ -172,7 +193,21 @@ git diff | apicode -p "审查这些改动" --output-format json
 apicode -p "修复测试" --auto --max-steps 30
 # 选项：--output-format text|json|stream-json  --api  --model  --auto/--yolo  --mode  --style  --think
 #       --max-steps  --max-tokens  --allow-outside  --no-hooks  --no-memory  --no-mcp  --cwd  --timeout
+#       --resume [id|last]  --continue/-c  --save-session  --session-id <id>
+#       --json-schema <file|json>  --max-cost <usd>  --permission-mode default|acceptEdits|plan|bypassPermissions
+#       --sandbox off|soft|on|auto  --protocol chat|responses  --no-anim  --no-splash  --no-whats-new
 # 退出码：0 成功 · 1 运行错误 · 2 用法/配置错误 · 130 被中断
+# stream-json 事件格式见 docs/stream-json.md
+
+# 恢复上次会话继续跑（-p 模式）
+apicode -p "继续刚才的重构" --continue
+apicode -p "补充测试" --resume <sessionId> --save-session
+# 要求结构化 JSON 输出并校验
+apicode -p "列出所有 TODO" --json-schema ./todo.schema.json --output-format json
+
+# 作为 MCP Server 供其他客户端调用（stdio，JSON-RPC）
+apicode mcp-serve
+apicode mcp-serve --read-only
 
 # 启动 LSP 服务（stdio，供 IDE 插件对接；支持 apicode.ask / apicode.explain / apicode.fix 与 apicode/run）
 apicode lsp
@@ -190,6 +225,12 @@ apicode lsp
 /attach  # 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行；输入框里也可直接按 Ctrl+V）
 /skills  # 技能状态（/skills <名称> 直接加载、/skills all 重扫并列前 40 个）
 /todo    # 查看当前任务清单（由 todo_write 工具维护）
+/cost    # 费用统计（按模型 / 工具拆分）
+/agents  # 查看类型化子 Agent 与后台任务
+/checkpoints # 查看步骤检查点（/rollback step-N 回退到指定步骤）
+/vim     # 切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）
+/whats-new # 查看当前版本与历史更新内容
+/resume  # 恢复历史会话
 /fork    # 会话分叉：复制当前上下文得到一个独立会话（后续消息互不影响）
 /retry   # 重新发送最后一条用户消息（重跑）
 /edit    # 编辑最后一条用户消息并截断其后的历史后重跑
@@ -202,6 +243,9 @@ apicode lsp
 # 拖拽文件到输入框：终端会粘贴文件路径，自动规范化为绝对路径；提交后 AI 直接读取代码
 # 一次性粘贴超过 50 字的文本：输入框里折叠显示 [Past text for N lines] 占位符，发送时自动展开为完整内容
 # 输入 / 即可打开实时搜索面板（↑↓ 选择，PgUp/PgDn 翻页，回车加载）
+# 输入 @ 唤起文件补全面板（按路径 / 文件名匹配，↑↓ 选择，Enter / Tab 补全路径）
+# 输入 # 开头的内容可快速写入长期记忆（如 # 项目使用 pnpm）
+# Ctrl+J / Shift+Enter 插入换行（多行输入），Esc 后按 vim 键位编辑（/vim 开启）
 ```
 
 > `/exit` 与 `/quit` 的区别：`/exit` 是**软返回** —— 只把输入行和候选面板收拾干净，回到对话界面；会话上下文、已加载技能、待发送队列、token 统计全部原样保留，接着聊即可。真正结束进程用 `/quit` 或 `Ctrl+C`。
@@ -275,7 +319,8 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 - **开关与时长**：非 TTY、`--no-anim`、`APICODE_NO_ANIM=1`、`--no-splash`、`APICODE_NO_SPLASH=1` 不播放；终端小于 80×24 或颜色等级 0 时降级为一行 `APICode v<版本> · AI 对话 CLI`。时长用 `--splash-duration <秒>` 或 `APICODE_SPLASH_DURATION` 调整（0.3–15 秒，默认 2.0）。
 - **对话衔接**：进入全屏对话界面（`REPLDockUI.init()`）时播放约 1.4 秒的衔接动画（动画期间帧率提高到约 60fps）：大字流水灯字标连同页头信息从屏幕中央以**半行分辨率**平滑滑到页头位置并淡入，底部输入框从屏幕下方滑入，颜色相位与开屏结束时的色带无缝衔接；任意按键立即跳过且不吞按键。`--no-anim` / `APICODE_NO_ANIM=1` 下不播放，直接显示静态彩色大字页头。
 - **防闪烁渲染**：开屏、衔接动画与对话界面的每一帧都选用**同步输出**（`\x1b[?2026h` … `\x1b[?2026l`）包裹，支持该特性的终端会把整帧的多行改写合并成一次刷新；整行重绘时行宽已等于终端宽度就直接覆盖，不再先清空整行再重画（仅内容不足一行宽时才清行）。鼠标在底部状态栏上移动时，只有悬停目标真的变化才会触发重绘。
-- 旧的长按确认 / 圆环扫描 / 语音开屏 `src/splash.js`、`src/splash-voice.js` 仍保留在仓库里（旧的 `node test-render.js` 验证脚本会用到），启动流程不再加载它们。
+- **更新内容页（v1.15.0）**：版本变化后的第一次启动，开屏动画结束会紧接着在备用屏播放 lusion 风格的「WHAT'S NEW」页 —— 大字流水灯 `APICODE` 字标、从中心展开的强调线、`v版本 WHAT'S NEW · 更新内容` 徽标、逐条从右侧缓入的版本亮点（标签配色：橙 / 青 / 紫 / 绿 / 黄）以及底部进度条；默认停留 6 秒，任意键跳过，Ctrl+C 退出。每个版本只展示一次（记录在 `~/.api-usage-tracker/whats-new-state.json`）；`--no-whats-new`、`APICODE_NO_WHATS_NEW=1` 可关闭，`--whats-new-duration <秒>` 或 `APICODE_WHATS_NEW_DURATION` 调整时长；`/whats-new` 可随时查看纯文本版。
+- 旧的长按确认 / 圆环扫描 / 语音开屏 `src/splash.js`、`src/splash-voice.js` 仍保留在仓库里，启动流程不再加载它们。
 
 ## 全屏对话界面：底部固定输入区
 
@@ -292,6 +337,8 @@ TTY 下默认使用全屏备用屏界面（`REPLDockUI`），对话正文在上�
 - chips 支持鼠标悬停高亮（平滑渐入）与点击：点 `help` 发送 `/help`，点 `clear` 发送 `/clear`，其余同对应斜杠命令。
 - 页头信息行（`AI 对话 CLI · 模型 … v版本`）下方是细横线，`输入 /help 查看命令` 提示放在细横线右侧同一行；终端过窄时才单独成行。
 - 每帧只在行内容变化时才重写该行，并配合同步输出避免闪烁（见上文「防闪烁渲染」）。
+- **输入增强**：`@` 文件补全、`#` 快捷记忆、`/vim` vim 模式（normal 下 h/j/k/l、w/b、0/$、x、dd、cc、D、C、i/a/A/I/o/O、gg；Esc 进入 normal）、Ctrl+J / Shift+Enter 多行输入、Markdown 代码高亮、彩色 diff、OSC 8 可点击文件链接。
+- **常驻任务清单**：模型调用 `todo_write` 后，任务清单以面板形式常驻在输入框上方（☑ / ◐ / ☐ 状态），完成或清空后自动消失；`/todo` 查看完整清单。
 
 ## 字标：大字彩色流水灯（`src/wordmark.js`）
 
@@ -429,7 +476,7 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 
 ##  配置
 
-配置文件存储在 `~/.api-usage-tracker/config.json`
+配置文件存储在 `~/.api-usage-tracker/config.json`（API Key 写入时自动用 AES-256-GCM 加密为 `enc:v1:...`，读取时透明解密；可用环境变量 `APICODE_CONFIG_KEY` 指定主密钥）
 
 支持多个 API 配置：
 
@@ -452,6 +499,60 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 }
 ```
 
+### 常用配置字段
+
+| 字段 | 说明 |
+| --- | --- |
+| `apis` / `lastApi` | 多 API 配置列表与上次使用的配置 |
+| `model` / `reasoningEffort` / `style` / `mode` | 默认模型、思考强度、风格、运行模式 |
+| `permissionMode` | 权限分级：`default` / `acceptEdits` / `plan` / `bypassPermissions` |
+| `sandbox` | shell 沙箱：`off` / `soft` / `on` / `auto`（Linux bubblewrap、macOS seatbelt） |
+| `protocol` | OpenAI 协议：`chat`（默认）或 `responses` |
+| `budgetUSD` / `maxCostUSD` | 费用预算上限（美元） |
+| `vim` | 启动时是否启用 vim 模式 |
+| `lsp` | LSP 语言服务器配置（`lsp.servers`，用于编辑后诊断回灌与 `diagnostics` 工具） |
+| `video` | 视频抽帧配置（`video.ffmpeg` 指定 ffmpeg 路径） |
+| `permissions` / `hooks` / `mcpServers` | 权限规则、hooks、MCP 服务（见下文） |
+| `encryptKeys` | 设为 `false` 时明文保存 API Key（不推荐） |
+
+### 项目级扩展目录 `.apicode/`
+
+| 路径 | 作用 |
+| --- | --- |
+| `.apicode/agents/*.md` | 类型化子 Agent 定义（frontmatter：`name` / `description` / `model` / `tools` / `reasoning` / `background`，正文为系统提示）；`task` 工具用 `subagent_type` 指定 |
+| `.apicode/commands/*.md` | 自定义斜杠命令（正文支持 `$ARGUMENTS` 与 `$1`…`$9` 占位符），会出现在 `/` 面板中 |
+| `.apicode/tools/*.js` | 自定义工具（导出 `name` / `description` / `parameters` / `run` 或 `execute`），自动注册为 `custom_*` 工具 |
+| `.apicode/memory.md` | 项目长期记忆（`remember` 写入，启动时自动注入） |
+| `.apicode/hooks.json` | 项目级 hooks 配置 |
+
+用户级对应目录为 `~/.api-usage-tracker/agents`、`~/.api-usage-tracker/commands`、`~/.api-usage-tracker/tools`（项目级优先）。
+
+## 浏览器自动化与 Computer Use
+
+- **浏览器自动化**（`src/browser.js`，零额外依赖）：通过 Chrome DevTools Protocol 启动本机 Chrome / Edge / Chromium 无头实例。`browser_open` 打开网页，`browser_snapshot` 返回标题、正文与带编号的可交互元素（链接 / 按钮 / 输入框），`browser_click` 按编号 / CSS 选择器 / 坐标点击，`browser_type` 输入并可选提交，`browser_screenshot` 截图（可整页），`browser_eval` 执行页面 JS，`browser_close` 关闭并清理临时目录。可用 `APICODE_BROWSER_PATH` / `CHROME_PATH` 指定浏览器路径。
+- **Computer Use**（`src/computer.js`）：`computer_screenshot` 截取桌面（可指定区域），`computer_click` 移动 / 单击 / 双击 / 滚动，`computer_type` 输入文本，`computer_key` 发送按键组合（如 `ctrl+c`、`alt+tab`）。Windows 使用系统 PowerShell；macOS 使用 `screencapture` / `cliclick`；Linux 使用 `scrot`（或 ImageMagick `import`）与 `xdotool`。
+
+## 视频抽帧与符号索引
+
+- **视频抽帧**（`src/video.js`）：`video_frames` 调用本机 ffmpeg 按时间均匀抽取 1–24 帧（默认 6 帧，可选 `timestamps` 指定时间点，`format` 为 jpg / png），返回帧路径列表后用 `read_image` 逐帧查看。
+- **符号索引**（`src/symbol-index.js`）：`search_symbols` 按名称搜索函数 / 类 / 方法 / 变量 / 类型定义，返回 `文件:行号` 与声明摘要；支持 `kind`、`path`、`lang`、`exact`、`limit` 过滤，覆盖 JS/TS/Python/Go/Rust/Java/C#/Ruby/PHP/C/C++/Swift。
+
+## 会话恢复、检查点与工作树
+
+- **`-p` 会话恢复**：`--resume <id|last>` 恢复指定或最近会话，`--continue` / `-c` 恢复当前目录最近会话，`--save-session` 保存本次运行，`--session-id <id>` 指定 id；返回 JSON 的 `sessionId` 可用于后续恢复。
+- **会话导出导入**：`src/sessions.js` 提供 `findSession` / `latestSession` / `exportSession` / `importSession`。
+- **步骤检查点**（`src/checkpoints.js`）：每步编辑前自动快照文件，shell 命令也会记录；`/checkpoints` 查看，`/rollback step-N` 回滚到任意步骤（恢复文件、删除新建文件）；`createWorktree` 可基于 `git worktree` 创建隔离工作区。
+
+## 成本、预算与可观测性
+
+- **费用预算**：`--max-cost <usd>` 或配置 `budgetUSD` / `maxCostUSD`；达到 80% 时提醒，超限后停止本轮。`/cost` 显示按模型与工具拆分的费用明细（`src/cost.js`）。
+- **OpenTelemetry**：设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 后，模型与工具 span 会以 OTLP/HTTP JSON 导出（`src/otel.js`）；`APICODE_OTEL=off` 可关闭。
+- **推理续传**：OpenAI 兼容推理模型（如 DeepSeek reasoner）在工具回合回传 `reasoning_content`；Anthropic 扩展思考保留 thinking 块（`preserveReasoning: false` 可关闭）。
+
+## GitHub Action PR 评审
+
+`.github/workflows/pr-review.yml` 在 PR 打开 / 更新或评论包含 `/apicode review` 时，使用 apicode（`--permission-mode plan`、`--max-cost`）评审 PR diff 并回帖（同一 PR 的旧评论会被更新）。需要在仓库 Secrets 配置 `APICODE_API_KEY`，可选 Variables：`APICODE_BASE_URL`、`APICODE_MODEL`、`APICODE_MAX_COST`。
+
 ##  安全特性
 
 危险操作会提示确认：
@@ -472,7 +573,18 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **强制先读后写**：修改已存在文件前必须先 `read_file`（新文件可直接写）；`requireReadBeforeWrite: false` 可关闭。
 - **Hooks 系统**：在 `config.json` 的 `hooks`、`~/.api-usage-tracker/hooks.json` 或 `<项目>/.apicode/hooks.json` 配置 PreToolUse / PostToolUse / UserPromptSubmit / Stop 命令；退出码 2 或输出 `{"decision":"deny","reason":"..."}` 可拦截，`{"additionalContext":"..."}` 可向对话注入上下文。`--no-hooks` 或 `/hooks off` 可禁用。
 - **npm provenance**：自动更新时校验 npm attestations 证明与 tarball 摘要，不一致则拒绝安装（`requireProvenance` 可强制要求）。
+- **权限分级**：`--permission-mode default|acceptEdits|plan|bypassPermissions`（或配置 `permissionMode`）。`acceptEdits` 自动放行文件编辑、shell 仍需确认；`plan` 只读；`bypassPermissions` 等同自动模式。
+- **沙箱执行**：`--sandbox off|soft|on|auto`（或配置 `sandbox`）。`soft` 拦截 `rm -rf /` 等危险命令并剥离含密钥的环境变量；`on` / `auto` 在 Linux 使用 bubblewrap、macOS 使用 seatbelt 隔离 shell 命令（不可用时降级为 soft）。
+- **密钥保护**：配置文件中的 API Key 以 AES-256-GCM（`enc:v1:`）加密存储；日志、trace、工具输出自动对 API Key / Token / Bearer 等做脱敏。
+- **自定义工具限制**：子 Agent 可用 frontmatter `tools` 限定可用工具集；`apply_patch` / `notebook_edit` / `browser_click` / `browser_type` / `browser_eval` / `computer_*` 均需确认。
 - **自动更新校验**：启动时自动更新会先从 npm registry 下载 tarball 并做 SRI（sha512/sha256/sha1）完整性校验，校验失败绝不安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭。
+
+## 开发与发布
+
+- 仓库只包含运行时代码（`bin/`、`src/`、`index.js`、类型声明、文档），测试与本地验证脚本不上传（`.gitignore` 已忽略 `test/`、`*.test.js`、`test-*.js`）。
+- `package.json` 的 `files` 白名单只打包运行时代码，`npm publish` 不会包含测试文件。
+- CI（`.github/workflows/ci.yml`）在 Ubuntu / macOS / Windows 上做语法检查与 CLI 启动自检（Node 22 / 24，Windows 仅 Node 24）。
+- 发布：`npm publish --otp=<6位验证码>`。
 
 ## Contributors / 共创者
 

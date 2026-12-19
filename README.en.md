@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.12.0**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.15.0**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,21 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.13 – v1.15
+
+- **Sandbox & secrets**: `--sandbox off|soft|on|auto` (bubblewrap on Linux, seatbelt on macOS), dangerous-command blocking, env stripping, AES-256-GCM encrypted API keys, masked logs/traces/tool output, npm provenance verification, `--permission-mode default|acceptEdits|plan|bypassPermissions`
+- **Sessions & checkpoints**: `-p --resume [id|last]`, `--continue`, `--save-session`, `--session-id`, session export/import, step checkpoints with `/checkpoints` and `/rollback step-N`, git worktrees, model-aware compaction threshold
+- **Sub-agents**: typed definitions in `.apicode/agents/*.md` (model / tools / reasoning / background), `parallel_tasks`, `task_status`, `task_cancel`
+- **Editing & code intelligence**: LSP diagnostics fed back after edits, diff previews in confirm cards, `apply_patch`, `notebook_edit`, `diagnostics`, `search_symbols` (13 languages)
+- **Protocols & models**: OpenAI Responses API (`--protocol responses`), 429/5xx exponential backoff with Retry-After, reasoning resume, `--max-cost` budget, `/cost` breakdown, OpenTelemetry OTLP export
+- **Ecosystem**: `apicode mcp-serve` (MCP server), custom slash commands `.apicode/commands/*.md`, custom tools `.apicode/tools/*.js`
+- **Browser & Computer Use**: `browser_*` tools via Chrome DevTools Protocol (open / snapshot / click / type / screenshot / eval / close) and `computer_*` desktop control (screenshot / click / type / key)
+- **Multimodal**: `video_frames` extracts frames with ffmpeg for `read_image`
+- **TUI**: `@` file completion, persistent todo panel, vim mode (`/vim`), multiline input (Ctrl+J / Shift+Enter), Markdown highlighting, colored diff, OSC 8 file links
+- **What's New screen**: after the lusion-style splash on every version update, a "WHAT'S NEW" page plays once (any key skips); `/whats-new` shows it anytime
+- **CI & docs**: `--json-schema` structured output validation, stream-json format docs (`docs/stream-json.md`), GitHub Action PR review workflow (`.github/workflows/pr-review.yml`)
+- **SDK & types**: package `exports` map, `index.d.ts` and `sdk.d.ts`
 
 ## Installation
 
