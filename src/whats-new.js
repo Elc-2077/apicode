@@ -36,6 +36,15 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.2',
+    title: '会话界面内联 diff · AI 修改代码实时可见',
+    items: [
+      { tag: '内联 diff', text: 'AI 修改文件时，会话界面的工具块直接显示彩色 diff：删行红色、增行绿色、@@ 青色、上下文灰色，文件头带 +N -N 统计，无需点击展开；超过 80 行自动折叠' },
+      { tag: '覆盖范围', text: 'edit_file / write_file（新建 / 覆盖）/ batch_edit / apply_patch / ast_edit / notebook_edit 均记录改动前后 diff；一次改动多个文件时每个文件单独一段' },
+      { tag: '兼容', text: '并行工具调用各自记录 diff 互不干扰；普通终端模式与 apicode -p 非交互模式同样打印彩色 diff' }
+    ]
+  },
+  {
     version: '1.20.1',
     title: '复杂任务编排 · 自动 PR 修复闭环 · 视觉回归验证',
     items: [

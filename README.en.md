@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.1**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.2**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -23,6 +23,12 @@
 - **Security**: fine-grained permission rules (`allow` / `deny` / `ask` by tool, path or command; press `s` in the confirm dialog to remember), hooks (PreToolUse / PostToolUse / UserPromptSubmit / Stop), path boundary checks, read-before-write enforcement, SRI verification for auto-updates
 - **Editing quality**: fuzzy match fallback, line-range replacement, AST-level edits (`ast_edit`, powered by acorn)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.2 (Inline diff in the chat UI · see code changes as they happen)
+
+- **Inline diff**: when the AI edits a file, the tool block in the chat UI shows a colored diff right away — deletions in red, additions in green, `@@` hunks in cyan, context in grey, with a `+N -N` header per file; no click needed, and long diffs collapse after 80 lines
+- **All edit tools covered**: `edit_file`, `write_file` (new / overwrite), `batch_edit`, `apply_patch`, `ast_edit` and `notebook_edit` record before/after diffs; multi-file changes are shown per file
+- **Safe with parallelism**: parallel tool calls keep separate diff records; the plain terminal and `apicode -p` non-interactive mode print the same colored diff
 
 ## What's new in v1.20.1 (DAG task orchestration · automated PR fix loop · visual regression)
 

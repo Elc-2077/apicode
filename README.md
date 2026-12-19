@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.1**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.2**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -488,6 +488,12 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **/whats-new 命令**：随时在对话中查看当前版本与历史更新内容
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
+
+## v1.20.2 新增能力（会话界面内联 diff · AI 修改代码实时可见）
+
+- **内联 diff**：AI 修改文件时，会话界面的工具块直接显示彩色 diff——删行红色、增行绿色、`@@` 青色、上下文灰色，文件头带 `+N -N` 统计；无需点击展开，超过 80 行自动折叠并提示
+- **覆盖全部改动工具**：`edit_file`、`write_file`（新建 / 覆盖）、`batch_edit`、`apply_patch`、`ast_edit`、`notebook_edit` 都会记录改动前后 diff；一次改动多个文件时每个文件单独一段
+- **互不干扰**：并行工具调用各自记录 diff；普通终端模式与 `apicode -p` 非交互模式同样打印彩色 diff
 
 ## v1.20.1 新增能力（复杂任务编排 · 自动 PR 修复闭环 · 视觉回归验证）
 
