@@ -167,6 +167,20 @@ const EXTRA_SCHEMAS = [
     parameters: { type: 'object', properties: { id: { type: 'string', description: '后台任务 id' } }, required: ['id'] }
   },
   {
+    name: 'code_review',
+    description: '对当前改动做只读代码评审：收集 git diff 与改动文件，先做静态扫描（冲突标记、调试输出），再启动只读子 Agent 检查正确性、边界条件、错误处理、安全隐患与可维护性。大改动或涉及公共模块时在汇报前调用；不会修改任何文件。',
+    parameters: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: '要评审的文件列表（可选，默认取 git 改动文件）' },
+        focus: { type: 'string', description: '额外关注点（可选，如「并发安全」「性能」）' },
+        base: { type: 'string', description: '对比的 git 提交 / 分支（可选）' },
+        timeout_sec: { type: 'number', description: '评审子 Agent 超时秒数（可选）' }
+      },
+      required: []
+    }
+  },
+  {
     name: 'apply_patch',
     description: '把标准 unified diff 补丁（--- / +++ / @@ 格式）应用到指定文件。适合多处小改动一次落盘。危险操作，需确认。',
     parameters: {
@@ -1031,6 +1045,42 @@ async function runExtraTool(name, args, ctx = {}) {
     case 'visual_approve': {
       const r = visual.approveVisual(rootDir, args.name || 'snapshot');
       return r.ok ? `✅ 已批准视觉基线：${r.baseline}（${r.width}x${r.height}）` : `❌ ${r.error}`;
+    }
+    case 'code_review': {
+      if (typeof ctx.runSubagent !== 'function') return '❌ 当前环境不支持子 Agent（code_review 不可用）。';
+      try {
+        const qualityGate = require('./quality-gate');
+        let files = Array.isArray(args.files) ? args.files.map(String).filter(Boolean) : [];
+        if (!files.length) {
+          const st = await git.gitExec(['status', '--porcelain'], rootDir);
+          if (st.ok) {
+            files = st.stdout.split('\n').map(l => l.slice(3).trim()).filter(Boolean)
+              .map(f => f.replace(/^.* -> /, '').replace(/^"(.*)"$/, '$1'));
+          }
+        }
+        files = Array.from(new Set(files)).slice(0, 30);
+        let diff = '';
+        try {
+          const d1 = await git.gitDiff(rootDir, { ref: args.base || undefined });
+          if (d1.ok && d1.text && d1.text !== '(没有差异)') diff = String(d1.text).slice(0, 12000);
+          if (!args.base) {
+            const d2 = await git.gitDiff(rootDir, { staged: true });
+            if (d2.ok && d2.text && d2.text !== '(没有差异)') diff += (diff ? '\n' : '') + String(d2.text).slice(0, 4000);
+          }
+        } catch (e) { /* git 不可用时仍可基于文件列表评审 */ }
+        if (!files.length && !diff) return '❌ 没有检测到改动文件，请传入 files 或先修改文件再评审。';
+        const findings = qualityGate.scanChangedFiles(rootDir, files);
+        const prompt = qualityGate.buildReviewPrompt({ files, diff, findings, focus: args.focus });
+        const req = { description: '代码评审', prompt, allowedTools: qualityGate.REVIEW_TOOLS.slice() };
+        if (Number(args.timeout_sec) > 0) req.timeout_sec = Number(args.timeout_sec);
+        const out = await ctx.runSubagent(req);
+        const head = findings.length
+          ? `静态扫描发现 ${findings.length} 处疑似问题：\n` + findings.map(f => `- ${f}`).join('\n') + '\n\n'
+          : '';
+        return head + '【代码评审结果】\n' + (out == null ? '（评审子 Agent 未返回内容）' : String(out));
+      } catch (e) {
+        return `❌ 代码评审失败：${e && e.message ? e.message : e}`;
+      }
     }
     default:
       return null;

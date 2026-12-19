@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.4**。 [English README](README.en.md)
+**AI 编码助手 CLI** - 类似 Claude Code 的命令行工具，支持读写文件、搜索代码、执行命令、读取图像。当前版本 **v1.20.5**。 [English README](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -508,6 +508,15 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **关闭方式**：`--no-whats-new`、`APICODE_NO_WHATS_NEW=1`，或 `--whats-new-duration <秒>` 调整停留时长
 - **修复**：输入行 vim 指示器导致的启动报错
 
+## v1.20.5 新增能力（代码完成能力与工程质量保障升级 · 测试随仓库提交）
+
+- **编辑后自动 lint / format 检查**：每次写文件 / 编辑 / 批量编辑 / AST 编辑 / 打补丁 / Notebook 编辑后，自动检测并运行项目已配置的 eslint、prettier、ruff、flake8、black、gofmt（优先使用本地 `node_modules/.bin`，未安装工具时静默跳过）；发现的问题直接追加到工具结果里回灌给模型修复，`config.autoLint: false` 可关闭
+- **可选自动格式化**：`config.autoFormat: true` 时编辑后自动调用项目格式化工具写回（默认关闭，只做 `--check` / `-l` 只读检查）
+- **测试 / 构建失败摘要**：`run_tests` / `run_build` 失败时自动提取【失败摘要】（node:test `✖` / `not ok`、Jest `FAIL` / `●`、pytest `FAILED` / `ERROR`、Go `--- FAIL`、Mocha、Cargo 以及 Error / 断言 / TypeScript 错误行），放在完整输出之前，模型先看摘要定位再修复
+- **只读代码评审工具 `code_review`**：自动收集 git diff 与改动文件，先静态扫描冲突标记、`debugger`、`console.log`、Python `print()`，再启动只读子 Agent（仅允许 `read_file` / `grep` / `git_diff` 等只读工具）评审正确性、边界条件、错误处理、安全与可维护性；不修改任何文件
+- **质量规范写入系统提示**：新增最小改动原则（不顺手重构无关代码）、完成后自检清单（未使用 import / 变量、调试输出、遗留 TODO / FIXME、冲突标记、临时文件与硬编码密钥）、编辑后自动检查说明，以及大改动 / 核心模块汇报前调用 `code_review` 的要求
+- **测试进入仓库与 CI**：`test/*.test.js`（25 个测试文件、230+ 用例）随仓库提交；GitHub Actions CI 在 Linux / macOS / Windows 上新增 `npm test` 步骤，每次推送都会运行全部测试
+
 ## v1.20.4 新增能力（上下文管理与压缩加强 · 子 Agent 调度成熟度 · 会话界面修复）
 
 - **渐进式自动压缩**：上下文用量达到阈值 70% 时提醒一次（可用 `/compact` 或 `/compact partial`）；达到阈值时先做局部压缩（零模型调用，只截断较早的大工具输出），仍超阈值再调用模型做完整摘要
@@ -590,11 +599,11 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - **技能 / 插件市场**：`apicode skill list|search|install|remove`、`apicode plugin list|search|install|remove`，来源支持本地目录 / git 仓库 / npm 包（`--global` 安装到用户目录）；插件清单 `apicode-plugin.json` 可声明 tools 与 hooks
 - **基准测试**：`apicode bench`（离线自检 14 项）、`apicode bench --live [--tasks file.json] [--json]`（真实模型评测），CI 增加离线 bench 步骤
 
-##  与主流 Agent 的多维能力对比（v1.20.4）
+##  与主流 Agent 的多维能力对比（v1.20.5）
 
-按 17 个维度对当前版本与主流编码 Agent 做 0–10 分评估（总分满分 170）。分数为主观评估，用于看功能覆盖与差距方向，不是公开 benchmark 成绩。
+按 17 个维度对当前版本与主流编码 Agent 做 0–10 分评估（总分满分 170）。分数为主观评估，用于看功能覆盖与差距方向，不是公开 benchmark 成绩。v1.20.5 为代码质量与测试工程加固，各维度评分与 v1.20.4 相同。
 
-| 维度 | apicode 1.20.4 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
+| 维度 | apicode 1.20.5 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
 |---|---:|---:|---:|---:|---:|---:|
 | 模型能力 / 模型与 Agent 联合调优 | 6 | 10 | 10 | 9 | 8 | 7 |
 | 代码理解与检索（AST / 语义 / 大仓库） | 7 | 9 | 8 | 10 | 8 | 7 |
@@ -748,9 +757,9 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 
 ## 开发与发布
 
-- 仓库只包含运行时代码（`bin/`、`src/`、`index.js`、类型声明、文档），测试与本地验证脚本不上传（`.gitignore` 已忽略 `test/`、`*.test.js`、`test-*.js`）。
-- `package.json` 的 `files` 白名单只打包运行时代码，`npm publish` 不会包含测试文件。
-- CI（`.github/workflows/ci.yml`）在 Ubuntu / macOS / Windows 上做语法检查与 CLI 启动自检（Node 22 / 24，Windows 仅 Node 24）。
+- 仓库包含运行时代码（`bin/`、`src/`、`index.js`、类型声明、文档）与测试（`test/*.test.js`）；本地临时验证脚本（`test-*.js`、`_*.html`）仍被 `.gitignore` 忽略。
+- `package.json` 的 `files` 白名单只打包运行时代码，`npm publish` 不会把测试文件打进 npm 包，但测试会随 Git 仓库提交并在 CI 运行。
+- CI（`.github/workflows/ci.yml`）在 Ubuntu / macOS / Windows 上做语法检查、CLI 启动自检、离线 bench 与 `npm test`（Node 22 / 24，Windows 仅 Node 24）。
 - 发布：`npm publish --otp=<6位验证码>`。
 
 ## Contributors / 共创者

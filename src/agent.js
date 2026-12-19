@@ -99,8 +99,12 @@ function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
 
 代码规范与工作流程（必须遵守）：
 - 项目根目录及上级目录存在 AGENTS.md（或 AGENT.md）时，其规范条文会自动加载到本提示词下方，必须逐条遵守其中的代码风格、目录结构、提交与测试要求。
+- 最小改动原则：只改与需求直接相关的代码，不顺手重构无关文件、不重命名无关符号、不批量格式化未改动的代码；新增依赖前先确认项目里已有可复用的实现。
 - 备份与回滚：每次写入 / 编辑 / 批量编辑前，系统都会自动备份原始未改动版本（用户可用 /rollback 回滚）。不要未经 read_file 就覆盖已有文件，不要删除或改动备份目录。
-- 完成任何需求后：先运行 run_build 编译 / 类型检查，再运行 run_tests 跑相关测试；涉及公共模块、核心逻辑或用户要求时用 run_tests（full=true）跑全量测试。构建或测试失败必须修复并重跑，直到通过再汇报。
+- 编辑后系统会自动运行项目已配置的 lint / format 检查（eslint / prettier / ruff / flake8 / black / gofmt），返回的问题必须修复；需要时也可手动调用 run_build / diagnostics 复查。
+- 完成后自检：逐项检查未使用的 import / 变量、调试输出（console.log / debugger / print）、遗留 TODO / FIXME、残留冲突标记、临时文件与硬编码密钥，发现问题先修复再汇报。
+- 代码评审：改动较大、涉及公共模块或核心逻辑时，在最终汇报前调用 code_review 工具做一次只读评审，并根据评审意见修复真实问题。
+- 完成任何需求后：先运行 run_build 编译 / 类型检查，再运行 run_tests 跑相关测试；涉及公共模块、核心逻辑或用户要求时用 run_tests（full=true）跑全量测试。构建或测试失败必须修复并重跑，直到通过再汇报；run_tests 失败时会给出【失败摘要】，先据此定位再修复。
 - 汇报时列出改动的文件、备份与回滚方式（/rollback）、构建与测试结果。`;
   const memory = opts && opts.memory;
   return base + buildAgentsPrompt(agentsMd) + buildModePrompt(mode) + buildSkillIndex(skills) + (memory ? buildMemoryPrompt(memory) : '') + buildStylePrompt(styleId);
@@ -499,7 +503,9 @@ class Agent {
     sub.permissionMode = this.permissionMode;
     sub.agentsMd = this.agentsMd;
     sub.reasoningEffort = def && def.reasoning ? def.reasoning : this.reasoningEffort;
-    sub.allowedTools = def && def.tools ? def.tools : (this.allowedTools ? this.allowedTools.slice() : null);
+    // task.allowedTools（如 code_review 的只读评审子 Agent）优先于类型化子 Agent 的工具集限制
+    if (Array.isArray(task && task.allowedTools) && task.allowedTools.length) sub.allowedTools = task.allowedTools.slice();
+    else sub.allowedTools = def && def.tools ? def.tools : (this.allowedTools ? this.allowedTools.slice() : null);
     sub._syncSystemPrompt();
     if (def) {
       const extra = buildSubagentPrompt(def);

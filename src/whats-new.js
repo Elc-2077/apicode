@@ -36,6 +36,18 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.5',
+    title: '代码完成能力与工程质量保障升级 · 测试随仓库提交',
+    items: [
+      { tag: '自动检查', text: '编辑文件后自动运行项目已配置的 lint / format 检查（eslint / prettier / ruff / flake8 / black / gofmt，优先使用本地 node_modules/.bin），发现问题立即回灌给模型修复；未安装工具时静默跳过，config.autoLint=false 可关闭' },
+      { tag: '自动检查', text: '新增 config.autoFormat：设为 true 时编辑后自动调用项目格式化工具写回（默认关闭，只做 --check 只读检查）；检查结果同时显示在工具调用结果里' },
+      { tag: '失败摘要', text: 'run_tests / run_build 失败时自动提取【失败摘要】（node:test ✖、Jest FAIL / ●、pytest FAILED / ERROR、Go --- FAIL、Mocha、Cargo 以及 Error / 断言 / TypeScript 错误行），放在完整输出之前，模型先看摘要定位再修复' },
+      { tag: '代码评审', text: '新增 code_review 工具：自动收集 git diff 与改动文件，先静态扫描冲突标记 / debugger / console.log / print 调试输出，再启动只读子 Agent（仅限 read_file / grep / git_diff 等只读工具）评审正确性、边界条件、安全与可维护性，不修改任何文件' },
+      { tag: '质量规范', text: '系统提示新增最小改动原则、完成后自检清单（未使用 import / 变量、调试输出、遗留 TODO、冲突标记、临时文件与硬编码密钥）、编辑后自动检查说明与大改动前 code_review 评审要求' },
+      { tag: '测试工程', text: 'test/*.test.js 随仓库提交，GitHub Actions CI 在 Linux / macOS / Windows 上新增 npm test 步骤，每次提交都会运行全部测试' }
+    ]
+  },
+  {
     version: '1.20.4',
     title: '上下文管理与压缩加强 · 子 Agent 调度成熟度提升 · 会话界面修复',
     items: [

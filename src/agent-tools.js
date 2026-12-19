@@ -22,6 +22,7 @@ const { isDangerousCommand, sanitizeEnv } = require('./sandbox');
 const { maskSecrets } = require('./secrets');
 const { unifiedDiff } = require('./diff');
 const { runCustomTool } = require('./custom-tools');
+const qualityGate = require('./quality-gate');
 
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'batch_edit', 'create_dir', 'ast_edit', 'apply_patch', 'notebook_edit']);
 
@@ -289,6 +290,19 @@ function buildTestCommand(det, opts = {}) {
   if (det.pm === 'yarn') return `yarn ${det.testScriptName} ${target}`;
   if (det.testScriptName === 'test') return `${det.pm} test -- ${target}`;
   return `${det.pm} run ${det.testScriptName} -- ${target}`;
+}
+
+/** 从编辑类工具的参数里取出被改动的文件列表 */
+function editedFiles(name, args, rootDir) {
+  const a = args || {};
+  const resolve = p => path.resolve(rootDir, String(p));
+  if (name === 'batch_edit') {
+    const files = [];
+    for (const e of Array.isArray(a.edits) ? a.edits : []) if (e && e.path) files.push(resolve(e.path));
+    for (const w of Array.isArray(a.writes) ? a.writes : []) if (w && w.path) files.push(resolve(w.path));
+    return files;
+  }
+  return a.path ? [resolve(a.path)] : [];
 }
 
 // 生成危险操作的预览文本（给用户确认时看）
@@ -885,6 +899,18 @@ async function executeTool(name, args, ctx = {}) {
       if (diag) resultText = String(resultText) + '\n\n' + diag;
     } catch (e) { /* 诊断失败不影响主流程 */ }
   }
+  // 编辑后自动质量检查：运行项目已配置的 lint / format（失败摘要 / 问题回灌给模型）
+  if (EDIT_TOOLS.has(name) && !/^[❌⛔]/.test(String(resultText))) {
+    try {
+      const cfg = ctx.config || {};
+      const files = editedFiles(name, args, rootDir);
+      const q = await qualityGate.runQualityCheck(rootDir, files, {
+        autoLint: cfg.autoLint !== false,
+        autoFormat: cfg.autoFormat === true
+      });
+      if (q) resultText = String(resultText) + '\n\n' + q;
+    } catch (e) { /* 自动检查失败不影响主流程 */ }
+  }
   // ── Hooks：PostToolUse（可附带 additionalContext） ──
   if (ctx.hooks && typeof ctx.hooks === 'object') {
     try {
@@ -903,15 +929,18 @@ function checkSandboxCommand(command, ctx) {
   return `⛔ 沙箱拦截：命令匹配危险模式（${r.pattern}），已拒绝执行。如确需执行，请让用户设置 sandbox 为 "off"。`;
 }
 
-/** 统一格式化构建 / 测试命令的结果（给模型看：明确通过与否 + 命令 + 输出） */
+/** 统一格式化构建 / 测试命令的结果（给模型看：明确通过与否 + 失败摘要 + 命令 + 输出） */
 function formatRunResult(label, cmd, res) {
   if (res.aborted) return '❌ 命令已被用户中断。';
   const out = truncate(((res.stdout || '') + (res.stderr || '')).trim());
   if (res.timedOut) {
-    return `⏱ ${label}超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n$ ${cmd}\n${out || '(无输出)'}`;
+    const sum = qualityGate.summarizeTestOutput(out);
+    return `⏱ ${label}超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n$ ${cmd}\n${sum ? sum + '\n' : ''}${out || '(无输出)'}`;
   }
   if (res.code !== 0) {
-    return `❌ ${label}失败（退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}）\n$ ${cmd}\n${out || res.error || '(无输出)'}`;
+    const sum = qualityGate.summarizeTestOutput(out);
+    return `❌ ${label}失败（退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}）\n$ ${cmd}\n` +
+      (sum ? sum + '\n【完整输出】\n' : '') + (out || res.error || '(无输出)');
   }
   return `✅ ${label}通过（退出码 0）\n$ ${cmd}\n${out || '(无输出)'}`;
 }

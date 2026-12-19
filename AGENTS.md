@@ -9,7 +9,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - `node bin/cli.js serve [--port N]` — 启动抓包代理服务器（`apicode serve`）
 - `node bin/cli.js monitor` — 全屏监控仪表盘（`apicode monitor`）
 - `node bin/cli.js update` — 自更新（`npm install -g api-code-cli@latest`）
-- 无构建步骤、无 TypeScript、无 lint 配置；`npm test` 是占位（直接报错），没有测试框架
+- 无构建步骤、无 TypeScript；测试使用 Node 内置 `node:test`（`test/*.test.js`，`npm test` 运行，随仓库提交并在 CI 运行）；项目自身未配置 lint，但 Agent 编辑后会检测并运行被编辑项目已配置的 eslint / prettier / ruff / flake8 / black / gofmt
 
 ## 入口与命令分发（bin/）
 

@@ -43,3 +43,8 @@ jobs:
         run: node bin/cli.js bench
         env:
           APICODE_NO_AUTO_UPDATE: '1'
+
+      - name: Run tests
+        run: npm test
+        env:
+          APICODE_NO_AUTO_UPDATE: '1'

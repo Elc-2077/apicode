@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.4**. [中文 README](README.md)
+**AI coding agent for the terminal** — read/write files, search code, run commands, read images, and more. Current version: **v1.20.5**. [中文 README](README.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -25,6 +25,15 @@
 - **Orchestration & PR loop**: `orchestrate` DAG multi-step orchestration, `apicode pr-fix` auto-fixes failing CI checks and PR review comments, `apicode visual` visual regression checks
 - **Cross-platform sandbox**: Linux bubblewrap / macOS seatbelt / Windows AppContainer, network blocked by default with a write allowlist, availability probed at startup (`apicode sandbox` to inspect)
 - **Observability**: log levels (`/log`), per-request trace with model/tool timing spans (`/trace`)
+
+## What's new in v1.20.5 (Code completion & engineering quality upgrade · tests committed to the repo)
+
+- **Automatic lint / format checks after edits**: after every write / edit / batch edit / AST edit / patch / notebook edit, the agent detects and runs the project's configured eslint, prettier, ruff, flake8, black or gofmt (preferring local `node_modules/.bin`, silently skipped when the tool is not installed); issues are appended to the tool result and fed back to the model to fix; disable with `config.autoLint: false`
+- **Optional auto-format**: with `config.autoFormat: true`, the formatter writes back after edits (off by default — checks are read-only `--check` / `-l`)
+- **Failure summaries for tests / builds**: when `run_tests` / `run_build` fails, a `【失败摘要】` block is extracted first (node:test `✖` / `not ok`, Jest `FAIL` / `●`, pytest `FAILED` / `ERROR`, Go `--- FAIL`, Mocha, Cargo, plus Error / assertion / TypeScript error lines) and placed before the full output so the model can locate the problem quickly
+- **Read-only `code_review` tool**: collects the git diff and changed files, runs a static scan (conflict markers, `debugger`, `console.log`, Python `print()`), then starts a read-only sub-agent (limited to `read_file`, `grep`, `git_diff`, etc.) to review correctness, edge cases, error handling, security and maintainability — it never modifies files
+- **Quality rules in the system prompt**: minimal-change principle (no unrelated refactoring), a post-completion self-check list (unused imports / variables, debug output, leftover TODO / FIXME, conflict markers, temp files, hard-coded secrets), the automatic-check notice, and a requirement to call `code_review` before reporting large or core changes
+- **Tests in the repository and CI**: `test/*.test.js` (25 test files, 230+ cases) are now committed with the repo; GitHub Actions CI runs `npm test` on Linux / macOS / Windows on every push
 
 ## What's new in v1.20.4 (Stronger context management & compaction · mature sub-agent scheduling · chat UI fixes)
 
@@ -112,11 +121,11 @@
 - **CI & docs**: `--json-schema` structured output validation, stream-json format docs (`docs/stream-json.md`), GitHub Action PR review workflow (`.github/workflows/pr-review.yml`)
 - **SDK & types**: package `exports` map, `index.d.ts` and `sdk.d.ts`
 
-## Multi-dimensional comparison with mainstream agents (v1.20.4)
+## Multi-dimensional comparison with mainstream agents (v1.20.5)
 
-A 0–10 score across 17 dimensions (total out of 170). Scores are subjective estimates for seeing coverage and gaps — not public benchmark results.
+A 0–10 score across 17 dimensions (total out of 170). Scores are subjective estimates for seeing coverage and gaps — not public benchmark results. v1.20.5 focuses on code quality and test engineering, so the dimension scores are unchanged from v1.20.4.
 
-| Dimension | apicode 1.20.4 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
+| Dimension | apicode 1.20.5 | Claude Code | Codex CLI | Cursor | Devin | OpenHands |
 |---|---:|---:|---:|---:|---:|---:|
 | Model capability / model–agent co-tuning | 6 | 10 | 10 | 9 | 8 | 7 |
 | Code understanding & retrieval (AST / semantic / large repos) | 7 | 9 | 8 | 10 | 8 | 7 |
@@ -322,7 +331,7 @@ npm install
 npm test
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for details. Tests use the built-in `node:test` runner (`test/*.test.js`), and CI runs on GitHub Actions across Linux and Windows with Node 20 / 22 / 24.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for details. Tests use the built-in `node:test` runner (`test/*.test.js`) and are committed with the repository; CI runs on GitHub Actions across Linux, macOS and Windows (Node 22 / 24) with a `npm test` step. Test files are excluded from the npm package via the `files` whitelist in `package.json`.
 
 ## Contributors
 

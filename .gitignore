@@ -18,8 +18,7 @@ records.json
 .mimosa/
 .zcode/
 
-# 测试与本地验证脚本（不上传）
-test/
-*.test.js
+# 测试随仓库一起提交（test/*.test.js，由 npm test / CI 运行）
+# 仅忽略本地临时验证脚本
 test-*.js
 _*.html
