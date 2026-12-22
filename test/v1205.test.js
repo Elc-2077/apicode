@@ -159,12 +159,15 @@ test('quality v1.20.5: code_review 没有改动时给出明确提示', async () 
 });
 
 test('quality v1.20.5: 系统提示包含最小改动、自检、自动检查与 code_review 要求', () => {
-  const a = new Agent({ apiKey: 'k', baseUrl: 'http://x', model: 'gpt-4o-mini', type: 'openai', rootDir: tmpDir(), skills: [], hooksConfig: {}, memory: null });
+  const a = new Agent({ apiKey: 'k', baseUrl: 'http://x', model: 'gpt-4o-mini', type: 'openai', rootDir: tmpDir(), skills: [], hooksConfig: {}, memory: null, toolProfile: 'full' });
   const sp = a.systemPrompt;
   assert.match(sp, /最小改动/);
   assert.match(sp, /完成后自检/);
   assert.match(sp, /自动运行项目已配置的 lint/);
   assert.match(sp, /code_review/);
+  // 默认 core 档未启用 code_review 时提示词不应提及它
+  const core = new Agent({ apiKey: 'k', baseUrl: 'http://x', model: 'gpt-4o-mini', type: 'openai', rootDir: tmpDir(), skills: [], hooksConfig: {}, memory: null });
+  assert.ok(!core.systemPrompt.includes('code_review'));
 });
 
 test('quality v1.20.5: _execSubagent 支持 task.allowedTools 覆盖（只读评审）', async () => {

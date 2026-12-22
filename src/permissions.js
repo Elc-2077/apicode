@@ -20,20 +20,29 @@ const path = require('path');
 
 const ACTIONS = ['allow', 'deny', 'ask'];
 
-function globToRegExp(pattern) {
+/**
+ * 通配符转正则。
+ * 默认按路径语义：单个 * 不跨 /，** 跨目录。
+ * 命令类规则（run_shell / run_build / run_tests）传 { starMatchesAny: true }：
+ * 命令里的 * 应该匹配任意字符（包括 /），例如 run_shell(rm -rf*) 能匹配 rm -rf /tmp。
+ */
+function globToRegExp(pattern, opts = {}) {
+  const starMatchesAny = !!(opts && opts.starMatchesAny);
   let re = '';
   const p = String(pattern).replace(/\\/g, '/');
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (c === '*') {
       if (p[i + 1] === '*') { re += '.*'; i++; }
-      else re += '[^/]*';
+      else re += starMatchesAny ? '.*' : '[^/]*';
     } else if (c === '?') re += '.';
     else if ('.+^${}()|[]\\'.includes(c)) re += '\\' + c;
     else re += c;
   }
   return new RegExp('^' + re + '$');
 }
+
+const COMMAND_TOOLS = new Set(['run_shell', 'run_build', 'run_tests']);
 
 /** 解析单条规则字符串 → { action, tool, pattern } 或 null */
 function parseRule(rule) {
@@ -86,12 +95,17 @@ function targetsFor(name, args, ctx) {
   }
   if (name === 'batch_edit') {
     const out = [];
+    const groups = [];
     const add = (p) => {
       const abs = resolve(p);
-      out.push(abs, String(p), path.relative(rootDir, abs).replace(/\\/g, '/'));
+      const g = [abs, String(p), path.relative(rootDir, abs).replace(/\\/g, '/')];
+      for (const x of g) out.push(x);
+      groups.push(g);
     };
     for (const e of Array.isArray(args.edits) ? args.edits : []) if (e && e.path) add(e.path);
     for (const w of Array.isArray(args.writes) ? args.writes : []) if (w && w.path) add(w.path);
+    // 每个文件一组（不可枚举，保持 targetsFor 返回值仍是扁平数组）
+    Object.defineProperty(out, 'groups', { value: groups, enumerable: false });
     return out;
   }
   if (['read_file', 'write_file', 'edit_file', 'create_dir', 'read_image', 'read_media', 'ast_edit'].includes(name)) {
@@ -112,9 +126,16 @@ function matchesRule(rule, name, targets) {
     else return false;
   }
   if (!rule.pattern) return true;
+  const isCommand = COMMAND_TOOLS.has(rule.tool) || (rule.tool === '*' && COMMAND_TOOLS.has(name));
   let re;
-  try { re = globToRegExp(rule.pattern); } catch (e) { return false; }
-  return targets.some(t => re.test(String(t).replace(/\\/g, '/')));
+  try { re = globToRegExp(rule.pattern, { starMatchesAny: isCommand }); } catch (e) { return false; }
+  const hit = (t) => re.test(String(t).replace(/\\/g, '/'));
+  // batch_edit 的 allow 规则必须覆盖批次里的每个文件（任一文件未授权就不放行）；
+  // deny / ask 仍是任一目标命中即生效
+  if (rule.action === 'allow' && name === 'batch_edit' && Array.isArray(targets.groups)) {
+    return targets.groups.length > 0 && targets.groups.every(g => g.some(hit));
+  }
+  return targets.some(hit);
 }
 
 /**
@@ -157,7 +178,23 @@ function rememberRule(name, args, ctx) {
 function persistRule(rule, configFile) {
   const file = configFile || path.join(require('os').homedir(), '.api-usage-tracker', 'config.json');
   let cfg = {};
-  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { cfg = {}; }
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    // 文件不存在是正常情况（首次写入）；其他读取失败（权限 / IO）不能当成空配置写回，否则会清空用户的 API Key 等配置
+    if (!e || e.code !== 'ENOENT') throw e;
+  }
+  if (raw !== undefined) {
+    try {
+      cfg = JSON.parse(raw);
+    } catch (e) {
+      throw new Error(`配置文件 ${file} 解析失败，已取消写入权限规则以避免覆盖现有配置：${e.message}`);
+    }
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+      throw new Error(`配置文件 ${file} 内容格式异常，已取消写入权限规则以避免覆盖现有配置`);
+    }
+  }
   if (!cfg.permissions || typeof cfg.permissions !== 'object') cfg.permissions = {};
   if (!Array.isArray(cfg.permissions.allow)) cfg.permissions.allow = [];
   if (!cfg.permissions.allow.includes(rule)) cfg.permissions.allow.push(rule);

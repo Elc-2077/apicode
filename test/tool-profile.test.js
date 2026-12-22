@@ -92,3 +92,19 @@ test('tool-profile: MCP / 自定义插件工具始终暴露，不受 core 档限
   assert.ok(!names.includes('browser_open'));
   assert.strictEqual(names.length, CORE_TOOLS.length + 1);
 });
+
+test('tool-profile: 系统提示只提及实际启用的工具', () => {
+  const base = { type: 'openai', apiKey: 'k', model: 'gpt-4o', baseUrl: 'https://api.openai.com/v1', rootDir: process.cwd(), agentsMd: { files: [], text: '', chars: 0 }, memoryEnabled: false };
+  const core = new Agent(Object.assign({}, base));
+  assert.ok(core.systemPrompt.includes('edit_file') && core.systemPrompt.includes('write_file') && core.systemPrompt.includes('todo_write'));
+  for (const t of ['batch_edit', 'run_build', 'run_tests', 'code_review', 'ast_edit', 'web_search', 'remember', 'git_status', 'git_diff']) {
+    assert.ok(!core.systemPrompt.includes(t), 'core 提示词不应提及 ' + t);
+  }
+  const withGit = new Agent(Object.assign({}, base, { enabledTools: ['git'] }));
+  assert.ok(withGit.systemPrompt.includes('git_status'));
+  assert.ok(!withGit.systemPrompt.includes('web_search'));
+  const full = new Agent(Object.assign({}, base, { toolProfile: 'full' }));
+  for (const t of ['batch_edit', 'run_build', 'run_tests', 'code_review', 'ast_edit', 'web_search', 'remember', 'git_status']) {
+    assert.ok(full.systemPrompt.includes(t), 'full 提示词应提及 ' + t);
+  }
+});

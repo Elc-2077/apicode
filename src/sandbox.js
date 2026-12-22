@@ -35,8 +35,10 @@ const DANGEROUS_PATTERNS = [
   /\bdd\s+if=.*of=\/dev\//,
   /\b(shutdown|reboot|halt|poweroff)\b/,
   /\b(format|diskpart|fdisk|parted)\b/i,
-  /\bdel\s+\/[sS]\s+(\/q\s+)?[a-zA-Z]:\\(|\*)/,
-  /\brd\s+\/s\s+\/q\s+[a-zA-Z]:\\(|\*)/,
+  // Windows del / rd 删除整个盘根：/s 与 /q 等开关顺序、大小写均可，目标必须是盘根（C:\、C:\*、C:\*.*）
+  // 不能误伤普通路径（如 del /s C:\temp\a.txt）
+  /\bdel\s+(?=(?:[^|&;]*?\s)?\/[a-z]*s[a-z]*(?:\s|$))(?:\/[a-z]+\s+)*"?[a-z]:\\(?:\*\.?\*?)?(?:"|\s|$)/i,
+  /\b(?:rd|rmdir)\s+(?=(?:[^|&;]*?\s)?\/[a-z]*s[a-z]*(?:\s|$))(?:\/[a-z]+\s+)*"?[a-z]:\\(?:\*\.?\*?)?(?:"|\s|$)/i,
   /\breg\s+delete\s+HK(LM|CU)\b/i,
   /\b:\(\)\s*\{\s*:\|:&\s*\};:/,
   />\s*\/dev\/(sd|nvme|hd)[a-z]/,
@@ -235,7 +237,7 @@ function createSandbox(opts = {}) {
       const cmd = String(command);
       const work = cwd || rootDir;
       if (kind === 'bwrap') {
-        const args = bwrapArgs(cmd, { rootDir, cwd: work, allowNetwork: opts.allowNetwork !== false, tmpDir: opts.tmpDir });
+        const args = bwrapArgs(cmd, { rootDir, cwd: work, allowNetwork: opts.allowNetwork === true, tmpDir: opts.tmpDir });
         const exe = (opts.bwrapPath || 'bwrap');
         return { command: exe, args, shell: false, env, sandboxed: true };
       }

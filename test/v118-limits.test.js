@@ -33,20 +33,35 @@ function finished(text) {
   ]);
 }
 
-test('v1.18: maxAutoContinue 默认不限，续写不占用 maxSteps，直到模型输出完整', async () => {
+test('v1.18: maxAutoContinue 默认为有限值 5，续写不占用 maxSteps，超过上限后停止', async () => {
   const a = makeAgent({ maxSteps: 1 });
-  assert.strictEqual(a.maxAutoContinue, Infinity);
+  assert.strictEqual(a.maxAutoContinue, 5);
   let n = 0;
   a.client = {
     chat: { completions: { create: async () => (++n <= 6 ? truncated('p' + n) : finished('END')) } }
   };
   const notices = [];
   const r = await a.run('hi', { onNotice: (t) => notices.push(t) });
-  assert.strictEqual(n, 7);
-  assert.strictEqual(r.content, 'p1p2p3p4p5p6END');
-  assert.ok(notices.some(t => t.includes('（第 1 次）')), notices.join('|'));
-  assert.ok(notices.some(t => t.includes('（第 6 次）')), notices.join('|'));
-  assert.ok(!notices.some(t => t.includes('/3')), '无限续写不应显示 /3：' + notices.join('|'));
+  assert.strictEqual(n, 6); // 首次 + 5 次自动续写
+  assert.strictEqual(r.content, 'p1p2p3p4p5p6');
+  assert.ok(notices.some(t => t.includes('（1/5）')), notices.join('|'));
+  assert.ok(notices.some(t => t.includes('（5/5）')), notices.join('|'));
+  assert.ok(notices.some(t => t.includes('已连续自动续写 5 次')), notices.join('|'));
+});
+
+test('v1.18: maxEmptyRetries 默认为 3，连续空响应达到上限后停止', async () => {
+  const a = makeAgent({ maxSteps: 10 });
+  assert.strictEqual(a.maxEmptyRetries, 3);
+  let n = 0;
+  a.client = {
+    chat: { completions: { create: async () => { n++; return streamOf([{ choices: [{ delta: {}, finish_reason: 'stop' }] }]); } } }
+  };
+  const notices = [];
+  const r = await a.run('hi', { onNotice: (t) => notices.push(t) });
+  assert.strictEqual(n, 4); // 首次 + 3 次重试
+  assert.ok(notices.some(t => t.includes('1/3')), notices.join('|'));
+  assert.ok(notices.some(t => t.includes('连续未返回内容')), notices.join('|'));
+  assert.ok(typeof r.content === 'string');
 });
 
 test('v1.18: 显式 maxAutoContinue 有限值仍生效，并显示 n/max', async () => {
@@ -72,7 +87,19 @@ test('v1.18: 环境变量 APICODE_MAX_AUTO_CONTINUE 生效', () => {
   } finally {
     if (prev === undefined) delete process.env.APICODE_MAX_AUTO_CONTINUE; else process.env.APICODE_MAX_AUTO_CONTINUE = prev;
   }
-  assert.strictEqual(makeAgent().maxAutoContinue, Infinity);
+  assert.strictEqual(makeAgent().maxAutoContinue, 5);
+});
+
+test('v1.18: 环境变量 APICODE_MAX_EMPTY_RETRIES 生效', () => {
+  const prev = process.env.APICODE_MAX_EMPTY_RETRIES;
+  process.env.APICODE_MAX_EMPTY_RETRIES = '7';
+  try {
+    assert.strictEqual(makeAgent().maxEmptyRetries, 7);
+    assert.strictEqual(makeAgent({ maxEmptyRetries: 1 }).maxEmptyRetries, 1);
+  } finally {
+    if (prev === undefined) delete process.env.APICODE_MAX_EMPTY_RETRIES; else process.env.APICODE_MAX_EMPTY_RETRIES = prev;
+  }
+  assert.strictEqual(makeAgent().maxEmptyRetries, 3);
 });
 
 test('v1.18: 服务商拒绝 max_tokens 时自动调低并重试同一轮', async () => {
@@ -124,7 +151,7 @@ test('v1.18: 上下文超长错误不会被误判为 max_tokens 拒绝', async (
 
 test('v1.18: 辅助函数 _autoContinueProgress / _shrinkMaxTokens', () => {
   const inf = makeAgent();
-  assert.strictEqual(inf._autoContinueProgress(4), '第 4 次');
+  assert.strictEqual(inf._autoContinueProgress(4), '4/5');
   assert.strictEqual(makeAgent({ maxAutoContinue: 7 })._autoContinueProgress(4), '4/7');
   // gpt-4o 表上限 16384：从 16384 失败后减半到 8192
   assert.strictEqual(inf._shrinkMaxTokens(16384), 8192);

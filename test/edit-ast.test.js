@@ -91,3 +91,24 @@ test('ast-edit: 错误处理', () => {
   const r = ast.applyOp(code, { op: 'replace', symbol: 'm', parent: 'B', code: 'm() { return 9; }' });
   assert.ok(r.code.includes('return 9') && r.code.includes('return 1'));
 });
+
+test('edit-match: 单行 oldStr 模糊匹配替换为多行时保留缩进', () => {
+  const content = 'def f():\n    x = 1\n    y = 2\n';
+  // 多余空白强制走模糊匹配（oldStr 单行、newStr 多行）
+  const r = em.applyEdit(content, 'x  =  1', 'if a:\n    x = 1');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.strategy, 'fuzzy');
+  assert.strictEqual(r.content, 'def f():\n    if a:\n        x = 1\n    y = 2\n');
+  // oldStr 自带缩进（与文件不一致）时同样对齐
+  const r2 = em.applyEdit(content, '  x  =  1', '  if a:\n      x = 1');
+  assert.strictEqual(r2.ok, true);
+  assert.strictEqual(r2.content, 'def f():\n    if a:\n        x = 1\n    y = 2\n');
+  assert.strictEqual(em.reindent('x = 1', '    x = 1', '    if a:\n        x = 1', '    '), 'if a:\n        x = 1');
+});
+
+test('edit-match: replaceLines 空 newText 删除行而不是插入空行', () => {
+  assert.strictEqual(em.replaceLines('l1\nl2\nl3\nl4', 2, 2, ''), 'l1\nl3\nl4');
+  assert.strictEqual(em.replaceLines('l1\nl2\nl3\nl4', 2, 3, ''), 'l1\nl4');
+  assert.strictEqual(em.replaceLines('l1\nl2\nl3\n', 2, 2, ''), 'l1\nl3\n');
+  assert.strictEqual(em.replaceLines('l1\nl2', 1, 2, ''), '');
+});

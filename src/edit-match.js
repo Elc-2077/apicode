@@ -89,17 +89,28 @@ function leadingIndent(line) {
 /**
  * 把 newStr 的缩进对齐到文件里实际匹配到的片段：逐行比较 oldStr 与命中片段的缩进差，
  * 把同样的差值应用到 newStr 对应行（保留 newStr 自身的相对缩进）。
- * 首行命中片段不含行首缩进（正则从首个非空白字符开始），因此首行只按 oldStr 首行缩进做裁剪。
+ * 首行命中片段不含行首缩进（正则从首个非空白字符开始），因此首行只按 oldStr 首行缩进做裁剪；
+ * 首行缩进由替换位置之前的原文保留。
+ * @param {string} [baseIndent] 命中位置所在文件行的行首缩进（用于 oldStr 只有单行、newStr 展开成多行时给后续行补缩进）
  */
-function reindent(matched, oldStr, newStr) {
+function reindent(matched, oldStr, newStr, baseIndent = '') {
   const m = toLF(matched).split('\n').filter(l => l.trim());
   const o = toLF(oldStr).split('\n').filter(l => l.trim());
   const n = toLF(newStr).split('\n');
   const out = [];
+  const base = String(baseIndent || '');
+  const oFirst = leadingIndent(o[0] || '');
   let k = -1;
   for (const line of n) {
     if (!line.trim()) { out.push(line); continue; }
     k++;
+    // oldStr 只有单行（或命中片段没有对应行）而 newStr 多出后续行时，命中片段里没有这些行的缩进参照，
+    // 需要补上文件里该行的行首缩进 baseIndent（newStr 自身相对 oldStr 首行缩进的部分保留）
+    if (k >= o.length && k >= m.length) {
+      const rel = leadingIndent(line).startsWith(oFirst) ? line.slice(oFirst.length) : line;
+      out.push(base + rel);
+      continue;
+    }
     const oInd = leadingIndent(o[Math.min(k, o.length - 1)] || '');
     const mInd = leadingIndent(m[Math.min(k, m.length - 1)] || '');
     if (mInd.startsWith(oInd)) {
@@ -112,6 +123,14 @@ function reindent(matched, oldStr, newStr) {
     }
   }
   return out.join('\n');
+}
+
+/** 取 hay 中 index 所在行的行首缩进 */
+function lineIndentAt(hay, index) {
+  const lineStart = hay.lastIndexOf('\n', index - 1) + 1;
+  const prefix = hay.slice(lineStart, index);
+  const m = /^[ \t]*/.exec(prefix);
+  return m ? m[0] : '';
 }
 
 function findAll(re, hay) {
@@ -159,14 +178,14 @@ function applyEdit(content, oldStr, newStr, opts = {}) {
     let out = '';
     let last = 0;
     for (const m of matches) {
-      out += hay.slice(last, m.index) + reindent(m.text, s, n);
+      out += hay.slice(last, m.index) + reindent(m.text, s, n, lineIndentAt(hay, m.index));
       last = m.index + m.length;
     }
     out += hay.slice(last);
     return { ok: true, content: restoreEol(out, eol), strategy: 'fuzzy', count: matches.length };
   }
   const m = matches[0];
-  const out = hay.slice(0, m.index) + reindent(m.text, s, n) + hay.slice(m.index + m.length);
+  const out = hay.slice(0, m.index) + reindent(m.text, s, n, lineIndentAt(hay, m.index)) + hay.slice(m.index + m.length);
   return { ok: true, content: restoreEol(out, eol), strategy: 'fuzzy', count: matches.length };
 }
 
@@ -184,7 +203,9 @@ function replaceLines(content, startLine, endLine, newText) {
   const start = rawStart;
   const end = Math.min(rawEnd, lines.length);
   if (start > lines.length) return null;
-  const ins = String(newText == null ? '' : newText).replace(/\r\n/g, '\n').split('\n');
+  // 空字符串 / null 表示删除这些行，不能 split 成 [''] 变成插入空行
+  const rawIns = String(newText == null ? '' : newText).replace(/\r\n/g, '\n');
+  const ins = rawIns === '' ? [] : rawIns.split('\n');
   const next = lines.slice(0, start - 1).concat(ins, lines.slice(Math.min(end, lines.length)));
   return next.join(eol) + (trailing ? eol : '');
 }

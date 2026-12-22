@@ -212,3 +212,22 @@ test('agent loop (Anthropic): tool_use → tool_result → 最终回答', async 
   assert.strictEqual(results[0].name, 'read_file');
   assert.strictEqual(res.usage.totalTokens, 23);
 });
+
+test('agent loop (OpenAI): 工具调用前的说明文字保留在助手消息 content 中', async () => {
+  const rootDir = tmpDir();
+  fs.writeFileSync(path.join(rootDir, 'a.txt'), 'hi', 'utf8');
+  const a = makeAgent({ rootDir });
+  const first = [
+    { choices: [{ delta: { content: '我先读取文件。' } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) } }] } }] },
+    { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }
+  ];
+  const { client, requests } = mockOpenAIClient([first, openAITextChunk('完成')]);
+  a.client = client;
+  const res = await a.run('读文件', {});
+  assert.strictEqual(res.content, '完成');
+  const asst = requests[1].messages.find(m => m.role === 'assistant' && Array.isArray(m.tool_calls));
+  assert.ok(asst);
+  assert.strictEqual(asst.content, '我先读取文件。');
+  assert.strictEqual(asst.tool_calls[0].function.name, 'read_file');
+});

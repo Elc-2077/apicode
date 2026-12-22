@@ -35,6 +35,7 @@ const {
   normalizePermissionMode, DEFAULT_MAX_STEPS, buildSystemPrompt, normalizeBaseUrl
 } = require('./agent-prompt');
 const { runOpenAI, runAnthropic, runResponses } = require('./agent-runners');
+const { TOOL_SCHEMAS } = require('./agent-tools');
 
 
 class Agent {
@@ -52,18 +53,25 @@ class Agent {
     this.maxParallelTools = Number(config.maxParallelTools) > 0
       ? Math.floor(Number(config.maxParallelTools))
       : (Number(process.env.APICODE_MAX_PARALLEL_TOOLS) > 0 ? Math.floor(Number(process.env.APICODE_MAX_PARALLEL_TOOLS)) : Infinity);
-    // 空响应/只返回思考内容时自动继续，默认一直重试直到模型给出正文或工具调用
-    this.maxEmptyRetries = Number.isFinite(Number(config.maxEmptyRetries)) ? Math.max(0, Number(config.maxEmptyRetries)) : Infinity;
+    // 空响应/只返回思考内容时自动继续：默认最多重试 3 次（可用 config.maxEmptyRetries 或 APICODE_MAX_EMPTY_RETRIES 覆盖），
+    // 避免中转站连续返回空包时无限循环刷额度
+    this.maxEmptyRetries = (() => {
+      const raw = config.maxEmptyRetries;
+      if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) return Math.max(0, Math.floor(Number(raw)));
+      const envRaw = process.env.APICODE_MAX_EMPTY_RETRIES;
+      if (envRaw !== undefined && envRaw !== '' && Number.isFinite(Number(envRaw))) return Math.max(0, Math.floor(Number(envRaw)));
+      return 3;
+    })();
     // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
     this.streamIdleMs = Number(config.streamIdleMs) > 0 ? Number(config.streamIdleMs) : 120000;
-    // 输出被 max_tokens 截断时自动续写的次数：默认不限，直到模型完整输出完毕才停止；
-    // 可用 config.maxAutoContinue 或环境变量 APICODE_MAX_AUTO_CONTINUE 设为有限值
+    // 输出被 max_tokens 截断时自动续写的次数：默认最多 5 次（可用 config.maxAutoContinue 或 APICODE_MAX_AUTO_CONTINUE 覆盖），
+    // 避免模型 / 中转站反复截断时无限续写
     this.maxAutoContinue = (() => {
       const raw = config.maxAutoContinue;
       if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) return Math.max(0, Math.floor(Number(raw)));
       const envRaw = process.env.APICODE_MAX_AUTO_CONTINUE;
       if (envRaw !== undefined && envRaw !== '' && Number.isFinite(Number(envRaw))) return Math.max(0, Math.floor(Number(envRaw)));
-      return Infinity;
+      return 5;
     })();
     // 服务商拒绝 max_tokens 大小时自动调低后的上限（null = 未触发）
     this._autoMaxTokensCap = null;
@@ -159,7 +167,7 @@ class Agent {
     this.protocol = String(config.protocol || config.apiFormat || '').toLowerCase();
 
     // 动态生成系统提示（模型名 + AGENTS.md 规范 + 运行模式 + 本机技能索引 + 长期记忆 + 表达风格）
-    this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId, { mode: this.mode, agentsMd: this.agentsMd, memory: this.memoryEnabled ? this.memory : null });
+    this.systemPrompt = this._buildSystemPrompt();
 
     // 直连（openai / anthropic）立即创建客户端；托管通道（azure / copilot / bedrock / vertex）在首次请求时惰性解析
     this.client = null;
@@ -539,6 +547,23 @@ class Agent {
     return true;
   }
 
+  /** 当前实际暴露给模型的内置工具名（系统提示据此只提及已启用的工具） */
+  _enabledBuiltinToolNames() {
+    const names = [];
+    for (const t of TOOL_SCHEMAS) {
+      if (t && t.name && this._toolAllowed(t.name)) names.push(t.name);
+    }
+    return names;
+  }
+
+  /** 按当前工具集生成系统提示 */
+  _buildSystemPrompt() {
+    return buildSystemPrompt(this.model, this.skills, this.styleId, {
+      mode: this.mode, agentsMd: this.agentsMd, memory: this.memoryEnabled ? this.memory : null,
+      tools: this._enabledBuiltinToolNames()
+    });
+  }
+
   /** 按子 Agent 工具集限制过滤 schema */
   _filterTools(list) {
     const arr = Array.isArray(list) ? list : [];
@@ -683,7 +708,7 @@ class Agent {
    * - OpenAI：system 固化在 messages[0]，这里同步改写（后续 clear() 也会用新 prompt 重播）。
    */
   _syncSystemPrompt() {
-    this.systemPrompt = buildSystemPrompt(this.model, this.skills, this.styleId, { mode: this.mode, agentsMd: this.agentsMd, memory: this.memoryEnabled ? this.memory : null });
+    this.systemPrompt = this._buildSystemPrompt();
     if (this.type !== 'anthropic' && this.messages.length > 0 && this.messages[0].role === 'system') {
       this.messages[0].content = this.systemPrompt;
     }

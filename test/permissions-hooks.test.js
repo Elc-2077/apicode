@@ -121,3 +121,44 @@ test('hooks: loadHookConfig 合并 config.hooks 与项目 .apicode/hooks.json', 
   assert.strictEqual(merged.PostToolUse[0].matcher, 'edit_file');
   assert.ok(merged.PostToolUse[0].timeout > 0);
 });
+
+test('permissions: 命令规则中的 * 可跨 /（deny 不能被路径绕过）', () => {
+  const cfg = { permissions: { deny: ['run_shell(rm -rf*)'], allow: ['run_shell(git status*)'] } };
+  assert.strictEqual(perm.evaluatePermission(cfg, 'run_shell', { command: 'rm -rf /tmp/x' }, {}).action, 'deny');
+  assert.strictEqual(perm.evaluatePermission(cfg, 'run_shell', { command: 'git status src/a.js' }, {}).action, 'allow');
+  // 路径规则仍按路径语义：* 不跨 /
+  assert.ok(perm.globToRegExp('src/*').test('src/a.js'));
+  assert.ok(!perm.globToRegExp('src/*').test('src/a/b.js'));
+  assert.ok(perm.globToRegExp('src/*', { starMatchesAny: true }).test('src/a/b.js'));
+});
+
+test('permissions: batch_edit 的 allow 规则必须覆盖批次里的每个文件', () => {
+  const rootDir = tmpDir();
+  const cfg = { permissions: { allow: ['write_file(src/*)'] } };
+  assert.strictEqual(perm.evaluatePermission(cfg, 'batch_edit', { edits: [{ path: 'src/a.js' }, { path: 'src/b.js' }] }, { rootDir }).action, 'allow');
+  assert.strictEqual(perm.evaluatePermission(cfg, 'batch_edit', { edits: [{ path: 'src/a.js' }, { path: 'other/b.js' }] }, { rootDir }).action, null);
+  assert.strictEqual(perm.evaluatePermission(cfg, 'batch_edit', { edits: [{ path: 'src/a.js' }], writes: [{ path: 'other/b.js' }] }, { rootDir }).action, null);
+  // deny 仍是任一目标命中即拒绝
+  const cfg2 = { permissions: { deny: ['write_file(secret/*)'], allow: ['write_file(src/*)'] } };
+  assert.strictEqual(perm.evaluatePermission(cfg2, 'batch_edit', { edits: [{ path: 'src/a.js' }, { path: 'secret/b.txt' }] }, { rootDir }).action, 'deny');
+});
+
+test('permissions: persistRule 读取或解析配置失败时不覆盖原配置', () => {
+  const dir = tmpDir();
+  const badFile = path.join(dir, 'bad.json');
+  fs.writeFileSync(badFile, '{ not json', 'utf8');
+  assert.throws(() => perm.persistRule('run_shell(git status*)', badFile));
+  assert.strictEqual(fs.readFileSync(badFile, 'utf8'), '{ not json');
+  // 正常配置：保留 API Key 等其它字段
+  const cfgFile = path.join(dir, 'config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ apiKey: 'sk-secret', style: 'code' }), 'utf8');
+  perm.persistRule('run_shell(git status*)', cfgFile);
+  const saved = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  assert.strictEqual(saved.apiKey, 'sk-secret');
+  assert.strictEqual(saved.style, 'code');
+  assert.deepStrictEqual(saved.permissions.allow, ['run_shell(git status*)']);
+  // 文件不存在时正常创建
+  const newFile = path.join(dir, 'new.json');
+  perm.persistRule('read_file', newFile);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(newFile, 'utf8')).permissions.allow, ['read_file']);
+});

@@ -66,25 +66,65 @@ function buildModePrompt(mode) {
 function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
   const mode = normalizeMode(opts && opts.mode);
   const agentsMd = opts && opts.agentsMd;
-  const base = `你是一个专业的编码助手，当前使用的模型是 ${modelName}。你可以读写文件、搜索代码、执行终端命令来完成用户的编程任务。
-准则：
-- 动手前先用 read_file / list_dir / glob / grep 了解现状，不要凭空猜测文件内容。
-- 修改已有文件优先用 edit_file（精确替换）；新建文件用 write_file；多处或跨文件修改优先用 batch_edit（一次校验、原子落盘、只确认一次）。
-- 每一步只做必要的操作，危险操作会由用户确认，被拒绝时换方案或询问。
-- 多步骤任务可用 todo_write 维护任务清单；需要并行调研互不干扰的子任务时可用 task 工具启动子 Agent（上下文隔离）。
-- 长期有效的用户偏好、约定或结论用 remember 保存；查资料用 web_search / web_fetch；Git 操作用 git_status / git_diff / git_log / git_blame / git_commit；JS/TS 结构化改动可用 ast_edit（先 list 查看符号）。
-- 完成后用简洁中文说明你做了什么。
-- 当用户询问你是什么模型时，直接回答：我是 ${modelName}。
+  // opts.tools：当前实际暴露给模型的工具名（数组或 Set）。不传时视为全部可用（兼容旧调用方）。
+  // 提示词只提及实际启用的工具，避免默认 core 档下模型幻觉调用未暴露的 batch_edit / run_build / git_* 等。
+  const enabled = opts && opts.tools ? new Set(opts.tools) : null;
+  const has = (name) => !enabled || enabled.has(name);
+  const hasAny = (...names) => names.some(has);
+  const list = (...names) => names.filter(has).join(' / ');
 
-代码规范与工作流程（必须遵守）：
-- 项目根目录及上级目录存在 AGENTS.md（或 AGENT.md）时，其规范条文会自动加载到本提示词下方，必须逐条遵守其中的代码风格、目录结构、提交与测试要求。
-- 最小改动原则：只改与需求直接相关的代码，不顺手重构无关文件、不重命名无关符号、不批量格式化未改动的代码；新增依赖前先确认项目里已有可复用的实现。
-- 备份与回滚：每次写入 / 编辑 / 批量编辑前，系统都会自动备份原始未改动版本（用户可用 /rollback 回滚）。不要未经 read_file 就覆盖已有文件，不要删除或改动备份目录。
-- 编辑后系统会自动运行项目已配置的 lint / format 检查（eslint / prettier / ruff / flake8 / black / gofmt），返回的问题必须修复；需要时也可手动调用 run_build / diagnostics 复查。
-- 完成后自检：逐项检查未使用的 import / 变量、调试输出（console.log / debugger / print）、遗留 TODO / FIXME、残留冲突标记、临时文件与硬编码密钥，发现问题先修复再汇报。
-- 代码评审：改动较大、涉及公共模块或核心逻辑时，在最终汇报前调用 code_review 工具做一次只读评审，并根据评审意见修复真实问题。
-- 完成任何需求后：先运行 run_build 编译 / 类型检查，再运行 run_tests 跑相关测试；涉及公共模块、核心逻辑或用户要求时用 run_tests（full=true）跑全量测试。构建或测试失败必须修复并重跑，直到通过再汇报；run_tests 失败时会给出【失败摘要】，先据此定位再修复。
-- 汇报时列出改动的文件、备份与回滚方式（/rollback）、构建与测试结果。`;
+  const caps = [];
+  if (hasAny('read_file', 'list_dir', 'glob', 'grep')) {
+    caps.push(hasAny('write_file', 'edit_file', 'batch_edit', 'apply_patch', 'ast_edit', 'create_dir') ? '读写文件、搜索代码' : '读取文件、搜索代码');
+  }
+  if (has('run_shell')) caps.push('执行终端命令');
+  const capText = caps.length ? `你可以${caps.join('、')}来完成用户的编程任务。` : '请使用当前可用的工具来完成用户的编程任务。';
+
+  const guide = [];
+  guide.push(`你是一个专业的编码助手，当前使用的模型是 ${modelName}。${capText}`);
+  guide.push('准则：');
+  const readTools = list('read_file', 'list_dir', 'glob', 'grep');
+  if (readTools) guide.push(`- 动手前先用 ${readTools} 了解现状，不要凭空猜测文件内容。`);
+  const editParts = [];
+  if (has('edit_file')) editParts.push('修改已有文件优先用 edit_file（精确替换）');
+  if (has('write_file')) editParts.push('新建文件用 write_file');
+  if (has('batch_edit')) editParts.push('多处或跨文件修改优先用 batch_edit（一次校验、原子落盘、只确认一次）');
+  if (editParts.length) guide.push(`- ${editParts.join('；')}。`);
+  guide.push('- 每一步只做必要的操作，危险操作会由用户确认，被拒绝时换方案或询问。');
+  const taskParts = [];
+  if (has('todo_write')) taskParts.push('多步骤任务可用 todo_write 维护任务清单');
+  if (has('task')) taskParts.push('需要并行调研互不干扰的子任务时可用 task 工具启动子 Agent（上下文隔离）');
+  if (taskParts.length) guide.push(`- ${taskParts.join('；')}。`);
+  const extraParts = [];
+  if (has('remember')) extraParts.push('长期有效的用户偏好、约定或结论用 remember 保存');
+  const webTools = list('web_search', 'web_fetch');
+  if (webTools) extraParts.push(`查资料用 ${webTools}`);
+  const gitTools = list('git_status', 'git_diff', 'git_log', 'git_blame', 'git_commit');
+  if (gitTools) extraParts.push(`Git 操作用 ${gitTools}`);
+  if (has('ast_edit')) extraParts.push('JS/TS 结构化改动可用 ast_edit（先 list 查看符号）');
+  if (extraParts.length) guide.push(`- ${extraParts.join('；')}。`);
+  guide.push('- 完成后用简洁中文说明你做了什么。');
+  guide.push(`- 当用户询问你是什么模型时，直接回答：我是 ${modelName}。`);
+  guide.push('');
+  guide.push('代码规范与工作流程（必须遵守）：');
+  guide.push('- 项目根目录及上级目录存在 AGENTS.md（或 AGENT.md）时，其规范条文会自动加载到本提示词下方，必须逐条遵守其中的代码风格、目录结构、提交与测试要求。');
+  guide.push('- 最小改动原则：只改与需求直接相关的代码，不顺手重构无关文件、不重命名无关符号、不批量格式化未改动的代码；新增依赖前先确认项目里已有可复用的实现。');
+  guide.push('- 备份与回滚：每次写入 / 编辑 / 批量编辑前，系统都会自动备份原始未改动版本（用户可用 /rollback 回滚）。不要未经 read_file 就覆盖已有文件，不要删除或改动备份目录。');
+  const lintTools = list('run_build', 'diagnostics');
+  guide.push(`- 编辑后系统会自动运行项目已配置的 lint / format 检查（eslint / prettier / ruff / flake8 / black / gofmt），返回的问题必须修复${lintTools ? `；需要时也可手动调用 ${lintTools} 复查` : ''}。`);
+  guide.push('- 完成后自检：逐项检查未使用的 import / 变量、调试输出（console.log / debugger / print）、遗留 TODO / FIXME、残留冲突标记、临时文件与硬编码密钥，发现问题先修复再汇报。');
+  if (has('code_review')) guide.push('- 代码评审：改动较大、涉及公共模块或核心逻辑时，在最终汇报前调用 code_review 工具做一次只读评审，并根据评审意见修复真实问题。');
+  if (has('run_build') && has('run_tests')) {
+    guide.push('- 完成任何需求后：先运行 run_build 编译 / 类型检查，再运行 run_tests 跑相关测试；涉及公共模块、核心逻辑或用户要求时用 run_tests（full=true）跑全量测试。构建或测试失败必须修复并重跑，直到通过再汇报；run_tests 失败时会给出【失败摘要】，先据此定位再修复。');
+  } else if (has('run_tests')) {
+    guide.push('- 完成任何需求后：运行 run_tests 跑相关测试；涉及公共模块、核心逻辑或用户要求时用 run_tests（full=true）跑全量测试。测试失败必须修复并重跑，直到通过再汇报；run_tests 失败时会给出【失败摘要】，先据此定位再修复。');
+  } else if (has('run_build')) {
+    guide.push('- 完成任何需求后：运行 run_build 编译 / 类型检查，失败必须修复并重跑，直到通过再汇报。');
+  } else {
+    guide.push('- 完成任何需求后：自行验证改动（运行相关命令或检查），确认无误再汇报。');
+  }
+  guide.push('- 汇报时列出改动的文件、备份与回滚方式（/rollback）、构建与测试结果。');
+  const base = guide.join('\n');
   const memory = opts && opts.memory;
   return base + buildAgentsPrompt(agentsMd) + buildModePrompt(mode) + buildSkillIndex(skills) + (memory ? buildMemoryPrompt(memory) : '') + buildStylePrompt(styleId);
 }

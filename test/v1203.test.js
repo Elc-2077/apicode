@@ -344,3 +344,13 @@ test('ui v1.20.3: _clickAt 把 hunk 命中路由到 _hunkDecision', () => {
   ui._clickAt(5, 5);
   assert.deepEqual(called, { p: { blkId: 't1', file: 0, hunk: 1 }, a: false });
 });
+
+test('sandbox v1.20.3: createSandbox 的 bwrap 默认禁网（allowNetwork 未传时不放行网络）', () => {
+  const root = tmpDir();
+  const s = sandbox.createSandbox({ mode: 'on', platform: 'linux', hasBwrap: true, rootDir: root });
+  const w = s.wrap('echo hi', root);
+  assert.strictEqual(w.command, 'bwrap');
+  assert.ok(w.args.includes('--unshare-net'), '未传 allowNetwork 时 bwrap 必须带 --unshare-net');
+  const open = sandbox.createSandbox({ mode: 'on', platform: 'linux', hasBwrap: true, rootDir: root, allowNetwork: true });
+  assert.ok(!open.wrap('echo hi', root).args.includes('--unshare-net'));
+});

@@ -62,8 +62,9 @@ test('sandbox: createSandbox 各模式与包装参数', () => {
   assert.equal(w.shell, false);
   assert.ok(w.args.includes('--ro-bind'));
   assert.ok(w.args.includes('--bind'));
-  assert.ok(w.args.includes('--unshare-net') === false); // 默认允许网络
-  assert.ok(w.args.includes('--unshare-net') === false);
+  assert.ok(w.args.includes('--unshare-net')); // 默认禁网
+  const netOn = sandbox.createSandbox({ mode: 'on', platform: 'linux', hasBwrap: true, bwrapPath: '/usr/bin/bwrap', rootDir: '/work', allowNetwork: true });
+  assert.ok(!netOn.wrap('ls', '/work/sub').args.includes('--unshare-net')); // 显式 allowNetwork=true 才放行
 
   const noNet = sandbox.bwrapArgs('ls', { rootDir: '/work', cwd: '/work', allowNetwork: false, tmpDir: '/tmp' });
   assert.ok(noNet.includes('--unshare-net'));
@@ -431,4 +432,20 @@ test('memory: 自动记忆候选与 # 快捷输入', () => {
   assert.equal(memory.parseHashMemory('# 以后都用 pnpm'), '以后都用 pnpm');
   assert.equal(memory.parseHashMemory('#标题'), null);
   assert.equal(memory.parseHashMemory('普通输入'), null);
+});
+
+test('sandbox: Windows del/rd 危险命令识别（开关顺序 / 大小写 / 不误伤普通路径）', () => {
+  for (const c of [
+    'del /s C:\\', 'del /s /q C:\\', 'del /q /s C:\\', 'DEL /S /Q C:\\',
+    'del /s C:\\*', 'del /s C:\\*.*', 'rd /S /Q C:\\', 'rd /s /q C:\\',
+    'RD /S /Q C:\\', 'rmdir /s /q C:\\', 'del /f /s /q C:\\*'
+  ]) {
+    assert.equal(sandbox.isDangerousCommand(c).dangerous, true, c);
+  }
+  for (const c of [
+    'del /s C:\\temp\\a.txt', 'del C:\\temp\\a.txt', 'del /q C:\\temp\\a.txt',
+    'rd /s /q C:\\temp\\dir', 'del /s C:\\temp\\*', 'rd /s C:\\temp'
+  ]) {
+    assert.equal(sandbox.isDangerousCommand(c).dangerous, false, c);
+  }
 });

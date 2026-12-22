@@ -202,8 +202,9 @@ async function runOpenAI(userMessage, hooks) {
 
       if (toolCalls.length > 0) {
         msg.tool_calls = toolCalls;
-        // 规范化：有 tool_calls 时 content 必须是 null
-        msg.content = null;
+        // OpenAI 允许 content 与 tool_calls 共存：保留模型调用工具前的说明文字，
+        // 否则下一轮历史里只剩工具调用，模型会忘记自己刚说过的计划。
+        msg.content = finalText || null;
         // 推理续传：DeepSeek reasoner 等要求工具回合回传 reasoning_content；
         // 带思考内容的助手消息原样保留，模型才能接着上一段推理继续。
         if (reasoningContent) msg.reasoning_content = reasoningContent;
@@ -615,7 +616,7 @@ async function runResponses(userMessage, hooks) {
       if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: r.usage && r.usage.inputTokens || 0, outputTokens: r.usage && r.usage.outputTokens || 0, cachedTokens: r.usage && r.usage.cachedTokens || 0 });
       const toolCalls = r.toolCalls || [];
       if (r.text) combinedText += r.text;
-      const msg = { role: 'assistant', content: toolCalls.length ? null : (r.text || null) };
+      const msg = { role: 'assistant', content: r.text || null };
       if (toolCalls.length) msg.tool_calls = toolCalls;
       const hasText = typeof msg.content === 'string' && msg.content.trim() !== '';
       if (hasText || toolCalls.length) this.messages.push(msg);
