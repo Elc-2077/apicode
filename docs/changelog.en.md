@@ -1,4 +1,4 @@
-## v1.20.6 Leaner architecture & UX (tool profiles / notify-only updates / core success benchmarks)
+## v1.20.7 Leaner architecture & UX (tool profiles / notify-only updates / core success benchmarks)
 
 - **Cleanup & slimmer dependencies**: removed legacy UI files (`repl-ui.js`, `repl-scroll-ui.js`, `repl-engine.js`, `splash.js`, `splash-voice.js`) and unused `blessed` / `blessed-contrib` / `commander` / `http-proxy` dependencies; terminal UI now uses `terminal-kit` only
 - **Fewer tools by default**: the model sees only 9 core tools (read / write / edit / search / shell / sub-agent); browser, voice, computer control, Git, web search and more are opt-in via `toolProfile: "full"` or `enabledTools`, while MCP and plugin tools are always available
@@ -6,6 +6,7 @@
 - **Core success rate**: `edit_file` now uses `applyEdit` — fixes CRLF files matching but not replacing, aligns fuzzy-match indentation line by line and guards identifier boundaries; Anthropic cache breakpoints land on the last non-thinking block; new `npm run bench` (19 real open-source-style edit cases + multi-turn cache prefix stability)
 - **Open-source trust**: startup only checks and notifies (`apicode update` for manual updates); no silent background downloads or installs
 - **One-screen README**: trimmed to 47 lines with a 15-second demo GIF (`docs/demo.gif`); all details live in `docs/`
+- **Security & reliability**: bumped `lodash` to 4.18.1 (`npm audit` reports 0 vulnerabilities) and added `.gitattributes` to enforce LF line endings; fixed a Windows AppContainer race where concurrent `icacls` grants could drop each other's ACEs; CI now reports failing tests as annotations
 
 ## What's new in v1.20.6 (Semantic vector index for large repos · cross-file understanding)
 
