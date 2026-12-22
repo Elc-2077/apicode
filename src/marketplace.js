@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const trust = require('./marketplace-integrity');
 
 // 插件市场就在 apicode 仓库的 marketplace/ 目录（由社区开发者维护，提交只落在 marketplace/ 下，不碰 agent 本体）
 const DEFAULT_INDEX_URL = 'https://raw.githubusercontent.com/Elc-2077/apicode/main/marketplace/index.json';
@@ -196,6 +197,59 @@ function isMarketplaceRef(source) {
   return /^(marketplace|hub|mp):/i.test(String(source || '').trim());
 }
 
+function sanitizeSkillDirName(name) {
+  return String(name || '').replace(/[^a-zA-Z0-9._\-\u4e00-\u9fff]+/g, '-');
+}
+
+/** 安装前预览：目标目录、每个文件的大小 / 哈希 / 与现有文件的差异（new / modified / unchanged） */
+function buildInstallPreview(item, type, downloaded, opts = {}, meta = {}) {
+  const rawName = type === 'skill' ? (meta.skillName || item.name) : item.name;
+  const targetName = type === 'skill' ? sanitizeSkillDirName(rawName) : String(rawName).replace(/[^a-zA-Z0-9._\-]/g, '-');
+  const targetRoot = type === 'skill'
+    ? (opts.global ? userSkillsDir() : projectSkillsDir(opts.rootDir))
+    : (opts.global ? userPluginsDir() : projectPluginsDir(opts.rootDir));
+  const targetDir = path.join(targetRoot, targetName);
+  const integ = item.integrity && typeof item.integrity === 'object' ? item.integrity : {};
+  const files = Object.keys(downloaded).sort().map((rel) => {
+    const buf = downloaded[rel];
+    const existingPath = path.join(targetDir, rel);
+    let changed = 'new';
+    if (fs.existsSync(existingPath)) {
+      try { changed = fs.readFileSync(existingPath).equals(buf) ? 'unchanged' : 'modified'; } catch (e) { changed = 'modified'; }
+    }
+    return { rel, bytes: buf.length, integrity: integ[rel] || '', changed };
+  });
+  let existingVersion = '';
+  let existing = false;
+  if (type === 'plugin') {
+    const m = readPluginManifest(targetDir);
+    if (m) { existing = true; existingVersion = String(m.version || ''); }
+  } else if (fs.existsSync(path.join(targetDir, 'SKILL.md'))) {
+    existing = true;
+  }
+  return {
+    type, name: item.name, version: item.version || '', author: item.author || '',
+    signed: !!meta.signed, signatureKeyId: meta.keyId || '',
+    targetDir, targetScope: opts.global ? 'global' : 'project',
+    existing, existingVersion, files
+  };
+}
+
+/** 把预览整理成终端可读的几行文本 */
+function formatInstallPreview(p) {
+  const kind = p.type === 'skill' ? '技能' : '插件';
+  const scope = p.targetScope === 'global' ? '全局' : '当前项目';
+  const lines = [];
+  lines.push(`${kind} ${p.name}${p.version ? '@' + p.version : ''}${p.author ? '（作者 ' + p.author + '）' : ''} → ${scope}：${p.targetDir}`);
+  const mark = { new: '+', modified: '~', unchanged: '=' };
+  const counts = { new: 0, modified: 0, unchanged: 0 };
+  const parts = p.files.map((f) => { counts[f.changed] = (counts[f.changed] || 0) + 1; return `${mark[f.changed] || '?'} ${f.rel} (${f.bytes}B)`; });
+  lines.push(`文件 ${p.files.length} 个：新增 ${counts.new || 0} · 修改 ${counts.modified || 0} · 不变 ${counts.unchanged || 0}` + (p.existing && p.existingVersion ? ` · 已装版本 ${p.existingVersion}` : ''));
+  lines.push(`完整性 SHA-256：${p.files.every(f => trust.isValidIntegrity(f.integrity)) ? '已校验通过' : '未校验'} · 签名：${p.signed ? '有效（' + p.signatureKeyId + '）' : '未签名'}`);
+  if (parts.length) lines.push('  ' + parts.join('  '));
+  return lines;
+}
+
 /** 从市场目录下载并安装（插件或技能） */
 async function installFromCatalog(item, opts = {}) {
   if (!item || !item.name) return { ok: false, error: '市场条目缺少 name' };
@@ -211,22 +265,67 @@ async function installFromCatalog(item, opts = {}) {
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apicode-catalog-'));
   try {
+    const downloaded = {};
     for (const rel of files) {
       const r = String(rel).replace(/\\/g, '/');
       if (r.includes('..') || r.startsWith('/') || /^[a-z]+:/i.test(r)) throw new Error('文件路径非法：' + r);
+      if (Object.prototype.hasOwnProperty.call(downloaded, r)) throw new Error('文件路径重复：' + r);
       const url = baseUrl + relDir.split('/').map(encodeURIComponent).join('/') + '/' + r.split('/').map(encodeURIComponent).join('/');
       const res = await fetchImpl(url, { headers: { 'User-Agent': 'apicode-cli' }, signal: AbortSignal.timeout(opts.timeoutMs || 20000) });
       if (!res.ok) throw new Error('下载 ' + r + ' 失败：HTTP ' + res.status);
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length > 2 * 1024 * 1024) throw new Error('文件过大：' + r);
+      downloaded[r] = buf;
       const dest = path.join(tmp, r);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, buf);
     }
+
+    // 1) 哈希白名单：逐文件比对 index.json 里的 SHA-256（缺失或篡改都拒绝；
+    //    只有显式 allowUnverified 才允许没有哈希的旧条目，哈希不匹配永远拒绝）
+    const integrityRes = trust.verifyIntegrity(item, downloaded);
+    if (!integrityRes.ok) {
+      if (!(integrityRes.missing && opts.allowUnverified === true)) {
+        const hint = integrityRes.missing ? '；如确认信任该来源，可显式传 --allow-unverified' : '';
+        throw new Error('完整性校验失败：' + integrityRes.errors.join('；') + hint);
+      }
+    }
+
+    // 2) 发布者签名（条目带 signature 时必须由受信任公钥验证通过）
+    const sigRes = trust.verifySignature(type, item, trust.loadTrustedKeys(opts));
+    if (!sigRes.ok) throw new Error('签名校验失败：' + sigRes.error);
+    if (opts.requireSignature && !sigRes.signed) throw new Error('该来源要求发布者签名，但条目没有 signature');
+
+    // 3) 清单与索引一致（防止索引把名称/版本指向另一份 payload）
+    if (type === 'plugin') {
+      const mf = readPluginManifest(tmp);
+      if (!mf) throw new Error('插件缺少 apicode-plugin.json');
+      if (String(mf.name) !== String(item.name)) throw new Error(`插件清单 name（${mf.name}）与市场索引（${item.name}）不一致`);
+      if (item.version && mf.version && String(mf.version) !== String(item.version)) throw new Error(`插件清单 version（${mf.version}）与市场索引（${item.version}）不一致`);
+    } else {
+      const skName = skillNameOf(tmp);
+      if (skName && item.name && skName.toLowerCase() !== String(item.name).toLowerCase()) throw new Error(`SKILL.md 的 name（${skName}）与市场索引（${item.name}）不一致`);
+    }
+
+    // 4) 安装前预览 + 确认（opts.confirm 可返回 false / {ok:false} 取消）
+    const preview = buildInstallPreview(item, type, downloaded, opts, { signed: !!sigRes.signed, keyId: sigRes.keyId, skillName: type === 'skill' ? skillNameOf(tmp) : '' });
+    if (typeof opts.onPreview === 'function') { try { opts.onPreview(preview); } catch (e) { /* 预览回调失败不影响安装 */ } }
+    if (typeof opts.confirm === 'function') {
+      const answer = await opts.confirm(preview);
+      if (answer === false || (answer && answer.ok === false)) {
+        return { ok: false, cancelled: true, error: '已取消安装', preview };
+      }
+    }
+
     const r = type === 'skill'
       ? installSkill(tmp, { rootDir: opts.rootDir, global: opts.global })
       : installPlugin(tmp, { rootDir: opts.rootDir, global: opts.global });
-    if (r.ok) return Object.assign(r, { name: item.name, version: item.version || '', type });
+    if (r.ok) {
+      return Object.assign(r, {
+        name: item.name, version: item.version || '', type, preview,
+        integrity: integrityRes.ok, signed: !!sigRes.signed, signatureKeyId: sigRes.keyId || ''
+      });
+    }
     return r;
   } catch (e) {
     return { ok: false, error: String(e && e.message || e) };
@@ -398,5 +497,6 @@ module.exports = {
   fetchIndex, searchCatalog, prepareSource, findSkillDirs, installSkill, removeSkill, listInstalledSkills,
   readPluginManifest, loadPlugins, installPlugin, removePlugin,
   rawBaseFromIndexUrl, isMarketplaceRef, installFromCatalog, installFromMarketplace,
+  buildInstallPreview, formatInstallPreview, sanitizeSkillDirName,
   readPluginState, writePluginState, isPluginEnabled, setPluginEnabled, pluginsStateFile, indexUrl
 };

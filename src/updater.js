@@ -1,11 +1,12 @@
 /**
- * 自动检查更新 + 后台自动下载安装
+ * 检查更新（默认只提示，不静默安装）
  *
  * 流程：
  *  1. 启动后异步读取 npm registry 上 api-code-cli 的最新版本（不阻塞界面）；
- *  2. 比较版本号，只有发现更高版本才提示并后台执行 `npm install -g api-code-cli@latest`；
- *  3. 检查结果和安装状态写入 ~/.api-usage-tracker/update-state.json，默认 24 小时内不重复检查；
- *  4. 可用环境变量 APICODE_NO_AUTO_UPDATE=1 或 config.json 的 autoUpdate=false 关闭；
+ *  2. 比较版本号，发现更高版本时只提示「运行 apicode update 手动更新」，绝不后台下载或安装；
+ *  3. 显式传入 autoInstall: true（例如 `apicode update`）时才下载 tarball、校验 SRI / provenance 后安装；
+ *  4. 检查结果写入 ~/.api-usage-tracker/update-state.json，默认 24 小时内不重复检查；
+ *  5. 可用环境变量 APICODE_NO_AUTO_UPDATE=1 或 config.json 的 autoUpdate=false 关闭检查；
  *     可用 APICODE_UPDATE_REGISTRY 指定 registry。
  */
 
@@ -250,7 +251,8 @@ function installLatest(opts = {}) {
 }
 
 /**
- * 检查更新；发现新版本时后台自动下载安装。
+ * 检查更新。默认只提示用户手动更新（notify），不下载、不安装；
+ * 仅当 opts.autoInstall === true 时才在后台下载校验并安装。
  * 所有外部依赖（fetchLatest/install/notify/now/stateFile）都可注入，方便测试。
  */
 async function checkAndAutoUpdate(opts = {}) {
@@ -292,7 +294,16 @@ async function checkAndAutoUpdate(opts = {}) {
     return { ok: true, latestVersion: latest, currentVersion, updateAvailable: false, updated: false, state };
   }
 
-  notify(`发现新版本 v${latest}（当前 v${currentVersion}），正在后台自动下载更新…`);
+  // 默认：只提示，不静默下载/安装（用户可运行 apicode update 手动更新）
+  if (opts.autoInstall !== true) {
+    state.notifiedVersion = latest;
+    state.notifiedAt = now;
+    saveUpdateState(state, stateFile);
+    notify(`发现新版本 v${latest}（当前 v${currentVersion}），请运行 apicode update 手动更新`);
+    return { ok: true, latestVersion: latest, currentVersion, updateAvailable: true, updated: false, notified: true, state };
+  }
+
+  notify(`发现新版本 v${latest}（当前 v${currentVersion}），正在后台下载并校验更新…`);
   state.installing = true;
   state.installingAt = now;
   saveUpdateState(state, stateFile);
@@ -339,7 +350,7 @@ async function checkAndAutoUpdate(opts = {}) {
 function startAutoUpdate(opts = {}) {
   try {
     return checkAndAutoUpdate(opts).catch((e) => {
-      try { if (typeof opts.notify === 'function') opts.notify(`自动更新出错：${(e && e.message) || e}`); } catch (_) { /* ignore */ }
+      try { if (typeof opts.notify === 'function') opts.notify(`检查更新出错：${(e && e.message) || e}`); } catch (_) { /* ignore */ }
       return { ok: false, error: String((e && e.message) || e) };
     });
   } catch (e) {

@@ -330,7 +330,7 @@ test('marketplace: 从目录索引安装插件与技能（installFromCatalog / i
   // marketplace:<name> 快捷安装（全局）
   const globalDir = tmpDir();
   const prevHome = process.env.APICODE_TEST_HOME;
-  const r2 = await mk.installPlugin('marketplace:hello-world', { rootDir: root, indexUrl, fetchImpl: impl, type: 'plugin', config: { marketplaceIndex: indexUrl } });
+  const r2 = await mk.installPlugin('marketplace:hello-world', { rootDir: root, indexUrl, fetchImpl: impl, cacheFile, type: 'plugin', config: { marketplaceIndex: indexUrl } });
   assert.equal(r2.ok, true, r2.error);
   // 不存在的名称
   const r3 = await mk.installFromMarketplace('no-such-plugin', { indexUrl, fetchImpl: impl, rootDir: root });
@@ -541,9 +541,10 @@ test('cli-extras: plugin 子命令包含 enable/disable/publish，hub 顶层命�
   assert.match(src, /sub === 'publish'/);
   assert.match(src, /sub === 'enable'/);
   const cli = fs.readFileSync(path.join(ROOT, 'bin', 'cli.js'), 'utf8');
+  const cmds = fs.readFileSync(path.join(ROOT, 'src', 'cli', 'commands.js'), 'utf8');
   assert.match(cli, /args\[0\] === '-hub'/);
-  assert.match(cli, /case '\/hub'/);
-  assert.match(cli, /case '\/plugin'/);
-  assert.match(cli, /\{ cmd: '\/hub'/);
-  assert.match(cli, /\{ cmd: '\/plugin'/);
+  assert.match(cmds, /case '\/hub'/);
+  assert.match(cmds, /case '\/plugin'/);
+  assert.match(cmds, /\{ cmd: '\/hub'/);
+  assert.match(cmds, /\{ cmd: '\/plugin'/);
 });

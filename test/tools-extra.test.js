@@ -51,15 +51,26 @@ test('tools-extra: todo_write 更新 ctx 状态', async () => {
 
 test('tools-extra: remember / memory_search', async () => {
   const rootDir = tmpDir();
-  const ctx = { rootDir, sessionState: { memoryNotes: [] } };
-  const r = await extra.runExtraTool('remember', { text: '项目用 node:test', scope: 'project' }, ctx);
-  assert.ok(r.includes('已记住'));
-  assert.ok(fs.existsSync(path.join(rootDir, '.apicode', 'memory.md')));
-  assert.strictEqual(ctx.sessionState.memoryNotes.length, 1);
-  const s = await extra.runExtraTool('memory_search', { query: 'node:test' }, ctx);
-  assert.ok(s.includes('项目用 node:test'));
-  const s2 = await extra.runExtraTool('memory_search', { query: '不存在的词xyz' }, ctx);
-  assert.ok(s2.includes('未找到'));
+  // 隔离全局记忆目录，避免开发者本机 ~/.api-usage-tracker/memory.md 干扰语义检索结果
+  const fakeHome = tmpDir('apicode-home-');
+  const prev = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+  process.env.USERPROFILE = fakeHome;
+  process.env.HOME = fakeHome;
+  try {
+    const ctx = { rootDir, sessionState: { memoryNotes: [] } };
+    const r = await extra.runExtraTool('remember', { text: '项目用 node:test', scope: 'project' }, ctx);
+    assert.ok(r.includes('已记住'));
+    assert.ok(fs.existsSync(path.join(rootDir, '.apicode', 'memory.md')));
+    assert.strictEqual(ctx.sessionState.memoryNotes.length, 1);
+    const s = await extra.runExtraTool('memory_search', { query: 'node:test' }, ctx);
+    assert.ok(s.includes('项目用 node:test'));
+    const s2 = await extra.runExtraTool('memory_search', { query: '不存在的词xyz' }, ctx);
+    assert.ok(s2.includes('未找到'));
+  } finally {
+    for (const k of ['USERPROFILE', 'HOME']) {
+      if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k];
+    }
+  }
 });
 
 test('tools-extra: task 调用 ctx.runSubagent', async () => {

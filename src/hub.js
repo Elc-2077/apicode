@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const mk = require('./marketplace');
+const trust = require('./marketplace-integrity');
 
 const DEFAULT_BASE = 'main';
 const IGNORE_PUBLISH = new Set(['node_modules', '.git', '.svn', '.hg', 'dist', 'build', '.DS_Store', 'Thumbs.db']);
@@ -209,12 +210,22 @@ async function hubPublish(dir, opts = {}) {
       const blob = await gh('POST', `/repos/${repo}/git/blobs`, Object.assign({}, api, { body: { content: fs.readFileSync(f.full).toString('base64'), encoding: 'base64' } }));
       tree.push({ path: `${basePath}/${subdir}/${f.rel}`, mode: '100644', type: 'blob', sha: blob.sha });
     }
+    // 逐文件 SHA-256 哈希白名单（安装端强制校验）
+    const integrity = trust.computeIntegrity(localFiles.map(f => ({ rel: f.rel, full: f.full })));
     const entry = {
       name, version: info.version, description: info.description,
       author: opts.author || info.author || '', tags: info.tags || [],
-      path: subdir, files: localFiles.map(f => f.rel),
+      path: subdir, files: localFiles.map(f => f.rel), integrity,
       updatedAt: new Date().toISOString()
     };
+    // 可选发布者签名：opts.signingKey / APICODE_SIGNING_KEY（PEM 或文件路径）+ APICODE_SIGNING_KEY_ID
+    const signing = opts.signingKey
+      ? { key: opts.signingKey, keyId: opts.signingKeyId || opts.keyId || 'default' }
+      : trust.signingConfig();
+    if (signing) {
+      try { entry.signature = trust.signEntry(type, entry, signing.key, signing.keyId); }
+      catch (e) { return { ok: false, error: '签名失败：' + (e && e.message || e) }; }
+    }
     const key = type === 'plugin' ? 'plugins' : 'skills';
     const prevIdx = index[key].findIndex(it => it && String(it.name).toLowerCase() === name.toLowerCase());
     if (prevIdx >= 0) index[key][prevIdx] = entry; else index[key].push(entry);
@@ -323,6 +334,28 @@ function installedSummary(rootDir) {
 
 /* ───────────────────────── 交互式 CLI（apicode hub / apicode -hub） ───────────────────────── */
 
+/** 终端 [y/N] 确认（仅 TTY 下调用） */
+function promptYesNo(io, question) {
+  const readline = require('readline');
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; try { rl.close(); } catch (e) { /* ignore */ } resolve(v); };
+    const rl = readline.createInterface({ input: io.stdin, output: io.stdout, terminal: !!(io.stdin.isTTY && io.stdout.isTTY) });
+    rl.once('close', () => finish(false));
+    rl.question(question, (a) => finish(/^y(es)?$/i.test(String(a).trim())));
+  });
+}
+
+const makePreviewInstall = (baseOpts) => async (it, o) => {
+  let preview = null;
+  const r = await hubInstall(it.name, Object.assign({}, baseOpts, {
+    type: it.type, global: !!(o && o.global),
+    confirm: async (p) => { preview = p; return false; }
+  }));
+  if (preview) return { ok: true, preview };
+  return { ok: false, error: (r && r.error) || '无法获取安装预览' };
+};
+
 function itemLabel(it) {
   const tag = it.type === 'skill' ? '技能' : '插件';
   return `[${tag}] ${it.name}${it.version ? '@' + it.version : ''}${it.description ? ' — ' + it.description : ''}`;
@@ -355,15 +388,37 @@ async function runHubCli(argv = [], opts = {}) {
   const type = typeIdx >= 0 ? argv[typeIdx + 1] : '';
   const filesIdx = argv.indexOf('--files');
   const files = filesIdx >= 0 && argv[filesIdx + 1] ? String(argv[filesIdx + 1]).split(',').map(s => s.trim()).filter(Boolean) : null;
+  const yes = argv.includes('--yes') || argv.includes('-y');
+  const allowUnverified = argv.includes('--allow-unverified');
+  const requireSignature = argv.includes('--require-signature');
+  const trustedIdx = argv.indexOf('--trusted-keys');
+  let trustedKeys;
+  if (trustedIdx >= 0 && argv[trustedIdx + 1]) {
+    try { trustedKeys = JSON.parse(fs.readFileSync(argv[trustedIdx + 1], 'utf8')); }
+    catch (e) { err('读取受信任公钥失败：' + (e && e.message || e)); return 1; }
+  }
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('-')) { if (argv[i] === '--type' || argv[i] === '--token' || argv[i] === '--repo' || argv[i] === '--branch' || argv[i] === '--files') i++; continue; }
+    if (argv[i].startsWith('-')) {
+      if (argv[i] === '--type' || argv[i] === '--token' || argv[i] === '--repo' || argv[i] === '--branch' || argv[i] === '--files' || argv[i] === '--trusted-keys') i++;
+      continue;
+    }
     positional.push(argv[i]);
   }
   const sub = (positional[0] || '').toLowerCase();
   const arg = positional.slice(1).join(' ');
   const rootDir = opts.rootDir || process.cwd();
-  const baseOpts = { config: opts.config, indexUrl: opts.indexUrl, fetchImpl: opts.fetchImpl, cacheFile: opts.cacheFile, rootDir, global, token: opts.token, repo: opts.repo, type: type || undefined };
+  const baseOpts = {
+    config: opts.config, indexUrl: opts.indexUrl, fetchImpl: opts.fetchImpl, cacheFile: opts.cacheFile,
+    rootDir, global, token: opts.token, repo: opts.repo, type: type || undefined,
+    allowUnverified, requireSignature, trustedKeys: trustedKeys || opts.trustedKeys
+  };
+
+  const printPreview = asJson ? null : (p) => { for (const line of mk.formatInstallPreview(p)) out(line); };
+  const confirmInstall = yes ? null : async (p) => {
+    if (!io.stdin.isTTY) return true;
+    return promptYesNo(io, '确认安装到' + (p.targetScope === 'global' ? '全局' : '当前项目') + '？[y/N] ');
+  };
 
   if (sub === 'list' || sub === 'search') {
     const r = await loadCatalog(Object.assign({}, baseOpts, { query: sub === 'search' ? arg : '', force }));
@@ -375,12 +430,12 @@ async function runHubCli(argv = [], opts = {}) {
     return 0;
   }
   if (sub === 'install' || sub === 'add') {
-    if (!arg) { err('用法：apicode hub install <名称> [--global] [--type plugin|skill]'); return 2; }
-    const r = await hubInstall(arg, baseOpts);
+    if (!arg) { err('用法：apicode hub install <名称> [--global] [--type plugin|skill] [--yes] [--allow-unverified] [--require-signature] [--trusted-keys <file>]'); return 2; }
+    const r = await hubInstall(arg, Object.assign({}, baseOpts, { onPreview: printPreview, confirm: confirmInstall }));
     if (asJson) out(JSON.stringify(r, null, 2));
-    else if (r.ok) out(`✅ 已安装${r.type === 'skill' ? '技能' : '插件'} ${r.name}${r.version ? '@' + r.version : ''}${r.dir ? ' → ' + r.dir : ''}${r.installed && r.installed[0] ? ' → ' + r.installed[0].dir : ''}`);
+    else if (r.ok) out(`✅ 已安装${r.type === 'skill' ? '技能' : '插件'} ${r.name}${r.version ? '@' + r.version : ''}${r.dir ? ' → ' + r.dir : ''}${r.installed && r.installed[0] ? ' → ' + r.installed[0].dir : ''}${r.signed ? '（签名已验证）' : ''}`);
     else err('安装失败：' + r.error);
-    return r.ok ? 0 : 1;
+    return r.ok ? 0 : (r.cancelled ? 1 : 1);
   }
   if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
     if (!arg) { err('用法：apicode hub remove <名称>'); return 2; }
@@ -427,6 +482,7 @@ async function runHubCli(argv = [], opts = {}) {
       out: io.stdout, inp: io.stdin, altScreen: true, type: type || undefined,
       loadCatalog: (o) => loadCatalog(Object.assign({}, baseOpts, { type: undefined, query: '', force: o && o.force === true })),
       install: (it, o) => hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type, global: !!(o && o.global) })),
+      previewInstall: makePreviewInstall(baseOpts),
       uninstall: (it) => hubUninstall(it.name, baseOpts),
       getInstalled: () => installedNames(rootDir),
       fetchCommit: (it) => fetchCommitInfo(it, { token: resolveToken(opts) }),
@@ -496,8 +552,12 @@ async function hubInteractiveLoop(io, baseOpts, rootDir) {
     if (/^\d+$/.test(cmd)) {
       const it = pickItem(cmd);
       if (!it) { out('编号超出范围'); continue; }
-      const r = await hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type }));
-      out(r.ok ? `✅ 已安装 ${it.name}${it.type === 'plugin' ? '（已启用，下次对话/重启生效；/plugin 可管理）' : ''}` : '❌ 安装失败：' + r.error);
+      const r = await hubInstall(it.name, Object.assign({}, baseOpts, {
+        type: it.type,
+        onPreview: (p) => { for (const l of mk.formatInstallPreview(p)) out(l); },
+        confirm: async (p) => /^(y|yes)$/i.test(String(await ask('确认安装到 ' + (p.targetScope === 'global' ? '全局' : '当前项目') + '？[y/N] ')).trim())
+      }));
+      out(r.ok ? `✅ 已安装 ${it.name}${it.type === 'plugin' ? '（已启用，下次对话/重启生效；/plugin 可管理）' : ''}` : (r.cancelled ? '已取消安装' : '❌ 安装失败：' + r.error));
       continue;
     }
     if (cmd === 'd' || cmd === 'detail' || cmd === 'info') {
@@ -534,8 +594,12 @@ async function hubInteractiveLoop(io, baseOpts, rootDir) {
     if (cmd === 'i' || cmd === 'install') {
       if (!arg) { out('用法：i <名称>'); continue; }
       const it = items.find(x => String(x.name).toLowerCase() === arg.toLowerCase());
-      const r = await hubInstall(arg, Object.assign({}, baseOpts, { type: it ? it.type : baseOpts.type }));
-      out(r.ok ? `✅ 已安装 ${arg}` : '❌ 安装失败：' + r.error);
+      const r = await hubInstall(arg, Object.assign({}, baseOpts, {
+        type: it ? it.type : baseOpts.type,
+        onPreview: (p) => { for (const l of mk.formatInstallPreview(p)) out(l); },
+        confirm: async (p) => /^(y|yes)$/i.test(String(await ask('确认安装到 ' + (p.targetScope === 'global' ? '全局' : '当前项目') + '？[y/N] ')).trim())
+      }));
+      out(r.ok ? `✅ 已安装 ${arg}` : (r.cancelled ? '已取消安装' : '❌ 安装失败：' + r.error));
       continue;
     }
     out('未知命令。输入编号安装，或 d/s/t/r/l/u/p/q。');
@@ -597,8 +661,19 @@ async function runHubForUI(ui, opts = {}) {
       continue;
     }
     const global = action.id === 'install:global';
-    const res = await hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type, global }));
-    if (res.ok) ui.showInfo(`✅ 已安装${it.type === 'skill' ? '技能' : '插件'} ${it.name}${it.version ? '@' + it.version : ''}${it.type === 'plugin' ? '（已启用；下次启动生效，/plugin 可立即加载）' : ''}`);
+    const res = await hubInstall(it.name, Object.assign({}, baseOpts, {
+      type: it.type, global,
+      onPreview: (p) => { for (const l of mk.formatInstallPreview(p)) ui.print(chalkLine(l)); },
+      confirm: typeof ui.confirm === 'function'
+        ? async (p) => {
+            const lines = mk.formatInstallPreview(p);
+            const choice = await ui.confirm({ name: `安装 ${it.name}${it.version ? '@' + it.version : ''}（${global ? '全局' : '当前项目'}）`, preview: lines.slice(0, 3).join('\n') });
+            return choice === 'y' || choice === 'a';
+          }
+        : null
+    }));
+    if (res.ok) ui.showInfo(`✅ 已安装${it.type === 'skill' ? '技能' : '插件'} ${it.name}${it.version ? '@' + it.version : ''}${res.signed ? '（签名已验证）' : ''}${it.type === 'plugin' ? '（已启用；下次启动生效，/plugin 可立即加载）' : ''}`);
+    else if (res.cancelled) ui.showInfo('已取消安装');
     else ui.showError('安装失败：' + res.error);
   }
 }
@@ -625,6 +700,7 @@ async function runHubFullscreen(ui, opts = {}) {
     return await hubUi.playHub({
       out, inp, altScreen: false, type: opts.type || undefined,
       loadCatalog: (o) => loadCatalog(Object.assign({}, baseOpts, { force: o && o.force === true })),
+      previewInstall: makePreviewInstall(baseOpts),
       install: async (it, o) => {
         const r = await hubInstall(it.name, Object.assign({}, baseOpts, { type: it.type, global: !!(o && o.global) }));
         if (r && r.ok && it.type !== 'skill') reloadEnginePlugins(opts.engine);

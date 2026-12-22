@@ -85,7 +85,7 @@ test('updater: downloadVerifiedTarball 校验通过才落盘，失败抛错', as
   }), /为空/);
 });
 
-test('updater: checkAndAutoUpdate 下载校验通过才调用安装；校验失败不安装', async () => {
+test('updater: checkAndAutoUpdate 默认只提示不安装；autoInstall=true 时校验通过才安装', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apicode-upd-state-'));
   const stateFile = path.join(dir, 'state.json');
   const buf = Buffer.from('release tarball 1.2.0');
@@ -100,9 +100,27 @@ test('updater: checkAndAutoUpdate 下载校验通过才调用安装；校验失�
   };
 
   // 正常：先校验再安装（注入 install 捕获参数）
+  // 默认（不传 autoInstall）：只提示用户手动更新，不下载、不安装
+  let dlCalled = 0;
+  const rNotify = await updater.checkAndAutoUpdate(Object.assign({}, base, {
+    stateFile: path.join(dir, 'state-notify.json'), now: 1000000, force: true,
+    downloadTarball: async () => { dlCalled++; return buf; },
+    install: async () => { dlCalled++; return { ok: true }; }
+  }));
+  assert.strictEqual(rNotify.ok, true);
+  assert.strictEqual(rNotify.updateAvailable, true);
+  assert.strictEqual(rNotify.updated, false);
+  assert.strictEqual(rNotify.notified, true);
+  assert.strictEqual(dlCalled, 0, '默认不应下载或安装');
+  assert.ok(notes.some(m => /v1\.2\.0/.test(m) && /apicode update/.test(m)), notes.join('|'));
+  const stNotify = JSON.parse(fs.readFileSync(path.join(dir, 'state-notify.json'), 'utf8'));
+  assert.strictEqual(stNotify.notifiedVersion, '1.2.0');
+  assert.ok(!stNotify.installedVersion);
+
+  // 显式 autoInstall=true：先校验再安装（注入 install 捕获参数）
   let installedWith = null;
   const r = await updater.checkAndAutoUpdate(Object.assign({}, base, {
-    now: 1000000, force: true,
+    now: 1000000, force: true, autoInstall: true,
     install: async (v) => { installedWith = v; return { ok: true }; }
   }));
   assert.strictEqual(r.ok, true);
@@ -115,7 +133,7 @@ test('updater: checkAndAutoUpdate 下载校验通过才调用安装；校验失�
   const stateFile2 = path.join(dir, 'state2.json');
   let called = 0;
   const r2 = await updater.checkAndAutoUpdate(Object.assign({}, base, {
-    stateFile: stateFile2, now: 1000000, force: true,
+    stateFile: stateFile2, now: 1000000, force: true, autoInstall: true,
     downloadTarball: async () => Buffer.from('tampered'),
     install: async () => { called++; return { ok: true }; }
   }));
@@ -127,7 +145,7 @@ test('updater: checkAndAutoUpdate 下载校验通过才调用安装；校验失�
   // 已是最新：不下载不安装
   let called2 = 0;
   const r3 = await updater.checkAndAutoUpdate(Object.assign({}, base, {
-    stateFile: path.join(dir, 'state3.json'), now: 2000000, force: true,
+    stateFile: path.join(dir, 'state3.json'), now: 2000000, force: true, autoInstall: true,
     fetchLatest: async () => '1.1.0',
     install: async () => { called2++; return { ok: true }; }
   }));

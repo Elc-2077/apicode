@@ -109,7 +109,10 @@ class REPLAgentEngine {
       inlineImages: c.inlineImages === true,
       autoMemory: c.autoMemory,
       audio: c.audio,
-      lspAutoInstall: c.lspAutoInstall
+      lspAutoInstall: c.lspAutoInstall,
+      // 默认只暴露核心工具；toolProfile: 'full' 或 enabledTools 按需启用其余工具
+      toolProfile: c.toolProfile,
+      enabledTools: c.enabledTools
     };
   }
 

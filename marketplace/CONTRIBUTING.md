@@ -52,11 +52,24 @@ description: 一句话说明什么时候使用这个技能
   "author": "你的名字或 GitHub 用户名",
   "tags": ["关键词"],
   "path": "plugins/my-plugin",
-  "files": ["apicode-plugin.json", "index.js", "README.md"]
+  "files": ["apicode-plugin.json", "index.js", "README.md"],
+  "integrity": {
+    "apicode-plugin.json": "sha256-<base64>",
+    "index.js": "sha256-<base64>",
+    "README.md": "sha256-<base64>"
+  }
 }
 ```
 
 `files` 必须列出目录里所有需要下发给 CLI 的文件（相对插件目录），且必须包含 `apicode-plugin.json` 与入口文件。技能条目结构相同，`path` 为 `skills/<name>`，`files` 必须包含 `SKILL.md`。
+
+- `integrity` **必填**：与 `files` 一一对应的逐文件 SHA-256（SRI 格式 `sha256-<base64>`），必须与磁盘上的实际内容一致，否则校验脚本失败。推荐直接用 `apicode hub publish ./my-plugin` 自动生成；手动维护时可运行：
+
+  ```bash
+  node -e "const t=require('./src/marketplace-integrity'),fs=require('fs');const d='marketplace/plugins/my-plugin';const files=fs.readdirSync(d).filter(f=>fs.statSync(d+'/'+f).isFile());console.log(JSON.stringify(t.computeIntegrity(files.map(rel=>({rel,full:d+'/'+rel}))),null,2))"
+  ```
+
+- `signature`（可选）：`{ "alg": "ed25519", "keyId": "...", "value": "<base64>" }`，对规范载荷（类型 / 名称 / 版本 / 路径 / 排序后的文件哈希）签名。发布时设置 `APICODE_SIGNING_KEY`（PEM 私钥内容或文件路径）与 `APICODE_SIGNING_KEY_ID` 即可自动签名；对应公钥需登记到 `marketplace/trusted-keys.json`（`{ "schemaVersion": 1, "keys": [{ "keyId": "...", "publicKey": "-----BEGIN PUBLIC KEY-----..." }] }`），否则校验脚本与安装端都会拒绝。
 
 ## 提交
 
@@ -72,4 +85,7 @@ apicode hub publish ./my-plugin
 
 ```bash
 node scripts/validate-marketplace.js
+node scripts/validate-marketplace.js --require-signature   # CI 强制要求发布者签名时
 ```
+
+校验内容：结构 / 路径 / 文件存在性、`integrity` 与实际文件哈希一致、`signature`（若存在）可由 `trusted-keys.json` 验证、目录里每个插件 / 技能都已登记在 `index.json`。

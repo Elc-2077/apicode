@@ -1151,70 +1151,72 @@ async function checkSiteInCCSwitch(siteUrl) {
     return { found: false, recordCount: 0 };
   }
 
+  // 用纯 JS 的 sql.js 读取 cc-switch 数据库（不再依赖原生 better-sqlite3，
+  // 避免安装时编译原生模块、也避免两套 SQLite 行为不一致）
+  let db = null;
   try {
-    const Database = require('better-sqlite3');
+    const initSqlJs = require('sql.js');
+    const fs = require('fs');
     const path = require('path');
     const os = require('os');
 
     const dbPath = path.join(os.homedir(), '.cc-switch', 'cc-switch.db');
     console.log('[DEBUG] 数据库路径:', dbPath);
+    if (!fs.existsSync(dbPath)) {
+      console.log('[DEBUG] cc-switch 数据库不存在');
+      return { found: false, recordCount: 0 };
+    }
 
-    const db = new Database(dbPath, { readonly: true });
+    const SQL = await initSqlJs();
+    db = new SQL.Database(fs.readFileSync(dbPath));
+
+    // sql.js 没有 better-sqlite3 的 prepare().all()/get()，用 bind + step 取结果
+    const queryColumn = (sql, params) => {
+      const out = [];
+      const stmt = db.prepare(sql);
+      try {
+        if (params) stmt.bind(params);
+        while (stmt.step()) out.push(stmt.get()[0]);
+      } finally { stmt.free(); }
+      return out;
+    };
 
     // 1. 先在 provider_endpoints 中查找匹配的 provider_id
-    const providerStmt = db.prepare(`
-      SELECT provider_id
-      FROM provider_endpoints
-      WHERE url LIKE ?
-    `);
-
-    const providers = providerStmt.all(`%${siteUrl}%`);
-    const providerIds = providers.map(p => p.provider_id);
+    const providerIds = queryColumn(
+      'SELECT provider_id FROM provider_endpoints WHERE url LIKE ?',
+      [`%${siteUrl}%`]
+    ).filter(id => id != null);
     console.log('[DEBUG] 找到的 provider_ids:', providerIds.length);
 
     // 2. 如果找到了配置的 provider，统计其记录
     if (providerIds.length > 0) {
       const placeholders = providerIds.map(() => '?').join(',');
-      const countStmt = db.prepare(`
-        SELECT COUNT(*) as count
-        FROM proxy_request_logs
-        WHERE provider_id IN (${placeholders})
-      `);
-
-      const result = countStmt.get(...providerIds);
-      const count = result ? result.count : 0;
+      const rows = queryColumn(
+        `SELECT COUNT(*) FROM proxy_request_logs WHERE provider_id IN (${placeholders})`,
+        providerIds
+      );
+      const count = Number(rows[0]) || 0;
       console.log('[DEBUG] Provider 记录数:', count);
 
-      if (count > 0) {
-        db.close();
-        return { found: true, recordCount: count };
-      }
+      if (count > 0) return { found: true, recordCount: count };
     }
 
     // 3. 如果没有找到或记录为0，检查所有记录（包括 _session）
     console.log('[DEBUG] 检查所有记录...');
-    const totalStmt = db.prepare(`
-      SELECT COUNT(*) as count
-      FROM proxy_request_logs
-    `);
-
-    const totalResult = totalStmt.get();
-    const totalCount = totalResult ? totalResult.count : 0;
+    const totalRows = queryColumn('SELECT COUNT(*) FROM proxy_request_logs');
+    const totalCount = Number(totalRows[0]) || 0;
     console.log('[DEBUG] 总记录数:', totalCount);
 
-    db.close();
-
     // 如果有任何记录，就认为可以使用 ccswitch
-    const result = {
-      found: totalCount > 0,
-      recordCount: totalCount
-    };
+    const result = { found: totalCount > 0, recordCount: totalCount };
     console.log('[DEBUG] 最终返回:', result);
     return result;
   } catch (error) {
     console.error('[DEBUG] 查询 ccswitch 失败:', error.message);
     console.error('[DEBUG] 错误堆栈:', error.stack);
     return { found: false, recordCount: 0 };
+  } finally {
+    try { if (db) db.close(); } catch (e) { /* ignore */ }
   }
 }
 

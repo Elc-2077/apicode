@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "description": "edit_file 编辑精准度基准：真实开源 JS 代码风格（MIT）的典型编辑场景，含精确/空白/CRLF/歧义/边界用例",
+  "cases": [
+    {
+      "id": "exact-single-line",
+      "category": "exact",
+      "source": "express/lib/application.js (MIT) style",
+      "content": "app.listen = function listen() {\n  var server = http.createServer(this);\n  return server.listen.apply(server, arguments);\n};\n",
+      "old_string": "  return server.listen.apply(server, arguments);",
+      "new_string": "  return server.listen.apply(server, arguments); // bind",
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "app.listen = function listen() {\n  var server = http.createServer(this);\n  return server.listen.apply(server, arguments); // bind\n};\n"
+      }
+    },
+    {
+      "id": "whitespace-indent-4-vs-2",
+      "category": "whitespace",
+      "source": "lodash-style utility module (MIT)",
+      "content": "function debounce(func, wait) {\n    var timer;\n    return function () {\n        clearTimeout(timer);\n        timer = setTimeout(func, wait);\n    };\n}\n",
+      "old_string": "return function () {\n  clearTimeout(timer);\n  timer = setTimeout(func, wait);\n};",
+      "new_string": "return function () {\n  clearTimeout(timer);\n  timer = setTimeout(function () { func.apply(null, arguments); }, wait);\n};",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "function debounce(func, wait) {\n    var timer;\n    return function () {\n        clearTimeout(timer);\n        timer = setTimeout(function () { func.apply(null, arguments); }, wait);\n    };\n}\n"
+      }
+    },
+    {
+      "id": "whitespace-trailing-spaces",
+      "category": "whitespace",
+      "source": "axios-style request builder (MIT)",
+      "content": "function buildURL(url, params) {\n  const keys = Object.keys(params);\n  if (!keys.length) return url;\n  return url + '?' + keys.map(k => k + '=' + params[k]).join('&');\n}\n",
+      "old_string": "const keys = Object.keys(params);   \nif (!keys.length) return url;  ",
+      "new_string": "const keys = Object.keys(params).filter(k => params[k] != null);\nif (!keys.length) return url;",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "function buildURL(url, params) {\n  const keys = Object.keys(params).filter(k => params[k] != null);\n  if (!keys.length) return url;\n  return url + '?' + keys.map(k => k + '=' + params[k]).join('&');\n}\n"
+      }
+    },
+    {
+      "id": "whitespace-tabs-vs-spaces",
+      "category": "whitespace",
+      "source": "node-style callback helper (MIT)",
+      "content": "function once(fn) {\n\tlet called = false;\n\treturn function () {\n\t\tif (called) return;\n\t\tcalled = true;\n\t\treturn fn.apply(this, arguments);\n\t};\n}\n",
+      "old_string": "if (called) return;\ncalled = true;",
+      "new_string": "if (called) return undefined;\ncalled = true;",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "function once(fn) {\n\tlet called = false;\n\treturn function () {\n\t\tif (called) return undefined;\n\t\tcalled = true;\n\t\treturn fn.apply(this, arguments);\n\t};\n}\n"
+      }
+    },
+    {
+      "id": "crlf-file-lf-old",
+      "category": "crlf",
+      "source": "Windows-style config loader (MIT)",
+      "content": "const fs = require('fs');\r\nfunction loadConfig(file) {\r\n  return JSON.parse(fs.readFileSync(file, 'utf8'));\r\n}\r\n",
+      "old_string": "  return JSON.parse(fs.readFileSync(file, 'utf8'));",
+      "new_string": "  return JSON.parse(fs.readFileSync(file, 'utf8') || '{}');",
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "const fs = require('fs');\r\nfunction loadConfig(file) {\r\n  return JSON.parse(fs.readFileSync(file, 'utf8') || '{}');\r\n}\r\n"
+      }
+    },
+    {
+      "id": "crlf-fuzzy-multiline",
+      "category": "crlf",
+      "source": "Windows-style CLI helper (MIT)",
+      "content": "function parseArgs(argv) {\r\n    const out = {};\r\n    for (let i = 0; i < argv.length; i++) {\r\n        out[argv[i]] = argv[i + 1];\r\n    }\r\n    return out;\r\n}\r\n",
+      "old_string": "for (let i = 0; i < argv.length; i++) {\n  out[argv[i]] = argv[i + 1];\n}",
+      "new_string": "for (let i = 0; i < argv.length; i++) {\n  if (argv[i].startsWith('--')) out[argv[i]] = argv[i + 1];\n}",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "function parseArgs(argv) {\r\n    const out = {};\r\n    for (let i = 0; i < argv.length; i++) {\r\n        if (argv[i].startsWith('--')) out[argv[i]] = argv[i + 1];\r\n    }\r\n    return out;\r\n}\r\n"
+      }
+    },
+    {
+      "id": "ambiguous-exact",
+      "category": "error",
+      "source": "react-style render helper (MIT)",
+      "content": "function render(props) {\n  const id = props.id;\n  return id;\n}\nfunction render2(props) {\n  const id = props.id;\n  return id;\n}\n",
+      "old_string": "  return id;",
+      "new_string": "  return String(id);",
+      "expect": {
+        "ok": false,
+        "reason": "ambiguous",
+        "count": 2
+      }
+    },
+    {
+      "id": "replace-all-exact",
+      "category": "replace_all",
+      "source": "mocha-style helper (MIT)",
+      "content": "if (!done) return;\ndone = true;\nif (!done) return;\n",
+      "old_string": "if (!done) return;",
+      "new_string": "if (!done) return false;",
+      "options": {
+        "replaceAll": true
+      },
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "if (!done) return false;\ndone = true;\nif (!done) return false;\n"
+      }
+    },
+    {
+      "id": "replace-all-fuzzy",
+      "category": "replace_all",
+      "source": "eslint-style rule helper (MIT)",
+      "content": "const x  = 1;\nconst y = 2;\nconst z   = 1;\n",
+      "old_string": "= 1;",
+      "new_string": "= 10;",
+      "options": {
+        "replaceAll": true
+      },
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "const x  = 10;\nconst y = 2;\nconst z   = 10;\n"
+      }
+    },
+    {
+      "id": "not-found",
+      "category": "error",
+      "source": "webpack-style loader (MIT)",
+      "content": "module.exports = function (source) {\n  return source.replace(/foo/g, 'bar');\n};\n",
+      "old_string": "return source.replace(/baz/g, 'qux');",
+      "new_string": "return source;",
+      "expect": {
+        "ok": false,
+        "reason": "not-found"
+      }
+    },
+    {
+      "id": "boundary-not-inside-identifier",
+      "category": "boundary",
+      "source": "chalk-style color helper (MIT)",
+      "content": "const colorNames = ['red'];\nfunction paint(name) {\n  return colorNames.includes(name);\n}\n",
+      "old_string": "color(name)",
+      "new_string": "paint(name)",
+      "expect": {
+        "ok": false,
+        "reason": "not-found"
+      }
+    },
+    {
+      "id": "boundary-avoid-partial-word",
+      "category": "boundary",
+      "source": "commander-style option parser (MIT)",
+      "content": "const parse = require('./parse');\nconst parseArgs = require('./parse-args');\nparseArgs(['--help']);\n",
+      "old_string": "parse(['--help'])",
+      "new_string": "parse(['--version'])",
+      "expect": {
+        "ok": false,
+        "reason": "not-found"
+      }
+    },
+    {
+      "id": "blank-lines-diff",
+      "category": "whitespace",
+      "source": "koa-style middleware (MIT)",
+      "content": "function logger() {\n  return async function (ctx, next) {\n    const start = Date.now();\n\n    await next();\n\n    const ms = Date.now() - start;\n    ctx.set('X-Response-Time', ms + 'ms');\n  };\n}\n",
+      "old_string": "const start = Date.now();\nawait next();\nconst ms = Date.now() - start;",
+      "new_string": "const start = Date.now();\nawait next();\nconst ms = Date.now() - start;\nctx.state.ms = ms;",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "function logger() {\n  return async function (ctx, next) {\n    const start = Date.now();\n    await next();\n    const ms = Date.now() - start;\n    ctx.state.ms = ms;\n    ctx.set('X-Response-Time', ms + 'ms');\n  };\n}\n"
+      }
+    },
+    {
+      "id": "template-literal",
+      "category": "exact",
+      "source": "inquirer-style prompt renderer (MIT)",
+      "content": "function question(name, message) {\n  return `? ${name}: ${message}`;\n}\n",
+      "old_string": "  return `? ${name}: ${message}`;",
+      "new_string": "  return `? ${name}: ${message} `;",
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "function question(name, message) {\n  return `? ${name}: ${message} `;\n}\n"
+      }
+    },
+    {
+      "id": "unicode-chinese-comment",
+      "category": "exact",
+      "source": "Chinese-community OSS style (MIT)",
+      "content": "// 读取配置文件并合并默认值\nfunction load(file) {\n  return Object.assign({}, defaults, file);\n}\n",
+      "old_string": "// 读取配置文件并合并默认值",
+      "new_string": "// 读取配置文件并与默认值合并",
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "// 读取配置文件并与默认值合并\nfunction load(file) {\n  return Object.assign({}, defaults, file);\n}\n"
+      }
+    },
+    {
+      "id": "class-method-edit",
+      "category": "whitespace",
+      "source": "EventEmitter-style class (MIT)",
+      "content": "class Emitter {\n  constructor() {\n    this.listeners = {};\n  }\n  on(event, fn) {\n    (this.listeners[event] || (this.listeners[event] = [])).push(fn);\n    return this;\n  }\n}\n",
+      "old_string": "on(event, fn) {\n  (this.listeners[event] || (this.listeners[event] = [])).push(fn);\n  return this;\n}",
+      "new_string": "on(event, fn) {\n  if (!this.listeners[event]) this.listeners[event] = [];\n  this.listeners[event].push(fn);\n  return this;\n}",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "class Emitter {\n  constructor() {\n    this.listeners = {};\n  }\n  on(event, fn) {\n    if (!this.listeners[event]) this.listeners[event] = [];\n    this.listeners[event].push(fn);\n    return this;\n  }\n}\n"
+      }
+    },
+    {
+      "id": "arrow-function-edit",
+      "category": "exact",
+      "source": "redux-style reducer (MIT)",
+      "content": "const reducer = (state = 0, action) => {\n  switch (action.type) {\n    case 'INCREMENT':\n      return state + 1;\n    default:\n      return state;\n  }\n};\n",
+      "old_string": "      return state + 1;",
+      "new_string": "      return state + (action.by || 1);",
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "const reducer = (state = 0, action) => {\n  switch (action.type) {\n    case 'INCREMENT':\n      return state + (action.by || 1);\n    default:\n      return state;\n  }\n};\n"
+      }
+    },
+    {
+      "id": "large-block-edit",
+      "category": "exact",
+      "source": "yargs-style parser (MIT)",
+      "content": "function parseOptions(argv) {\n  const opts = { _: [] };\n  for (let i = 0; i < argv.length; i++) {\n    const arg = argv[i];\n    if (arg.startsWith('--')) {\n      const key = arg.slice(2);\n      opts[key] = argv[i + 1];\n      i++;\n    } else {\n      opts._.push(arg);\n    }\n  }\n  return opts;\n}\n",
+      "old_string": "  for (let i = 0; i < argv.length; i++) {\n    const arg = argv[i];\n    if (arg.startsWith('--')) {\n      const key = arg.slice(2);\n      opts[key] = argv[i + 1];\n      i++;\n    } else {\n      opts._.push(arg);\n    }\n  }",
+      "new_string": "  for (let i = 0; i < argv.length; i++) {\n    const arg = argv[i];\n    if (arg.startsWith('--')) {\n      const eq = arg.indexOf('=');\n      if (eq > 0) {\n        opts[arg.slice(2, eq)] = arg.slice(eq + 1);\n      } else {\n        opts[arg.slice(2)] = argv[++i];\n      }\n    } else {\n      opts._.push(arg);\n    }\n  }",
+      "expect": {
+        "ok": true,
+        "strategy": "exact",
+        "content": "function parseOptions(argv) {\n  const opts = { _: [] };\n  for (let i = 0; i < argv.length; i++) {\n    const arg = argv[i];\n    if (arg.startsWith('--')) {\n      const eq = arg.indexOf('=');\n      if (eq > 0) {\n        opts[arg.slice(2, eq)] = arg.slice(eq + 1);\n      } else {\n        opts[arg.slice(2)] = argv[++i];\n      }\n    } else {\n      opts._.push(arg);\n    }\n  }\n  return opts;\n}\n"
+      }
+    },
+    {
+      "id": "old-with-leading-indent",
+      "category": "whitespace",
+      "source": "sinon-style stub helper (MIT)",
+      "content": "function stub(obj, name) {\n    const original = obj[name];\n    obj[name] = function () {\n        return original.apply(this, arguments);\n    };\n    return obj;\n}\n",
+      "old_string": "  obj[name] = function () {\n    return original.apply(this, arguments);\n  };",
+      "new_string": "  obj[name] = function () {\n    return original.apply(this, arguments);\n  };\n  obj[name].restore = function () { obj[name] = original; };",
+      "expect": {
+        "ok": true,
+        "strategy": "fuzzy",
+        "content": "function stub(obj, name) {\n    const original = obj[name];\n    obj[name] = function () {\n        return original.apply(this, arguments);\n    };\n    obj[name].restore = function () { obj[name] = original; };\n    return obj;\n}\n"
+      }
+    }
+  ]
+}

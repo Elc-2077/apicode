@@ -9,13 +9,18 @@
  *   2. 每个条目：name 合法且唯一、version 合法、path 与类型/名称一致、files 非空且都存在（无路径穿越）
  *   3. 插件：apicode-plugin.json 存在且 name/version 与索引一致，main 入口文件在 files 里
  *   4. 技能：SKILL.md 存在且 frontmatter 有 name
- *   5. marketplace/plugins/* 与 marketplace/skills/* 下的每个目录都已登记在 index.json（无遗漏）
+ *   5. 每个条目必须有 integrity（逐文件 SHA-256，SRI 格式 sha256-<base64>），且与实际文件一致
+ *   6. 条目带 signature（ed25519）时，必须能用 marketplace/trusted-keys.json 里的公钥验证通过
+ *   7. marketplace/plugins/* 与 marketplace/skills/* 下的每个目录都已登记在 index.json（无遗漏）
  */
 const fs = require('fs');
 const path = require('path');
+const trust = require('../src/marketplace-integrity');
 
 const errors = [];
 const warnings = [];
+let trustedKeys = [];
+let requireSignature = false;
 
 function fail(msg) { errors.push(msg); }
 function warn(msg) { warnings.push(msg); }
@@ -52,6 +57,30 @@ function validateEntry(dir, type, entry, seen) {
     if (!fs.existsSync(full) || !fs.statSync(full).isFile()) fail(`${label}: 文件不存在 ${wantPath}/${rel}`);
     else if (fs.statSync(full).size > 512 * 1024) fail(`${label}: 文件超过 512KB ${wantPath}/${rel}`);
   }
+  // integrity 哈希白名单：必须与 files 一一对应，且与磁盘上的实际内容一致
+  const integrity = entry.integrity;
+  if (!integrity || typeof integrity !== 'object' || Array.isArray(integrity)) {
+    fail(`${label}: 缺少 integrity 哈希白名单（逐文件 sha256-<base64>）`);
+  } else {
+    for (const rel of files) {
+      const full = path.join(base, rel);
+      const want = integrity[rel];
+      if (!trust.isValidIntegrity(want)) { fail(`${label}: integrity 缺少或格式非法：${rel}`); continue; }
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+      const got = trust.sha256Integrity(fs.readFileSync(full));
+      if (got !== want) fail(`${label}: integrity 不匹配 ${rel}（index.json 为 ${want}，实际为 ${got}）`);
+    }
+    for (const rel of Object.keys(integrity)) {
+      if (!files.includes(rel)) fail(`${label}: integrity 包含未在 files 中声明的文件 ${rel}`);
+    }
+  }
+  // 发布者签名（可选；存在则必须由受信任公钥验证通过）
+  if (entry.signature) {
+    const sig = trust.verifySignature(type, entry, trustedKeys);
+    if (!sig.ok) fail(`${label}: 签名校验失败：${sig.error}`);
+  } else if (requireSignature) {
+    fail(`${label}: 要求发布者签名，但条目没有 signature`);
+  }
   if (type === 'plugin') {
     const mf = path.join(base, 'apicode-plugin.json');
     if (!fs.existsSync(mf)) { fail(`${label}: 缺少 apicode-plugin.json`); return; }
@@ -78,6 +107,15 @@ function main() {
   const argv = process.argv.slice(2);
   const di = argv.indexOf('--dir');
   const dir = path.resolve(di >= 0 ? argv[di + 1] : path.join(__dirname, '..', 'marketplace'));
+  requireSignature = argv.includes('--require-signature');
+  const keyFile = path.join(dir, 'trusted-keys.json');
+  if (fs.existsSync(keyFile)) {
+    try { trustedKeys = trust.normalizeTrustedKeys(JSON.parse(fs.readFileSync(keyFile, 'utf8'))); }
+    catch (e) { fail('trusted-keys.json 不是合法 JSON：' + e.message); }
+  }
+  if (process.env.APICODE_MARKETPLACE_TRUSTED_KEYS) {
+    try { trustedKeys = trustedKeys.concat(trust.normalizeTrustedKeys(JSON.parse(process.env.APICODE_MARKETPLACE_TRUSTED_KEYS))); } catch (e) { /* ignore */ }
+  }
   const indexFile = path.join(dir, 'index.json');
   if (!fs.existsSync(indexFile)) { console.error('❌ 找不到 ' + indexFile); process.exit(1); }
   const index = readJson(indexFile);

@@ -14,7 +14,7 @@ const { spawn } = require('child_process');
 const { findSkill, readSkillBody, isSkillRecordSafe, posixPath } = require('./skills');
 const { ensureBackup } = require('./backups');
 const { EXTRA_SCHEMAS, EXTRA_DANGEROUS, runExtraTool } = require('./tools-extra');
-const { countMatches, replaceLines, fuzzyRegExp } = require('./edit-match');
+const { countMatches, replaceLines, fuzzyRegExp, applyEdit } = require('./edit-match');
 const media = require('./media');
 const { evaluatePermission, rememberRule, persistRule } = require('./permissions');
 const { runHooks } = require('./hooks');
@@ -330,9 +330,9 @@ function previewFor(name, args, rootDir) {
       const cur = fs.readFileSync(p, 'utf-8');
       const oldStr = String(args.old_string == null ? '' : args.old_string);
       const newStr = String(args.new_string == null ? '' : args.new_string);
-      if (oldStr && cur.includes(oldStr)) {
-        const next = args.replace_all ? cur.split(oldStr).join(newStr) : cur.replace(oldStr, () => newStr);
-        diffText = '\n' + unifiedDiff(cur, next, { label: path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p), maxLines: 160 });
+      if (oldStr) {
+        const r = applyEdit(cur, oldStr, newStr, { replaceAll: !!args.replace_all });
+        if (r.ok) diffText = '\n' + unifiedDiff(cur, r.content, { label: path.relative(rootDir, p).replace(/\\/g, '/') || path.basename(p), maxLines: 160 });
       }
     } catch (e) { /* ignore */ }
     return `编辑文件: ${p}\n- 删除:\n${truncate(args.old_string, 500)}\n+ 加入:\n${truncate(args.new_string, 500)}${args.replace_all ? '\n(替换全部匹配)' : ''}${diffText}`;
@@ -701,9 +701,9 @@ async function executeTool(name, args, ctx = {}) {
         let next = null;
         let how = '';
         if (oldStr) {
-          const counts = countMatches(content, oldStr);
-          const total = counts.exact || counts.fuzzy;
-          if (total === 0) {
+          const r = applyEdit(content, oldStr, newStr, { replaceAll: !!args.replace_all });
+          if (!r.ok) {
+            if (r.reason === 'ambiguous') return `❌ old_string 匹配到 ${r.count} 处（不唯一）。请提供更长的唯一片段，或设 replace_all=true。`;
             if (args.start_line) {
               next = replaceLines(content, args.start_line, args.end_line || args.start_line, newStr);
               if (next == null) return `❌ 未找到要替换的原文，行号 ${args.start_line} 也超出文件范围，文件未改动。请先 read_file 确认精确内容。`;
@@ -712,14 +712,8 @@ async function executeTool(name, args, ctx = {}) {
               return `❌ 未找到要替换的原文（精确与空白模糊匹配均失败），文件未改动。请先 read_file 确认精确内容，或传 start_line/end_line 按行替换。`;
             }
           } else {
-            if (!args.replace_all && total > 1) return `❌ old_string 匹配到 ${total} 处（不唯一）。请提供更长的唯一片段，或设 replace_all=true。`;
-            if (counts.exact > 0) {
-              next = args.replace_all ? content.split(oldStr).join(newStr) : content.replace(oldStr, () => newStr);
-              how = args.replace_all ? '（替换全部匹配）' : '';
-            } else {
-              next = content.replace(new RegExp(fuzzyRegExp(oldStr).source, 'g'), () => newStr);
-              how = '（空白模糊匹配）';
-            }
+            next = r.content;
+            how = r.strategy === 'fuzzy' ? '（空白模糊匹配）' : (args.replace_all ? '（替换全部匹配）' : '');
           }
         } else if (args.start_line) {
           next = replaceLines(content, args.start_line, args.end_line || args.start_line, newStr);
@@ -768,9 +762,9 @@ async function executeTool(name, args, ctx = {}) {
             }
             return `❌ edits[${i}] old_string 为空，全部未改动。`;
           }
-          const counts = countMatches(content, oldStr);
-          const count = counts.exact || counts.fuzzy;
-          if (count === 0) {
+          const r = applyEdit(content, oldStr, String(e.new_string == null ? '' : e.new_string), { replaceAll: !!e.replace_all });
+          if (!r.ok) {
+            if (r.reason === 'ambiguous') return `❌ edits[${i}] 在 ${p} 匹配到 ${r.count} 处（不唯一），全部未改动。请提供更长的唯一片段，或设 replace_all=true。`;
             if (e.start_line) {
               const n2 = replaceLines(content, e.start_line, e.end_line || e.start_line, String(e.new_string));
               if (n2 == null) return `❌ edits[${i}] 在 ${p} 未找到原文，行号 ${e.start_line} 也超出范围，全部未改动。`;
@@ -779,11 +773,7 @@ async function executeTool(name, args, ctx = {}) {
             }
             return `❌ edits[${i}] 在 ${p} 未找到要替换的原文，全部未改动。请先 read_file 确认精确内容。`;
           }
-          if (!e.replace_all && count > 1) return `❌ edits[${i}] 在 ${p} 匹配到 ${count} 处（不唯一），全部未改动。请提供更长的唯一片段，或设 replace_all=true。`;
-          const next = counts.exact > 0
-            ? (e.replace_all ? content.split(oldStr).join(String(e.new_string)) : content.replace(oldStr, () => String(e.new_string)))
-            : content.replace(new RegExp(fuzzyRegExp(oldStr).source, 'g'), () => String(e.new_string));
-          mem.set(p, next);
+          mem.set(p, r.content);
         }
         // 2) 全部校验通过：备份原文件后统一写盘
         const oldContents = new Map();

@@ -5,7 +5,7 @@
 ## 开发环境
 
 - Node.js 20+（推荐 24）
-- Windows / macOS / Linux 均可；`better-sqlite3` 等原生依赖会在 `npm install` 时编译
+- Windows / macOS / Linux 均可；SQLite 统一使用纯 JS 的 `sql.js`，没有需要编译的原生依赖（`typescript` 仅在 `devDependencies`，用于可选 AST 解析与测试）
 - 克隆后安装依赖：
 
 ```bash
@@ -19,9 +19,15 @@ npm install
 ## 目录结构
 
 ```
-bin/cli.js            命令行入口（交互模式 / -p 非交互 / lsp / update 等子命令）
+bin/cli.js            命令行入口（参数分发、startREPL 与 / 候选面板）
+src/cli/              入口拆出的模块：setup（API/模型选择）、actions（风格/模式）、commands（斜杠命令）、dock（全屏 REPL）
 src/repl-agent-engine.js  REPL 引擎：Agent + MCP + 权限 + hooks + 会话状态
-src/agent.js          Agent 工具循环（OpenAI 兼容 / Anthropic）
+src/agent.js          Agent 类（上下文 / 压缩 / 子 Agent / 权限 / 成本）
+src/agent-prompt.js   系统提示词组装、提示缓存、工具格式转换等辅助
+src/agent-runners.js  三套模型对话循环（OpenAI 兼容 / Anthropic / Responses）
+src/marketplace-integrity.js  插件市场 SHA-256 哈希白名单与 Ed25519 签名校验
+src/hub.js / hub-ui.js / hub-ui-render.js  插件市场 Hub 发布 / 交互控制 / 纯渲染
+scripts/validate-marketplace.js  插件市场 CI 校验（哈希 / 签名 / 结构）
 src/agent-tools.js    内置工具与 executeTool（路径边界、权限规则、先读后写、hooks）
 src/tools-extra.js    扩展工具：web_search / web_fetch / git_* / task / todo_write / remember / ast_edit
 src/tui/              终端界面渲染（dock-renderer.js 为纯函数渲染器）
@@ -38,7 +44,7 @@ src/edit-match.js     精确 / 模糊 / 按行号匹配
 src/ast-edit.js       acorn AST 结构化修改
 src/media.js          图像 / PDF / 音频 / 视频识别与协议转换
 src/providers.js      Azure / Copilot / Bedrock / Vertex 托管通道
-src/updater.js        自动更新与 SRI 完整性校验
+src/updater.js        检查更新（默认只提示，不静默安装）与 SRI / provenance 校验
 src/logger.js         日志分级 / trace / span
 test/                 自动化测试（node:test）
 ```
@@ -52,7 +58,7 @@ node --test "test/*.test.js"
 ```
 
 - 测试使用 Node 内置的 `node:test` 与 `node:assert`，无需额外框架。
-- 新增 / 修复功能时请同步补充测试：工具逻辑放 `test/agent-tools-security.test.js` 或 `test/tools-extra.test.js`，Agent / 上下文放 `test/agent-core.test.js`，其余按模块对应文件放置。
+- 新增 / 修复功能时请同步补充测试：工具逻辑放 `test/agent-tools-security.test.js` 或 `test/tools-extra.test.js`，Agent / 上下文放 `test/agent-core.test.js`，对话循环放 `test/agent-loop.test.js`，插件市场完整性与确认流程放 `test/marketplace-integrity.test.js`，其余按模块对应文件放置。
 - 测试不得依赖真实网络或真实 API Key（用注入的 `fetchImpl` / `axiosImpl` / 假引擎）。
 - 覆盖率（可选）：
 
@@ -82,9 +88,9 @@ Co-Authored-By: Your Name <you@example.com>
 
 ## 文档
 
-- 用户文档：`README.md`（中文）、`README.en.md`（English）
+- 用户文档：`README.md`（中文）、`README.en.md`（English）；详细章节在 `docs/`（命令、工具、配置、安全、更新日志等）
 - 仓库内约定与架构说明：`AGENTS.md`
-- 命令、参数、配置项有变化时请同步更新以上文档。
+- 命令、参数、配置项有变化时请同步更新以上文档与 `docs/` 对应章节。
 
 ## 发布（维护者）
 

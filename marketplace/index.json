@@ -17,7 +17,12 @@
         "apicode-plugin.json",
         "index.js",
         "README.md"
-      ]
+      ],
+      "integrity": {
+        "apicode-plugin.json": "sha256-KYuq2YiKJDfpHJ2rWs3u8AWuYMrBnrHzmGh9lRHu0sw=",
+        "index.js": "sha256-CwlDOeLHj/ve5BSEMoHDxgi8ANC5uggBOHPCBn9I4Lo=",
+        "README.md": "sha256-szL7H0cYl2Hmpqd8EFSKlC0mSemGQXY6dRt3lLd7zPo="
+      }
     }
   ],
   "skills": [
@@ -34,7 +39,10 @@
       "files": [
         "SKILL.md"
       ],
-      "version": "1.0.0"
+      "version": "1.0.0",
+      "integrity": {
+        "SKILL.md": "sha256-mIYDS/NVW7o3+pl9ekDa23F7YKXYf55Rhioil0LEfcs="
+      }
     }
   ]
 }
