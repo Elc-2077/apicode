@@ -1,0 +1,6 @@
+# 统一使用 LF：Windows 检出时不做 CRLF 转换（marketplace 的 SHA-256 完整性校验依赖字节一致）
+* text=auto eol=lf
+*.gif binary
+*.png binary
+*.jpg binary
+*.ico binary
