@@ -38,7 +38,7 @@ const { normalizeMode } = require('./modes');
 const { PasteStore, PASTE_FOLD_THRESHOLD } = require('./paste-fold');
 const wordmark = require('./wordmark');
 const {
-  PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, renderFrame, confirmLayout
+  PAL, DOCK_H, FIELD_LEFT, FIELD_RIGHT_PAD, panelBodyRows, todoPanelHeight, renderFrame, confirmLayout
 } = require('./tui/dock-renderer');
 
 const FRAME_MS = 33;          // 动画帧间隔（约 30fps）
@@ -1172,8 +1172,18 @@ class REPLDockUI {
     this._builtVersion = this._textVersion;
   }
 
+  /** 任务清单面板占用的正文行数（显示条件与 renderFrame 保持一致）；正文视口需扣掉这部分高度 */
+  _todoPanelRows(H) {
+    if (this.confirmState || this.effortState) return 0;
+    const p = this.panel;
+    if (p && p.items && p.items.length) return 0;
+    const todos = typeof this.opts.todos === 'function' ? (this.opts.todos() || []) : [];
+    if (!Array.isArray(todos) || !todos.length) return 0;
+    return todoPanelHeight(todos, H - DOCK_H);
+  }
+
   _maxScroll(W, H) {
-    const viewH = H - DOCK_H;
+    const viewH = Math.max(0, H - DOCK_H - this._todoPanelRows(H));
     return Math.max(0, this._wrapped.length - viewH);
   }
 
@@ -1351,8 +1361,9 @@ class REPLDockUI {
     const rows = frame.rows;
 
     // 正文里的可点击行（折叠的思考链摘要）：按当前视口把折行下标映射回屏幕行号
+    // 任务清单面板占用的底部行不属于正文视口，不注册热区（避免点到面板却触发了下面折叠行的展开/收起）
     const tHits = [];
-    const viewH = H - DOCK_H;
+    const viewH = Math.max(0, H - DOCK_H - this._todoPanelRows(H));
     const totalL = this._wrapped.length;
     const tScroll = Math.max(0, Math.min(Math.max(0, totalL - viewH), this.scroll));
     const tEnd = totalL - tScroll;
@@ -1490,8 +1501,8 @@ class REPLDockUI {
       case 'DOWN':
         if (this.input.text.includes('\n') && this.input.moveLineDown()) { this._afterCaretMove(); return; }
         this.input.historyNext(); this._afterCaretMove(); return;
-      case 'PAGE_UP': this._scrollBy(this._termHeight() - DOCK_H - 1); return;
-      case 'PAGE_DOWN': this._scrollBy(-(this._termHeight() - DOCK_H - 1)); return;
+      case 'PAGE_UP': { const h = this._termHeight(); this._scrollBy(Math.max(1, h - DOCK_H - this._todoPanelRows(h) - 1)); return; }
+      case 'PAGE_DOWN': { const h = this._termHeight(); this._scrollBy(-Math.max(1, h - DOCK_H - this._todoPanelRows(h) - 1)); return; }
       default: break;
     }
 

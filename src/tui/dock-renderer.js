@@ -811,6 +811,15 @@ function applyIntro(W, H, st, rows, hits, t) {
  * @param {object} st 状态快照（见文件头注释；字段缺失时有安全默认值）
  * @returns {{rows:string[], hits:Array}}
  */
+/** 任务清单面板占用的行数（0 表示不显示）；正文视口需要先扣掉这部分高度，避免面板盖住对话内容 */
+function todoPanelHeight(todos, viewH) {
+  if (!Array.isArray(todos) || !todos.length) return 0;
+  const maxRows = Math.max(2, Math.min(6, viewH - 1));
+  const shown = Math.min(todos.length, maxRows - 1);
+  const more = todos.length > shown ? 1 : 0;
+  return Math.min(1 + shown + more, Math.max(1, viewH));
+}
+
 function drawTodoPanel(W, st, rows, hits, viewH) {
   const todos = st.todos || [];
   const maxRows = Math.max(2, Math.min(6, viewH - 1));
@@ -823,7 +832,7 @@ function drawTodoPanel(W, st, rows, hits, viewH) {
     lines.push({ text: ` ${mark} ${text}`, status: t.status });
   }
   if (todos.length > shown.length) lines.push({ text: ` … 还有 ${todos.length - shown.length} 项（/todo 查看全部）`, more: true });
-  const n = Math.min(lines.length, Math.max(1, viewH));
+  const n = todoPanelHeight(todos, viewH);
   const top = viewH - n;
   for (let i = 0; i < n; i++) {
     const ln = lines[i];
@@ -852,19 +861,24 @@ function renderFrame(st) {
   const dockTop = H - DOCK_H; // 0-based
   const wrapHits = { H };
 
-  // 1) 正文视口
+  // 1) 正文视口（有任务清单面板时先在底部给它留出独立行，面板不再覆盖最新对话）
   const tlines = st.tlines || [];
   const viewH = dockTop;
+  const panelOpen = !!(st.panel && st.panel.items && st.panel.items.length && st.panel.bodyRows > 0);
+  const showTodo = !st.confirm && !(st.effort && st.effort.items && st.effort.items.length) && !panelOpen && Array.isArray(st.todos) && st.todos.length;
+  const todoH = showTodo ? todoPanelHeight(st.todos, viewH) : 0;
+  const bodyH = Math.max(0, viewH - todoH);
   const total = tlines.length;
-  const maxScroll = Math.max(0, total - viewH);
+  const maxScroll = Math.max(0, total - bodyH);
   const scroll = Math.max(0, Math.min(maxScroll, st.scroll | 0));
   const end = total - scroll;
-  const start = Math.max(0, end - viewH);
-  for (let r = 0; r < viewH; r++) {
+  const start = Math.max(0, end - bodyH);
+  for (let r = 0; r < bodyH; r++) {
     const li = start + r;
     if (li >= 0 && li < total && li < end) rows[r] = paintTranscript(tlines[li], W, PAL.bg);
     else rows[r] = blankRow(W, PAL.bg);
   }
+  for (let r = bodyH; r < viewH; r++) rows[r] = blankRow(W, PAL.bg);
 
   // 2) 浮层：确认卡片 / 候选面板（都画在正文区底部、紧贴输入框上方）
   if (st.confirm) drawConfirm(W, st, hits, t);
@@ -873,11 +887,8 @@ function renderFrame(st) {
     drawPanel(W, st, hits, t);
   }
 
-  // 2.5) 常驻任务清单面板（todo_write 维护；紧贴输入框上方，有清单时一直显示）
-  const panelOpen = !!(st.panel && st.panel.items && st.panel.items.length && st.panel.bodyRows > 0);
-  if (!st.confirm && !(st.effort && st.effort.items && st.effort.items.length) && !panelOpen && Array.isArray(st.todos) && st.todos.length) {
-    drawTodoPanel(W, st, rows, hits, viewH);
-  }
+  // 2.5) 常驻任务清单面板（todo_write 维护；紧贴输入框上方，有清单时一直显示；占用独立行）
+  if (showTodo) drawTodoPanel(W, st, rows, hits, viewH);
 
   // 3) 底部输入区（5 行：边框 / 输入行 / 下边框 / 会话统计条 / 状态栏）
   rows[dockTop] = drawTopBorder(W, st, t);
@@ -915,6 +926,7 @@ module.exports = {
   easeInOutCubic,
   easeOutExpo,
   panelBodyRows,
+  todoPanelHeight,
   paint,
   blankRow,
   renderFrame,

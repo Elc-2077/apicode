@@ -545,3 +545,30 @@ test('ui v1.20.4: 任务清单热区不会吞掉正文折叠行的点击', () =>
   const got = ui._hitTest(3, hitTool.y1);
   assert.equal(got.kind, 'reasoning-toggle');
 });
+
+test('ui v1.20.4: 任务清单面板独占底部行，不覆盖正文，点击面板区域不触发折叠行', () => {
+  const ui = makeFullUi();
+  ui.opts.todos = ui.todosFn;
+  for (let i = 0; i < 40; i++) ui.print('正文行 ' + i);
+  ui.streamReasoning('思考一下');
+  ui.startTool({ id: 'c1', name: 'read_file', args: {} });
+  ui.endTool({ id: 'c1', name: 'read_file', result: 'ok' });
+  ui._dirty = true;
+  ui._renderNow();
+  const H = ui._termHeight();
+  const todoH = 4; // 标题 + 3 项
+  const bodyH = H - 5 - todoH;
+  const plain = ui._lastRows.map(l => ansi.stripAnsi(l).trimEnd());
+  // 最新正文在面板上方可见，不再被面板盖住
+  assert.ok(plain.slice(0, bodyH).some(l => l.includes('工具调用 · read_file')));
+  assert.ok(plain[bodyH].includes('任务清单 2/3'));
+  assert.ok(plain[bodyH + todoH - 1].includes('任务三'));
+  // 面板区域不注册正文折叠行的点击热区，点击面板不会展开/收起下面的内容
+  const toolHit = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind === 'tool');
+  assert.ok(toolHit);
+  assert.ok(toolHit.y1 <= bodyH);
+  const before = ui._blocks.get(toolHit.payload).expanded;
+  ui._clickAt(5, bodyH + 1);
+  assert.equal(ui._blocks.get(toolHit.payload).expanded, before);
+  assert.equal(ui._hitTest(5, bodyH + 1), null);
+});
