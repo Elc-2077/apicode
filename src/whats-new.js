@@ -36,6 +36,13 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.20.9',
+    title: '修复任务清单面板遮挡对话内容',
+    items: [
+      { tag: '界面修复', text: '任务清单面板改为占用底部独立行，正文视口自动让出高度，不再盖住最新对话；滚动与翻页按剩余视口计算，点击面板区域也不再穿透触发下方思考过程 / 工具调用折叠行的展开与收起' }
+    ]
+  },
+  {
     version: '1.20.8',
     title: '修复 apicode update 直接打开交互界面',
     items: [

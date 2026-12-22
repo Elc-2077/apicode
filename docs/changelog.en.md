@@ -1,3 +1,8 @@
+## v1.20.9 Fix task list panel covering conversation content
+
+- **Task list panel**: the panel now occupies its own rows at the bottom and the transcript viewport shrinks to make room, so the latest conversation is no longer covered; scroll limits, PgUp / PgDn and clickable-row mapping use the reduced viewport; clicking the panel no longer falls through to folded reasoning / tool-call rows underneath (which previously looked like click-to-expand / click-to-collapse)
+- **CI**: pinned the macOS test runner to `macos-15` so jobs are no longer cancelled after waiting in the `macos-latest` queue
+
 ## v1.20.8 Fix `apicode update` opening the interactive UI
 
 - **`apicode update`**: fixed the update check falling through into the REPL instead of exiting; failures now also exit cleanly with an error message

@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 类似 Claude Code 的命令行工具：读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.20.8** · [English](README.en.md)
+**AI 编码助手 CLI** — 类似 Claude Code 的命令行工具：读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.20.9** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
