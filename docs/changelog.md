@@ -6,7 +6,7 @@
 - **核心成功率**：`edit_file` 统一走 `applyEdit`，修复 CRLF 文件匹配到却替换不到的问题，支持空白模糊匹配的逐行缩进对齐与标识符边界保护；Anthropic 缓存断点落在最后一个非 thinking 块；新增 `npm run bench`（19 个真实开源风格编辑用例 + 多轮缓存前缀稳定性）
 - **开源信任**：启动时只检查并提示更新（`apicode update` 手动更新），不再后台静默下载安装
 - **README 一屏**：精简为 47 行，配 15 秒演示 GIF（`docs/demo.gif`），详细文档全部在 `docs/`
-- **安全与稳定性**：升级 `lodash` 至 4.18.1（`npm audit` 0 漏洞），新增 `.gitattributes` 统一 LF 行尾；修复 Windows AppContainer 沙箱并发初始化时 `icacls` 互相覆盖导致授权丢失的问题；CI 测试失败时以 annotation 输出失败用例摘要
+- **安全与稳定性**：升级 `lodash` 至 4.18.1（`npm audit` 0 漏洞），新增 `.gitattributes` 统一 LF 行尾；修复 Windows AppContainer 沙箱并发初始化时 `icacls` 互相覆盖导致授权丢失的问题；CI 测试失败时以 annotation 输出失败用例摘要；修复 `apicode update` 执行检查后未退出而直接进入交互界面的问题
 
 # v1.13.0 新增能力（安全 / 会话 / 子 Agent / 协议 / 可观测性）
 

@@ -42,7 +42,7 @@ const CHANGELOG = [
       { tag: '瘦依赖', text: '删除历史残留的旧界面文件，移除 blessed / blessed-contrib / commander / http-proxy 等未使用依赖，终端界面统一使用 terminal-kit；升级 lodash 修复安全漏洞' },
       { tag: '工具档', text: '默认只向模型暴露 9 个核心工具（读 / 写 / 改 / 搜 / 终端 / 子任务）；浏览器、语音、电脑控制、Git、联网搜索等通过 toolProfile: "full" 或 enabledTools 按需启用，MCP 与插件工具始终可用' },
       { tag: '编辑准确率', text: 'edit_file / batch_edit 统一走 applyEdit：修复 CRLF 文件匹配到却替换不到，模糊匹配逐行对齐缩进并保护标识符边界，支持按行号回退；Anthropic 提示缓存断点落在最后一个非 thinking 块' },
-      { tag: '只提示更新', text: '启动时只检查并提示新版本（apicode update 手动更新），不再后台静默下载安装；apicode update 仍会校验哈希并自动安装' },
+      { tag: '只提示更新', text: '启动时只检查并提示新版本（apicode update 手动更新），不再后台静默下载安装；apicode update 仍会校验哈希并自动安装，并在检查后正常退出' },
       { tag: '稳定性', text: '修复 Windows AppContainer 沙箱并发初始化时授权互相覆盖的问题；新增 npm run bench（19 个真实开源风格编辑用例）与 npm run typecheck；README 精简为一屏并配 15 秒演示 GIF' }
     ]
   },

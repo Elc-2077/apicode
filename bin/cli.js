@@ -139,7 +139,11 @@ if (args[0] === 'update') {
     console.error(chalk.red('\n❌ 更新失败:'), (r && r.error) || '未知错误');
     console.log(chalk.yellow('\n您可以手动执行: npm install -g api-code-cli@latest\n'));
     process.exit(1);
+  }).catch((e) => {
+    console.error(chalk.red('\n❌ 更新失败:'), (e && e.message) || e);
+    process.exit(1);
   });
+  return;
 }
 
 // 如果是 serve 命令，启动代理服务器

@@ -6,7 +6,7 @@
 - **Core success rate**: `edit_file` now uses `applyEdit` — fixes CRLF files matching but not replacing, aligns fuzzy-match indentation line by line and guards identifier boundaries; Anthropic cache breakpoints land on the last non-thinking block; new `npm run bench` (19 real open-source-style edit cases + multi-turn cache prefix stability)
 - **Open-source trust**: startup only checks and notifies (`apicode update` for manual updates); no silent background downloads or installs
 - **One-screen README**: trimmed to 47 lines with a 15-second demo GIF (`docs/demo.gif`); all details live in `docs/`
-- **Security & reliability**: bumped `lodash` to 4.18.1 (`npm audit` reports 0 vulnerabilities) and added `.gitattributes` to enforce LF line endings; fixed a Windows AppContainer race where concurrent `icacls` grants could drop each other's ACEs; CI now reports failing tests as annotations
+- **Security & reliability**: bumped `lodash` to 4.18.1 (`npm audit` reports 0 vulnerabilities) and added `.gitattributes` to enforce LF line endings; fixed a Windows AppContainer race where concurrent `icacls` grants could drop each other's ACEs; CI now reports failing tests as annotations; fixed `apicode update` falling through into the interactive REPL instead of exiting after the update check
 
 ## What's new in v1.20.6 (Semantic vector index for large repos · cross-file understanding)
 

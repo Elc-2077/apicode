@@ -168,3 +168,39 @@ test('updater: compareVersions / shouldCheck', () => {
   assert.strictEqual(updater.shouldCheck({ lastCheckedAt: now - 1000 }, now), false);
   assert.strictEqual(updater.shouldCheck({}, now), true);
 });
+
+test('updater: CLI `apicode update` 检查后退出，不进入 REPL', async () => {
+  const http = require('http');
+  const { spawn } = require('child_process');
+  const ROOT = path.resolve(__dirname, '..');
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ version: '0.0.1' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'apicode-upd-cli-'));
+  try {
+    const env = Object.assign({}, process.env, {
+      APICODE_UPDATE_REGISTRY: `http://127.0.0.1:${port}`,
+      USERPROFILE: home, HOME: home
+    });
+    const r = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'cli.js'), 'update'], {
+        env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+      });
+      let stdout = '', stderr = '', timedOut = false;
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch (e) { /* ignore */ } }, 15000);
+      child.on('error', (e) => { clearTimeout(timer); reject(e); });
+      child.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, signal, stdout, stderr, timedOut }); });
+    });
+    assert.strictEqual(r.timedOut, false, 'apicode update 应退出，而不是进入 REPL 等待输入');
+    assert.strictEqual(r.status, 0, `stdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    assert.match(r.stdout, /已是最新版本/);
+    assert.doesNotMatch(r.stderr, /startREPL|ReferenceError/);
+  } finally {
+    server.close();
+  }
+});
