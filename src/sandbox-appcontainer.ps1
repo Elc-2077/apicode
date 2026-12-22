@@ -254,36 +254,47 @@ public static class ApicodeAppContainer {
 
 Add-Type -TypeDefinition $typeCode -Language CSharp
 
-$sid = [ApicodeAppContainer]::EnsureProfile($Name)
+# ── 跨进程互斥：多个沙箱同时初始化时，icacls /grant 是读-改-写，并发会互相覆盖 ACE，
+#    导致某个 AppContainer SID 丢失授权（沙箱内启动 node 报“拒绝访问”）。用命名 Mutex 串行化。
+$aclMutex = New-Object System.Threading.Mutex -ArgumentList $false, 'apicode-appcontainer-acl-setup'
+$aclLocked = $false
+try {
+  try { $aclLocked = $aclMutex.WaitOne(120000) } catch [System.Threading.AbandonedMutexException] { $aclLocked = $true }
 
-# ── ACL：只把项目根 + 专用临时目录授予该 AppContainer SID ──
-$root = (Resolve-Path -LiteralPath $ProjectRoot).Path
-$icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+  $sid = [ApicodeAppContainer]::EnsureProfile($Name)
 
-function Grant-Icacls([string]$path, [string]$perm) {
-  for ($attempt = 0; $attempt -lt 2; $attempt++) {
-    try {
-      & $icacls $path /grant "*${sid}:${perm}" /Q /C *> $null
-      if ($LASTEXITCODE -eq 0) { return $true }
-    } catch { }
+  # ── ACL：只把项目根 + 专用临时目录授予该 AppContainer SID ──
+  $root = (Resolve-Path -LiteralPath $ProjectRoot).Path
+  $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+
+  function Grant-Icacls([string]$path, [string]$perm) {
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+      try {
+        & $icacls $path /grant "*${sid}:${perm}" /Q /C *> $null
+        if ($LASTEXITCODE -eq 0) { return $true }
+      } catch { }
+    }
+    return $false
   }
-  return $false
-}
 
-# 1) 项目根（含子目录 / 文件继承）：读 + 写
-Grant-Icacls $root '(OI)(CI)M' | Out-Null
-# 2) 临时目录：读 + 写
-Grant-Icacls $TempDir '(OI)(CI)M' | Out-Null
-# 3) 祖先目录不授予任何权限：AppContainer 令牌带 SeChangeNotifyPrivilege（绕过遍历检查），
-#    只要目标目录本身授权即可；这样不会触碰用户主目录等大目录的 ACL（否则一次授权要几十秒）。
+  # 1) 项目根（含子目录 / 文件继承）：读 + 写
+  Grant-Icacls $root '(OI)(CI)M' | Out-Null
+  # 2) 临时目录：读 + 写
+  Grant-Icacls $TempDir '(OI)(CI)M' | Out-Null
+  # 3) 祖先目录不授予任何权限：AppContainer 令牌带 SeChangeNotifyPrivilege（绕过遍历检查），
+  #    只要目标目录本身授权即可；这样不会触碰用户主目录等大目录的 ACL（否则一次授权要几十秒）。
 
-# 4) 系统目录（System32 / Program Files）默认已对 ALL APPLICATION PACKAGES 可读可执行，无需授权。
-#    若 node 安装在用户目录下（如 nvm），由上层 Node 进程通过 -NodeDir 传入，补授予只读 + 执行。
-if ($NodeDir -and (Test-Path -LiteralPath $NodeDir)) {
-  $nd = (Resolve-Path -LiteralPath $NodeDir).Path
-  Grant-Icacls $nd '(OI)(CI)RX' | Out-Null
-  # 确保 node 目录在 PATH 中，沙箱内直接调用 node 也能找到（CI runner 的 PATH 可能未包含）
-  if ($env:PATH -notlike "*$nd*") { $env:PATH = "$nd;$env:PATH" }
+  # 4) 系统目录（System32 / Program Files）默认已对 ALL APPLICATION PACKAGES 可读可执行，无需授权。
+  #    若 node 安装在用户目录下（如 nvm），由上层 Node 进程通过 -NodeDir 传入，补授予只读 + 执行。
+  if ($NodeDir -and (Test-Path -LiteralPath $NodeDir)) {
+    $nd = (Resolve-Path -LiteralPath $NodeDir).Path
+    Grant-Icacls $nd '(OI)(CI)RX' | Out-Null
+    # 确保 node 目录在 PATH 中，沙箱内直接调用 node 也能找到（CI runner 的 PATH 可能未包含）
+    if ($env:PATH -notlike "*$nd*") { $env:PATH = "$nd;$env:PATH" }
+  }
+} finally {
+  if ($aclLocked) { try { $aclMutex.ReleaseMutex() } catch { } }
+  $aclMutex.Dispose()
 }
 
 $env:TEMP = $TempDir

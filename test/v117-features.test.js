@@ -256,6 +256,33 @@ test('sandbox: AppContainer 真实执行——项目内可读写，项目外文�
   assert.ok(!String(r3.stdout).includes('NET-OK'), 'AppContainer 默认不应有网络：' + r3.stdout);
 });
 
+test('sandbox: 并发初始化 AppContainer 不丢 NodeDir 授权', { skip: process.platform !== 'win32' }, async () => {
+  // 回归：两个沙箱同时初始化时会并发执行 icacls /grant（读-改-写），后写者覆盖先写者的 ACE，
+  // 导致某个 AppContainer SID 丢失 NodeDir 的执行权限（沙箱内启动 node 报“拒绝访问”）。
+  const sb = require('../src/sandbox');
+  const cp = require('child_process');
+  const roots = [tmpDir(), tmpDir()];
+  for (const r of roots) fs.writeFileSync(path.join(r, 'in.txt'), 'ok');
+  const runIn = (root) => new Promise((resolve) => {
+    const s = sb.createSandbox({ mode: 'on', rootDir: root });
+    assert.equal(s.kind, 'win-appcontainer');
+    const w = s.wrap(`type in.txt & "${process.execPath}" -e "console.log(1+1)"`, root);
+    const child = cp.spawn(w.command, w.args, { env: w.env });
+    let out = '', err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => resolve({ code, out, err }));
+  });
+  for (let round = 0; round < 2; round++) {
+    const results = await Promise.all(roots.map(runIn));
+    for (const r of results) {
+      assert.equal(r.code, 0, 'stderr: ' + r.err);
+      assert.match(r.out, /ok/);
+      assert.match(r.out, /2/);
+    }
+  }
+});
+
 /* ───────────────────────── 插件市场 ───────────────────────── */
 
 function localMarketFetch(extra = {}) {
