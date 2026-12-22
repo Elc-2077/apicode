@@ -1,3 +1,13 @@
+## v1.20.10 Security and reliability fixes (sandbox / permissions / prompt / edit matching)
+
+- **Linux sandbox offline by default**: fixed bwrap wrapping allowing network when `allowNetwork` was not passed; `--unshare-net` is now skipped only when explicitly enabled
+- **Permission rules**: `*` in command rules now matches across `/` (`deny:run_shell(rm -rf*)` blocks `rm -rf /tmp`, and remembered `run_shell(git status*)` matches commands with path arguments); `batch_edit` allow rules now require every file in the batch to match; `persistRule` no longer overwrites the config when reading / parsing fails (preventing API keys from being wiped)
+- **Windows dangerous commands**: fixed `del / rd` patterns falsely matching normal paths and being bypassed by reordered flags or uppercase switches
+- **System prompt**: now only mentions tools that are actually enabled; the default core profile no longer tells the model to call `batch_edit / run_build / run_tests / code_review / ast_edit / web_search / remember / git_*`
+- **Loop protection**: `maxEmptyRetries` defaults to 3 and `maxAutoContinue` to 5, preventing unbounded retries on empty / truncated responses
+- **OpenAI compatibility**: text emitted before tool calls is preserved in the assistant message `content` instead of being cleared
+- **Edit matching**: fixed indentation loss when a single-line `oldStr` fuzzy match is replaced with multiple lines, and `replaceLines` inserting a blank line instead of deleting lines when `newText` is empty
+
 ## v1.20.9 Fix task list panel covering conversation content
 
 - **Task list panel**: the panel now occupies its own rows at the bottom and the transcript viewport shrinks to make room, so the latest conversation is no longer covered; scroll limits, PgUp / PgDn and clickable-row mapping use the reduced viewport; clicking the panel no longer falls through to folded reasoning / tool-call rows underneath (which previously looked like click-to-expand / click-to-collapse)

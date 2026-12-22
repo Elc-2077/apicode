@@ -1,3 +1,13 @@
+## v1.20.10 安全与稳定性修复（沙箱 / 权限 / 提示词 / 编辑匹配）
+
+- **Linux 沙箱默认断网**：修复 bwrap 包装时 `allowNetwork` 未传却放行网络的问题；现在只有显式开启才跳过 `--unshare-net`
+- **权限规则**：命令类规则中的 `*` 现在可跨 `/` 匹配（`deny:run_shell(rm -rf*)` 能拦住 `rm -rf /tmp`，记住的 `run_shell(git status*)` 也能匹配带路径参数的命令）；`batch_edit` 的 `allow` 规则要求批次内每个文件都满足；`persistRule` 在配置读取 / 解析失败时不再覆盖原配置（避免清空 API Key）
+- **Windows 危险命令识别**：修复 `del / rd` 正则误伤普通路径以及参数换序、大小写绕过的问题
+- **系统提示词**：只提及当前实际启用的工具，默认 core 工具档不再引导模型调用未暴露的 `batch_edit / run_build / run_tests / code_review / ast_edit / web_search / remember / git_*`
+- **循环保护**：`maxEmptyRetries` 默认 3、`maxAutoContinue` 默认 5，避免空响应 / 截断时无限重试消耗额度
+- **OpenAI 兼容**：工具调用前的说明文字保留在助手消息 `content` 中，不再被清空
+- **编辑匹配**：修复单行 `oldStr` 模糊匹配替换为多行时后续行缩进丢失，以及 `replaceLines` 传入空 `newText` 时插入空行而不是删除行的问题
+
 ## v1.20.9 修复任务清单面板遮挡对话内容
 
 - **任务清单面板**：面板改为占用底部独立行，正文视口自动为它让出高度，不再覆盖最新对话内容；滚动上限、PgUp / PgDn 与可点击行映射都按扣除面板后的视口计算；点击面板区域不再穿透到下方被遮挡的思考过程 / 工具调用折叠行（此前会表现为点一下展开、再点一下收起）
