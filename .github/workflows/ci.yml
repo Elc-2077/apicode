@@ -45,6 +45,7 @@ jobs:
           APICODE_NO_AUTO_UPDATE: '1'
 
       - name: Run tests
-        run: npm test
+        # 等价于 npm test；失败时额外输出 ::error:: annotation（失败用例名/位置/错误），便于定位
+        run: node scripts/ci-test.js
         env:
           APICODE_NO_AUTO_UPDATE: '1'
