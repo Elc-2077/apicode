@@ -187,6 +187,60 @@ async function runExtraTool(name, args, ctx = {}) {
       if (typeof ctx.cancelSubagent !== 'function') return '❌ 当前环境不支持取消后台子 Agent。';
       return ctx.cancelSubagent(String(args.id || ''));
     }
+    case 'worktree': {
+      const sw = require('./subagent-worktree');
+      const action = String(args.action || 'list');
+      if (action === 'list') {
+        const list = sw.listPendingWorktrees();
+        if (!list.length) return '没有待验收的 worktree 改动。';
+        return '待验收的 worktree 改动：\n' + list.map(w => `- ${w.id} · ${w.description || ''} · 分支 ${w.branch} · ${(w.files || []).length} 个文件${w.files && w.files.length ? '（' + w.files.slice(0, 8).join(', ') + (w.files.length > 8 ? ' …' : '') + '）' : ''}`).join('\n');
+      }
+      const id = String(args.id || '');
+      const rec = sw.getPendingWorktree(id);
+      if (!rec) return `❌ 未找到待验收的 worktree：${id || '（缺少 id）'}`;
+      if (action === 'diff') {
+        const diff = sw.worktreeDiff({ path: rec.path, base: rec.base });
+        if (!diff.trim()) return '（该 worktree 没有改动）';
+        const max = 20000;
+        return diff.length > max ? diff.slice(0, max) + `\n... [diff 过长已截断，原长 ${diff.length} 字符]` : diff;
+      }
+      if (action === 'accept') {
+        const r = sw.acceptSubagentWorktree({ path: rec.path, base: rec.base, rootDir: rec.rootDir });
+        if (!r.ok) return `❌ 合并失败（可能存在冲突，请查看 diff 后手动处理）：${r.error || ''}\n改动仍在 ${rec.path}（分支 ${rec.branch}）。`;
+        sw.removeWorktreeFiles(rec);
+        sw.removePendingWorktree(id);
+        return `✅ 已把 worktree ${id} 的改动合并进主工作区（${r.files.length} 个文件：${r.files.join(', ')}）。改动尚未提交，请验收（测试 / 构建）后统一 git_commit。`;
+      }
+      if (action === 'discard') {
+        sw.removeWorktreeFiles(rec);
+        sw.removePendingWorktree(id);
+        return `✅ 已丢弃并删除 worktree ${id}（分支 ${rec.branch}）。`;
+      }
+      return `❌ 未知的 worktree 操作：${action}（支持 list / diff / accept / discard）`;
+    }
+    case 'run_workflow': {
+      const wf = require('./workflow');
+      const action = String(args.action || 'run');
+      if (action === 'list') {
+        const list = wf.listWorkflows(rootDir);
+        if (!list.length) return '当前项目没有定义工作流。可在 .apicode/workflows/<name>.json 或 .js 中定义（步骤类型：command / prompt / fanout / foreach / aggregate / gate）。';
+        return '可用工作流：\n' + list.map(w => `- ${w.name}${w.description ? '：' + w.description : ''}（${(w.steps || []).length} 步${w.file ? '，' + w.file : ''}）`).join('\n');
+      }
+      const name = String(args.name || '');
+      if (!name) return '❌ 缺少工作流名称 name（可用 action="list" 查看）。';
+      const spec = wf.loadWorkflow(name, rootDir);
+      if (!spec) {
+        const names = wf.listWorkflows(rootDir).map(w => w.name);
+        return `❌ 未找到工作流「${name}」。${names.length ? '可用：' + names.join(', ') : '项目里还没有 .apicode/workflows/*.json|js。'}`;
+      }
+      const vars = (args.vars && typeof args.vars === 'object') ? args.vars : {};
+      const res = await wf.runWorkflow(spec, {
+        runSubagent: ctx.runSubagent, rootDir, vars,
+        onNotice: (n) => { if (typeof ctx.onNotice === 'function') ctx.onNotice(n); },
+        signal: ctx.signal
+      });
+      return wf.formatWorkflowResult(res);
+    }
     case 'apply_patch': {
       const p = resolve(args.path);
       let old;

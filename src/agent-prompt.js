@@ -10,6 +10,7 @@ const { buildStylePrompt } = require('./styles');
 const { normalizeMode } = require('./modes');
 const { buildAgentsPrompt } = require('./agents-md');
 const { buildMemoryPrompt } = require('./memory');
+const { buildFamilyPrompt } = require('./model-family');
 
 /** 权限模式归一化：default / acceptEdits（自动批准编辑类工具） / plan / bypassPermissions（全部自动批准） */
 function normalizePermissionMode(v) {
@@ -132,7 +133,9 @@ function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
   }
   const base = guide.join('\n');
   const memory = opts && opts.memory;
-  return base + buildAgentsPrompt(agentsMd) + buildModePrompt(mode) + buildSkillIndex(skills) + (memory ? buildMemoryPrompt(memory) : '') + buildStylePrompt(styleId);
+  // 模型家族差异化调优（Claude / GPT / DeepSeek）：按模型名选择固定段落，放在风格段落之前（风格近因效应最强）
+  const familyPrompt = buildFamilyPrompt(modelName, opts && opts.type, { enabled: !(opts && opts.familyTuning === false) });
+  return base + buildAgentsPrompt(agentsMd) + buildModePrompt(mode) + buildSkillIndex(skills) + (memory ? buildMemoryPrompt(memory) : '') + familyPrompt + buildStylePrompt(styleId);
 }
 
 function normalizeBaseUrl(baseUrl, type) {

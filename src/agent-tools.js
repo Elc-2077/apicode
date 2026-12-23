@@ -843,7 +843,9 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
         const res = await runShellAsync(cmd, cwd, { timeoutMs: 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
-        return maskSecrets(formatRunResult('编译/构建', cmd, res));
+        const outText = maskSecrets(formatRunResult('编译/构建', cmd, res));
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ kind: 'build', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        return outText;
       }
       case 'run_tests': {
         const cwd = args.cwd ? resolve(args.cwd) : rootDir;
@@ -854,7 +856,9 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
         const res = await runShellAsync(cmd, cwd, { timeoutMs: 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
-        return maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
+        const outText = maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ kind: 'test', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        return outText;
       }
       case 'read_image': {
         const p = resolve(args.path);
@@ -939,6 +943,15 @@ function checkSandboxCommand(command, ctx) {
 }
 
 /** 统一格式化构建 / 测试命令的结果（给模型看：明确通过与否 + 失败摘要 + 命令 + 输出） */
+/** 测试 / 构建结果摘要（写入结构化任务状态，供验收闸门与压缩保留） */
+function summarizeRunSummary(res) {
+  if (!res) return '';
+  if (res.aborted) return '已中断';
+  if (res.timedOut) return '超时';
+  if (res.code !== 0) return `失败（退出码 ${res.code}）`;
+  return '通过';
+}
+
 function formatRunResult(label, cmd, res) {
   if (res.aborted) return '❌ 命令已被用户中断。';
   const out = truncate(((res.stdout || '') + (res.stderr || '')).trim());

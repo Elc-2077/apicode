@@ -36,6 +36,20 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.22.0',
+    title: '多 Agent 编排 · 编辑验证闭环 · SQLite 状态库 · 统一适配层',
+    items: [
+      { tag: 'SQLite 状态库', text: '会话 / 用量记录 / 后台任务 / 检查点元数据统一进一个 SQLite（WAL + 忙重试），多窗口并发写不再互相覆盖；没有 node:sqlite 的 Node 20/22 自动退回 JSON，旧数据首次打开自动导入' },
+      { tag: '统一适配层', text: '新增 ProviderAdapter：把 OpenAI / Anthropic / Responses 三套循环的重试、超时、诊断打点、缓存断点、usage 归一化与工具批次抽成标准适配层，三端行为不再漂移' },
+      { tag: 'worktree 隔离', text: '写操作子 Agent 默认进独立 git worktree 分支，各自提交干净 diff，主 Agent 用 worktree 工具 list / diff / accept / discard 统一验收合并，只读调研共享工作区' },
+      { tag: '确定性工作流', text: 'run_workflow 工具与 apicode workflow：用轻量配置定义 command / prompt / fanout / foreach / aggregate / gate 固定流水线，确定性流程交给代码跑' },
+      { tag: '验收闸门', text: '结构化任务状态块记录原始目标、已改文件、测试结果与待办，压缩时强制保留；任务结束前验收闸门拦截失败或未验证的改动，先提醒修复，多次后附警告' },
+      { tag: '常驻 LSP', text: 'TS / Pyright / gopls / rust-analyzer 后台常驻复用，每次 edit_file 后增量拉取最新诊断附在工具返回值里，比冷启动 CLI lint 快一个数量级' },
+      { tag: '影响面 + 分层验证', text: '改了导出符号自动附上跨文件调用点；改完只跑受影响单测（node --test / vitest / jest），前端改动自动无头浏览器扫 Console 报错与白屏' },
+      { tag: '模型家族调优', text: '按 Claude / GPT / DeepSeek 差异化调优系统提示词；失败自纠偏升级——工具参数不是合法 JSON 不再用空参数误执行，空响应 / 只思考 / 截断丢弃给出家族定制提示，相同参数连续重复调用附【自纠偏】提醒防死循环' }
+    ]
+  },
+  {
     version: '1.21.0',
     title: '透明诊断 · 工具按需懒加载 · 统一数据目录',
     items: [

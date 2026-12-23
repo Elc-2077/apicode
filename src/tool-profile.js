@@ -47,7 +47,7 @@ const TOOL_GROUPS = Object.freeze({
   web: ['web_search', 'web_fetch'],
   media: ['read_image', 'video_frames', 'transcribe_audio'],
   code: ['search_symbols', 'repo_map', 'search_code', 'vector_index', 'file_outline', 'find_definition', 'find_references', 'call_graph', 'notebook_execute'],
-  subagents: ['parallel_tasks', 'task_status', 'task_cancel', 'orchestrate'],
+  subagents: ['parallel_tasks', 'task_status', 'task_cancel', 'worktree', 'run_workflow', 'orchestrate'],
   browser: ['browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot', 'browser_eval', 'browser_close', 'browser_click_text', 'browser_tabs', 'browser_network', 'browser_scroll'],
   computer: ['computer_screenshot', 'computer_click', 'computer_type', 'computer_key'],
   memory: ['remember', 'memory_search', 'load_skill']

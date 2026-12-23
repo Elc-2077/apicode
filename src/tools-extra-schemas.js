@@ -100,9 +100,35 @@ const EXTRA_SCHEMAS = [
         background: { type: 'boolean', description: '是否后台运行（默认 false，同步等待结果）' },
         cwd: { type: 'string', description: '子 Agent 的工作目录（可选，如独立 worktree 路径）' },
         timeout_sec: { type: 'number', description: '超时秒数（可选，超时自动中止该子 Agent）' },
-        priority: { type: 'number', description: '调度优先级（可选，数值越大越先执行；受全局并发上限约束）' }
+        priority: { type: 'number', description: '调度优先级（可选，数值越大越先执行；受全局并发上限约束）' },
+        isolation: { type: 'string', enum: ['auto', 'worktree', 'none'], description: '工作区隔离方式（可选）：auto 默认（写操作子 Agent 自动进独立 git worktree，只读调研共享主工作区）；worktree 强制隔离；none 强制共享主工作区' }
       },
       required: ['description', 'prompt']
+    }
+  },
+  {
+    name: 'worktree',
+    description: '管理写操作子 Agent 的 git worktree 隔离：list 列出待验收的 worktree 改动；diff 查看某个 worktree 的干净 diff；accept 把改动合并进主工作区（git apply --3way，不自动 commit，由主 Agent 统一验收后提交）；discard 丢弃并删除该 worktree。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'diff', 'accept', 'discard'], description: '操作类型' },
+        id: { type: 'string', description: 'worktree 记录 id（diff / accept / discard 必填）' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'run_workflow',
+    description: '运行确定性工作流（定义在 .apicode/workflows/*.json|js）：由代码按固定流水线执行，而不是模型临场发挥。支持步骤类型 command（执行命令）/ prompt（子 Agent）/ fanout（按数组或次数并行扇出子 Agent）/ foreach（逐项处理，可 worktree 隔离）/ aggregate（汇总去重）/ gate（测试闸门，失败则工作流失败）。action=list 列出可用工作流；action=run 运行指定工作流。典型用法：按模块扇出并行审查 → aggregate 去重 → foreach 逐个修复 → gate 全量测试。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'run'], description: 'list 列出工作流；run 运行（默认）' },
+        name: { type: 'string', description: '工作流名称（文件名或定义里的 name）' },
+        vars: { type: 'object', description: '覆盖 / 补充工作流变量（模板里用 {{vars.x}} 引用）' }
+      },
+      required: ['name']
     }
   },
   {

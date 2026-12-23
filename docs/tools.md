@@ -22,10 +22,12 @@
 | `web_fetch` 🆕 | 抓取网页并转成纯文本（含标题、自动截断） | ❌ |
 | `git_status` / `git_diff` / `git_log` / `git_blame` 🆕 | 查看 Git 状态、差异、提交历史与逐行溯源 | ❌ |
 | `git_commit` 🆕 | 暂存全部改动并提交（可指定 message / 仅暂存指定文件） | ✅ |
-| `task` ★ | 启动子 Agent：独立上下文运行子任务（可并行、最多嵌套 2 层、token 计入父 Agent） | ❌（子 Agent 内工具照常确认） |
+| `task` ★ | 启动子 Agent：独立上下文运行子任务（可并行、最多嵌套 2 层、token 计入父 Agent）；`isolation: "auto" \| "worktree" \| "none"` 控制是否进独立 git worktree（默认写操作自动隔离） | ❌（子 Agent 内工具照常确认） |
 | `todo_write` ★ | 维护任务清单（pending / in_progress / completed），`/todo` 查看 | ❌ |
 | `remember` / `memory_search` 🆕 | 写入 / 检索长期记忆（全局 + 项目两层，`/memory` 查看） | ❌ |
 | `ast_edit` 🆕 | JS/TS 的 AST 级结构化修改：list / replace / insert_after / insert_before / delete | ✅ |
+| `worktree` 🆕 | 验收子 Agent 的 worktree 改动：`list` 列出待验收 worktree、`diff` 查看 diff、`accept` 应用到当前工作区、`discard` 丢弃 | ✅（accept / discard 需确认） |
+| `run_workflow` 🆕 | 运行 `.apicode/workflows/` 下定义的确定性工作流（`action: "list"` 列出，`action: "run"` + `name` + `vars` 执行） | ❌（内部子 Agent / 命令照常按规则确认） |
 | `parallel_tasks` 🆕 | 并行启动多个子 Agent 处理互不依赖的子任务，全部完成后汇总结论 | ❌（子 Agent 内工具照常确认） |
 | `task_status` / `task_cancel` 🆕 | 查询 / 取消后台运行的子 Agent（`task` 的 `background=true`） | ❌ |
 | `apply_patch` 🆕 | 应用标准 unified diff 补丁到指定文件（多处小改动一次落盘） | ✅ |

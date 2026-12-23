@@ -52,7 +52,7 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 
 ## 默认工具配置档（lazy / core / full）
 
-- **默认 lazy 档：Core-9 + `search_tools`**：`read_file`、`list_dir`、`glob`、`grep`、`write_file`、`edit_file`、`run_shell`、`task`、`todo_write` 这 9 个核心工具，外加末尾一个极轻量的 `search_tools`，首轮固定开销约 1,989 tokens（旧版全量约 9,466，省 79%），减少提示词体积并避免稀释模型注意力。
+- **默认 lazy 档：Core-9 + `search_tools`**：`read_file`、`list_dir`、`glob`、`grep`、`write_file`、`edit_file`、`run_shell`、`task`、`todo_write` 这 9 个核心工具，外加末尾一个极轻量的 `search_tools`，首轮固定开销约 2,124 tokens（旧版全量约 10,011，省 79%），减少提示词体积并避免稀释模型注意力。
 - **扩展工具按需解锁**：模型需要 Git、浏览器、向量索引、质量检查、子 Agent 编排等扩展能力时，先调用 `search_tools`（`query` 关键词 / `groups` 分组名 / `names` 工具名 / `list` 查看目录）解锁，解锁的工具追加在工具列表末尾并在本会话内持续可用，不改写系统提示、不打断 Prompt Cache；遵守子 Agent 白名单与 `permissions.deny`。
 - **切换档位**：在 `~/.apicode/config.json` 设置 `"toolProfile": "core"`（只发 Core-9，无 `search_tools`）、`"lazy"`（默认）或 `"full"`（一次暴露全部内置工具）；也可用 `"enabledTools": ["git", "web", "browser", "computer", "media", "code", "quality", "batch", "subagents", "memory"]` 按组 / 按工具名直接启用；环境变量 `APICODE_TOOL_PROFILE` / `APICODE_ENABLED_TOOLS` 同理。
 - **MCP 与自定义插件始终可用**：通过 MCP 或 `.apicode/tools/*.js` 加载的工具不受工具档限制。
@@ -195,3 +195,28 @@ You: /style                          ← 输入 /style 回车，面板出现在�
 - 名字索引按字符预算自适应：技能少时每行带描述，技能很多（本机 330 个）时自动降级为只列名字，约 +3K token/请求
 - 技能正文一旦进入对话历史，之后**每轮都会重发**（单个技能约 5–20K 字符），这是「加载进上下文」的固有代价；不需要时用 `/clear` 清掉
 - 技能自带的脚本由 AI 通过 `run_shell` 在技能目录内执行（同样走危险操作确认）
+
+## 多 Agent 编排与长任务自治
+
+- **写操作子 Agent 默认 worktree 隔离**：`task` 工具（以及 `parallel_tasks` / `orchestrate` / `run_workflow` 扇出的子 Agent）在 git 仓库里执行读写工具时，自动在独立的 git worktree（分支 `apicode/wt-*`，目录 `<项目父目录>/.apicode-worktrees/`）里运行，互不干扰；只读调研（只有 `read_file` / `grep` / `glob` 等）直接共享工作区。子 Agent 完成后在 worktree 内提交干净 diff 并登记为待验收，主 Agent 用 `worktree` 工具 `list` 查看、`diff` 检查、`accept` 合并回当前工作区（`git apply --3way`）、`discard` 丢弃；不验收可在配置里设 `subagentWorktree: false`，或在单次 `task` 指定 `isolation: "none"`。
+- **确定性工作流编排**：在 `.apicode/workflows/<name>.json`（或 `.js` 导出对象）定义固定流水线，用 `run_workflow` 工具或 `apicode workflow run <name> [--var k=v]` 执行。步骤类型：`command`（运行命令、校验退出码）、`prompt`（单个子 Agent）、`fanout`（按 `items` 并行扇出多个子 Agent，可设 `concurrency`）、`foreach`（逐个处理，支持 `isolation: "worktree"` 与 `continueOnError`）、`aggregate`（汇总 / 去重，支持 `mode: "dedupe"` / `"join"`）、`gate`（运行测试 / 构建闸门，失败则中止）。步骤间可用 `{{vars.x}}`、`{{item}}`、`{{index}}`、`{{steps.<id>.output|outputs|items}}`、`{{env.x}}` 模板引用。示例：按模块扇出并行审查 → 汇总去重 → 逐个修复（worktree）→ 全量测试闸门。
+- **结构化任务状态交接**：每个任务维护一份结构化状态（原始目标、当前阶段、已改文件、已通过 / 未通过的测试与构建、待办清单、备注），持久化在状态库并按项目根隔离；自动压缩或跨阶段时以「结构化任务状态」块固定在 pinned 内容里强制保留，不依赖自由文本摘要。任务结束前触发**客观验收闸门**：最近一次测试 / 构建失败、或测试通过后又改了代码（且未重新验证）时，阻止直接宣布完成——先注入提醒让模型修复并重跑（默认最多 2 次），仍不满足则在最终回答前附加「未经测试 / 构建验证」警告。仅改文档等非代码文件且从未跑过测试时不打扰。
+
+## 代码理解、精准编辑与验证闭环
+
+- **常驻 LSP 实时诊断**：`src/lsp-session.js` 按「服务器命令 + 项目根」池化复用语言服务器进程（TypeScript、Pyright、gopls、rust-analyzer 等，按 `lsp.servers` 配置或自动探测），首次编辑 `didOpen`，之后每次 `edit_file` / `batch_edit` 通过 `didChange` 增量推送并等待最新一次 `publishDiagnostics`，把类型错误、未定义变量、语法报错直接附在工具返回值末尾（空诊断不会误用上一次的旧结果）。没有可用服务器时自动回退一次性 `didOpen → diagnostics → didClose`。`lsp.resident: false` 关闭。
+- **跨文件影响面提示**：`src/impact.js` 在编辑后对比改动前后文件的导出符号（ESM `export function/class/const/interface/type/enum`、`export { a as b }`、`export default`；CommonJS `exports.x =` / `module.exports.x =` / `module.exports = { ... }`），签名新增 / 删除 / 变化时用代码索引 `findReferences` 查找其他文件的调用点，精简成 `【影响面】` 段落附在编辑结果末尾（最多 8 个符号、20 处引用、6 个文件）。只改函数体不触发。`autoImpact: false` 关闭。
+- **分层自动验证**：每次编辑类工具执行后，`src/affected-tests.js` 从项目文件依赖图（相对 require / import / export from / 动态 import，支持 TS `.js → .ts` 映射与 `/index`、扩展名补全）反向 BFS 找到受影响的测试文件，自动调用对应 runner（`node --test` / `vitest` / `jest`）只跑这些单测，结果（`【受影响单测】`）与通过 / 失败记录写入任务状态；前端文件（`.html/.htm/.jsx/.tsx/.vue/.svelte/.css/.scss/.less`）改动则用无头浏览器打开页面（`frontendUrl` 或改动的 html / 根 `index.html` 的 `file://` 地址），收集 `Runtime.exceptionThrown`、`console.error`、`Log.entryAdded` 错误并检测空白页（`【前端检查】`）。收尾阶段再通过 `run_build` / `run_tests` 跑全量构建与测试。
+
+## 按模型家族（Claude / GPT / DeepSeek）差异化调优与失败自纠偏
+
+- **提示词调优（`src/model-family.js`）**：启动时按模型名 / 协议识别模型家族，在系统提示词（风格段落之前、同一模型固定不变，不破坏 Prompt Cache 前缀）追加一段简短的家族调优说明：
+  - **Claude**：强调先说明打算、可并行发起互不依赖的工具调用、先查证再下结论、结论先行、不复述上下文；
+  - **GPT**：强调严格遵循用户给定的格式与约束、不臆测未读取的文件与接口、只传 schema 定义的参数、写前先读、最终答复列出改动与验证结果；
+  - **DeepSeek**：强调先想清步骤再行动但正文简洁、用准确工具名与合法 JSON 参数、一次一个明确调用、失败后依据返回信息修正而不是原样重复、用 edit_file 局部修改而非整文件重写；
+  - 其他模型（Qwen / GLM 等）不追加段落；`familyTuning: false` 或 `APICODE_FAMILY_TUNING=0` 关闭。
+- **失败自纠偏**：针对三类典型失败按家族给出更有针对性的纠偏提示（`familyCorrection: false` 或 `APICODE_FAMILY_CORRECTION=0` 关闭）：
+  - **工具参数不是合法 JSON**：不执行工具（避免用空参数误调用），直接把「哪个工具、解析错误、arguments 必须是合法 JSON」作为工具结果回灌（DeepSeek 额外强调只输出一个调用、正确转义引号与换行）；
+  - **空响应 / 只返回思考**：自动重试时注入的提醒文案按家族定制（如 DeepSeek 要求停止重复思考、直接给结论或调用工具）；
+  - **相同参数的同一工具调用连续重复**：累计连续重复次数（参数键排序后比对，不同调用即重置，每轮用户输入重置），达到家族阈值（DeepSeek 2 次、Claude / GPT 3 次）后在工具结果末尾附 `【自纠偏】…`，要求换参数、换工具或说明卡在哪里；
+  - **工具调用被 max_tokens 截断丢弃**：自动续写提示按家族定制（如 DeepSeek 提示精简参数、大文件拆成多次小的 edit_file / write_file）。

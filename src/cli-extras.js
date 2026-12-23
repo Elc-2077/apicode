@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install', 'doctor', 'migrate-home']);
+const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install', 'doctor', 'migrate-home', 'workflow', 'wf']);
 
 function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
 
@@ -494,9 +494,54 @@ async function runDoctorCli(argv) {
   return 0;
 }
 
+/**
+ * 确定性工作流：apicode workflow list [--cwd 目录] / apicode workflow run <name> [--var k=v]... [--json] [--cwd 目录]
+ */
+async function runWorkflowCli(argv) {
+  const wf = require('./workflow');
+  const rest = argv.slice(1);
+  const sub = (rest[0] || 'list').toLowerCase();
+  const cwd = path.resolve(flagValue(rest, '--cwd') || process.cwd());
+  if (sub === 'list') {
+    const list = wf.listWorkflows(cwd);
+    if (rest.includes('--json')) { console.log(JSON.stringify(list.map(w => ({ name: w.name, description: w.description || '', steps: (w.steps || []).length, file: w.file })), null, 2)); return 0; }
+    if (!list.length) { console.log('当前没有定义工作流。可在 .apicode/workflows/<name>.json|js 中定义。'); return 0; }
+    console.log('可用工作流：');
+    for (const w of list) console.log(`  ${w.name}${w.description ? ' — ' + w.description : ''}（${(w.steps || []).length} 步）`);
+    return 0;
+  }
+  if (sub === 'run') {
+    const name = rest[1] && !rest[1].startsWith('--') ? rest[1] : flagValue(rest, '--name');
+    const spec = name ? wf.loadWorkflow(name, cwd) : null;
+    if (!spec) { console.error(`✗ 未找到工作流：${name || '（缺少名称）'}`); return 2; }
+    const vars = {};
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--var' && rest[i + 1]) {
+        const kv = rest[i + 1]; const eq = kv.indexOf('=');
+        if (eq > 0) vars[kv.slice(0, eq)] = kv.slice(eq + 1);
+        i++;
+      }
+    }
+    // CLI 运行：子 Agent 走非交互 print 模式（runPrint），命令直接执行
+    const runSubagent = async (task) => {
+      const { runPrint } = require('./print-mode');
+      const res = await runPrint({ prompt: task.prompt, cwd, auto: true, outputFormat: 'text', print: true });
+      if (res && res.code && res.code !== 0) throw new Error(`子 Agent 退出码 ${res.code}`);
+      return res && res.text != null ? res.text : String(res && res.content || '');
+    };
+    const res = await wf.runWorkflow(spec, { runSubagent, rootDir: cwd, vars, onNotice: (n) => process.stderr.write(n) });
+    if (rest.includes('--json')) console.log(JSON.stringify(res, null, 2));
+    else console.log(wf.formatWorkflowResult(res, { includeAll: true }));
+    return res.ok ? 0 : 1;
+  }
+  console.error('用法：apicode workflow list | apicode workflow run <name> [--var k=v] [--json]');
+  return 2;
+}
+
 async function run(argv) {
   const cmd = String(argv[0] || '').toLowerCase();
   if (cmd === 'migrate-home') return runMigrateHomeCli(argv);
+  if (cmd === 'workflow' || cmd === 'wf') return runWorkflowCli(argv);
   if (cmd === 'doctor') return runDoctorCli(argv);
   if (cmd === 'skill' || cmd === 'skills') return runSkillCli(argv);
   if (cmd === 'plugin' || cmd === 'plugins') return runPluginCli(argv);

@@ -1,5 +1,7 @@
 #  配置
 
+状态存储：会话、用量记录、后台子 Agent 任务、检查点元数据与键值状态统一保存在 `~/.apicode/state.db`（SQLite，WAL 模式，Node 22.5+ / 24 内置 `node:sqlite`；不可用时自动退回 JSON 文件）。
+
 配置文件存储在 `~/.apicode/config.json`（API Key 写入时自动用 AES-256-GCM 加密为 `enc:v1:...`，读取时透明解密；可用环境变量 `APICODE_CONFIG_KEY` 指定主密钥）。老用户已有 `~/.api-usage-tracker/config.json` 时自动兼容继续读取；运行 `apicode migrate-home` 可安全迁移到 `~/.apicode`（`--dry-run` 先预览）；也可用 `APICODE_HOME` 指定其他数据目录。下文所有数据目录路径（`~/.api-usage-tracker/...`）均指该目录，默认即 `~/.apicode/...`
 
 支持多个 API 配置：
@@ -50,6 +52,14 @@
 | `video` | 视频抽帧配置（`video.ffmpeg` 指定 ffmpeg 路径） |
 | `permissions` / `hooks` / `mcpServers` | 权限规则、hooks、MCP 服务（见下文） |
 | `encryptKeys` | 设为 `false` 时明文保存 API Key（不推荐） |
+| `subagentWorktree` | 写操作子 Agent 的 worktree 隔离：`"auto"`（默认，读写工具的子 Agent 自动进独立 worktree）/ `true` / `false`；也可在单次 `task` 调用里用 `isolation: "worktree" \| "none" \| "auto"` 覆盖 |
+| `acceptanceGate` | 设为 `false` 关闭任务结束前的客观验收闸门（默认开启：最近测试 / 构建失败或改动后未重新验证时先提醒，多次后附警告） |
+| `autoImpact` | 设为 `false` 关闭编辑后的跨文件「影响面」提示（默认开启） |
+| `affectedTests` / `affectedTestTimeoutMs` | 编辑后按依赖映射自动只跑受影响的相关单测（默认开启，超时默认 45000ms）；设为 `false` 关闭 |
+| `frontendCheck` / `frontendUrl` / `frontendCheckTimeoutMs` | 前端文件（html / jsx / tsx / vue / svelte / css 等）改动后自动用无头浏览器打开页面扫 Console 报错与白屏（默认开启，超时默认 15000ms）；`frontendUrl` 指定要打开的地址，缺省优先打开改动的 html 或项目根 index.html |
+| `familyTuning` | 设为 `false` 关闭系统提示词里的模型家族差异化调优段落（默认开启，按模型名识别 Claude / GPT / DeepSeek；也可用 `APICODE_FAMILY_TUNING=0`） |
+| `familyCorrection` | 设为 `false` 关闭按模型家族定制的失败自纠偏提示（默认开启：非法 JSON 参数、空响应 / 只思考、相同工具调用连续重复、工具调用被截断丢弃；也可用 `APICODE_FAMILY_CORRECTION=0`） |
+| `lsp.resident` | 设为 `false` 关闭常驻 LSP 会话（默认开启：语言服务器按项目常驻复用，每次编辑后增量拉取诊断） |
 
 ### 项目级扩展目录 `.apicode/`
 
@@ -61,6 +71,7 @@
 | `.apicode/memory.md` | 项目长期记忆（`remember` 写入，启动时自动注入） |
 | `.apicode/hooks.json` | 项目级 hooks 配置（支持 PreToolUse / PostToolUse / UserPromptSubmit / Stop / SessionStart / SessionEnd / PreCompact / SubagentStop / Notification） |
 | `.apicode/skills/<name>/SKILL.md` | 项目技能（`apicode skill install` 默认安装位置） |
+| `.apicode/workflows/<name>.json|js` | 确定性工作流定义（`command` / `prompt` / `fanout` / `foreach` / `aggregate` / `gate`），可用 `run_workflow` 工具或 `apicode workflow run <name>` 执行 |
 | `.apicode/plugins/<name>/` | 项目插件（`apicode-plugin.json` 清单 + 入口模块导出的 tools / commands 与清单里的 hooks）；启用状态在 `~/.api-usage-tracker/plugins-state.json`，`/plugin` 切换 |
 
 用户级对应目录为 `~/.api-usage-tracker/agents`、`~/.api-usage-tracker/commands`、`~/.api-usage-tracker/tools`、`~/.api-usage-tracker/skills`、`~/.api-usage-tracker/plugins`（项目级优先）。

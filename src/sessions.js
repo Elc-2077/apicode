@@ -2,7 +2,10 @@
  * 会话历史持久化：把 REPL 对话（模型上下文 + 用于回放的纯文本记录）存到本地，
  * 供 /history 命令查看并恢复历史对话继续聊。
  *
- * 存储位置：~/.api-usage-tracker/sessions/<id>.json
+ * 存储：
+ *   - 优先写入统一状态库 <APICODE_HOME>/state.db 的 sessions 表（SQLite WAL，多窗口并发安全）；
+ *   - node:sqlite 不可用时（或 APICODE_STATE_STORE=json）回退到 <数据目录>/sessions/<id>.json；
+ *   - 旧的 JSON 会话文件在首次读取时自动导入状态库，不丢历史。
  * 每条会话：
  *   { id, title, model, cwd, createdAt, updatedAt, messages, display }
  *   - messages：Agent 原始消息数组（OpenAI / Anthropic 格式），恢复时直接装回 Agent
@@ -11,13 +14,17 @@
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const stateStore = require('./state-store');
 
 const MAX_SESSIONS = 200;
 const MAX_FILE_BYTES = 8 * 1024 * 1024; // 单条会话上限 8MB（含图片 base64 时避免写爆磁盘）
 
 // 每次现算（经 src/paths.js：APICODE_HOME > 兼容旧 ~/.api-usage-tracker > ~/.apicode）
 function sessionDir() { return require('./paths').dataPath('sessions'); }
+
+function getStore() {
+  try { return stateStore.open(); } catch (e) { return null; }
+}
 
 function ensureDir() {
   try {
@@ -43,19 +50,76 @@ function makeTitle(text) {
   return s.length > 36 ? s.slice(0, 36) + '…' : s;
 }
 
+function safeId(id) {
+  return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
 function sessionFile(id) {
-  const safe = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safe = safeId(id);
   if (!safe) return null;
   return path.join(sessionDir(), safe + '.json');
 }
 
+function normalizeSession(data) {
+  if (!data || !data.id) return null;
+  if (!Array.isArray(data.messages)) data.messages = [];
+  if (!Array.isArray(data.display)) data.display = [];
+  return data;
+}
+
+/** 读取旧 JSON 会话文件（状态库不可用或首次导入时用） */
+function readSessionFile(id) {
+  const file = sessionFile(id);
+  if (!file) return null;
+  try {
+    if (!fs.existsSync(file)) return null;
+    return normalizeSession(JSON.parse(fs.readFileSync(file, 'utf8')));
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 列出 sessions/ 目录里的全部 JSON 会话（旧文件） */
+function scanSessionFiles() {
+  const out = [];
+  let names = [];
+  const dir = sessionDir();
+  try {
+    if (!fs.existsSync(dir)) return out;
+    names = fs.readdirSync(dir).filter(n => n.endsWith('.json'));
+  } catch (e) {
+    return out;
+  }
+  for (const name of names) {
+    try {
+      const full = path.join(dir, name);
+      const st = fs.statSync(full);
+      const data = normalizeSession(JSON.parse(fs.readFileSync(full, 'utf8')));
+      if (!data) continue;
+      out.push({ data, mtime: st.mtimeMs });
+    } catch (e) { /* 跳过损坏文件 */ }
+  }
+  return out;
+}
+
+function summarize(data, fallbackTime) {
+  const msgs = Array.isArray(data.display) ? data.display : [];
+  return {
+    id: data.id,
+    title: data.title || '（空对话）',
+    model: data.model || '',
+    cwd: data.cwd || '',
+    createdAt: data.createdAt || fallbackTime || 0,
+    updatedAt: data.updatedAt || fallbackTime || 0,
+    turns: msgs.filter(m => m.role === 'user').length,
+    preview: msgs.length ? String(msgs[msgs.length - 1].text || '').replace(/\s+/g, ' ').slice(0, 48) : ''
+  };
+}
+
 function saveSession(session) {
   if (!session || !session.id) return false;
-  if (!ensureDir()) return false;
-  const file = sessionFile(session.id);
-  if (!file) return false;
   const payload = {
-    id: session.id,
+    id: String(session.id),
     title: session.title || makeTitle(''),
     model: session.model || '',
     cwd: session.cwd || '',
@@ -72,6 +136,18 @@ function saveSession(session) {
     try { json = JSON.stringify(payload); } catch (e) { return false; }
     if (Buffer.byteLength(json, 'utf8') > MAX_FILE_BYTES) return false;
   }
+  // 1) 统一状态库（SQLite WAL）：多窗口并发写不会互相覆盖
+  const store = getStore();
+  if (store) {
+    try {
+      store.putSession(payload);
+      pruneSessions();
+      return true;
+    } catch (e) { /* 写入失败回退 JSON 文件 */ }
+  }
+  if (!ensureDir()) return false;
+  const file = sessionFile(payload.id);
+  if (!file) return false;
   try {
     fs.writeFileSync(file, json, 'utf8');
     pruneSessions();
@@ -82,48 +158,44 @@ function saveSession(session) {
 }
 
 function loadSession(id) {
-  const file = sessionFile(id);
-  if (!file) return null;
-  try {
-    if (!fs.existsSync(file)) return null;
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!data || !data.id) return null;
-    if (!Array.isArray(data.messages)) data.messages = [];
-    if (!Array.isArray(data.display)) data.display = [];
-    return data;
-  } catch (e) {
-    return null;
+  const safe = safeId(id);
+  if (!safe) return null;
+  const store = getStore();
+  if (store) {
+    try {
+      const rec = store.getSession(safe);
+      if (rec) return normalizeSession(rec);
+    } catch (e) { /* 继续尝试旧文件 */ }
   }
+  const data = readSessionFile(safe);
+  if (data && store) {
+    // 旧 JSON 会话首次读取时导入状态库（保留原文件不删）
+    try { store.putSession(data); } catch (e) { /* ignore */ }
+  }
+  return data;
 }
 
 /** 列出历史会话（按更新时间倒序），只返回摘要字段 */
 function listSessions(limit) {
-  let names = [];
-  const dir = sessionDir();
-  try {
-    if (!fs.existsSync(dir)) return [];
-    names = fs.readdirSync(dir).filter(n => n.endsWith('.json'));
-  } catch (e) {
-    return [];
-  }
   const out = [];
-  for (const name of names) {
-    try {
-      const st = fs.statSync(path.join(dir, name));
-      const data = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      if (!data || !data.id) continue;
-      const msgs = Array.isArray(data.display) ? data.display : [];
-      out.push({
-        id: data.id,
-        title: data.title || '（空对话）',
-        model: data.model || '',
-        cwd: data.cwd || '',
-        createdAt: data.createdAt || st.mtimeMs,
-        updatedAt: data.updatedAt || st.mtimeMs,
-        turns: msgs.filter(m => m.role === 'user').length,
-        preview: msgs.length ? String(msgs[msgs.length - 1].text || '').replace(/\s+/g, ' ').slice(0, 48) : ''
-      });
-    } catch (e) { /* 跳过损坏文件 */ }
+  const store = getStore();
+  if (store) {
+    let records = [];
+    try { records = store.listSessions(); } catch (e) { records = []; }
+    const seen = new Set(records.map(r => r && r.id).filter(Boolean));
+    // 旧 JSON 会话文件：尚未进入状态库的，导入后一起参与排序
+    for (const { data, mtime } of scanSessionFiles()) {
+      if (seen.has(data.id)) continue;
+      seen.add(data.id);
+      try { store.putSession(data); } catch (e) { /* ignore */ }
+      records.push(data);
+    }
+    for (const r of records) {
+      if (!r || !r.id) continue;
+      out.push(summarize(r, r.updatedAt || 0));
+    }
+  } else {
+    for (const { data, mtime } of scanSessionFiles()) out.push(summarize(data, mtime));
   }
   out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const lim = limit > 0 ? limit : 50;
@@ -132,6 +204,15 @@ function listSessions(limit) {
 
 function pruneSessions() {
   try {
+    const store = getStore();
+    if (store) {
+      const all = store.listSessions().filter(s => s && s.id);
+      all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      for (const s of all.slice(MAX_SESSIONS)) {
+        try { store.deleteSession(s.id); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
     const list = listSessions(MAX_SESSIONS + 50);
     for (const s of list.slice(MAX_SESSIONS)) {
       const f = sessionFile(s.id);

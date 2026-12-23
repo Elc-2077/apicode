@@ -87,6 +87,10 @@ class Agent {
     // 会话级备份：修改文件前自动备份原始版本，/rollback 回滚
     this.backupSession = config.backupSession || createBackupSession();
     this.compactionCount = 0;
+    // 结构化任务状态（原始目标 / 已改文件 / 测试结果 / 待办）与客观验收闸门
+    this.taskState = null;
+    this.acceptanceGate = config.acceptanceGate !== false;
+    this.acceptanceGateMaxNudges = Number.isFinite(Number(config.acceptanceGateMaxNudges)) ? Number(config.acceptanceGateMaxNudges) : 2;
     // MCP 管理器（可选）：提供的外部工具（mcp__server__tool）每轮动态拼进工具列表
     this.mcp = config.mcp || null;
 
@@ -374,7 +378,16 @@ class Agent {
   }
 
   async _execSubagent(task, def, desc, parentHooks = {}) {
-    if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 启动：${desc}${def ? ' [' + def.name + ']' : ''}\n`);
+    const subWorktree = require('./subagent-worktree');
+    const subAllowed = Array.isArray(task && task.allowedTools) && task.allowedTools.length
+      ? task.allowedTools.slice()
+      : (def && def.tools ? def.tools : (this.allowedTools ? this.allowedTools.slice() : null));
+    // 写操作子 Agent 默认进入独立 git worktree（只读调研共享主工作区）；task.isolation / config.subagentWorktree 可覆盖
+    let wt = null;
+    if (subWorktree.isGitRepo(this.rootDir) && !(task && task.cwd) && subWorktree.resolveIsolation(task, def, this.config, subAllowed)) {
+      try { wt = subWorktree.prepareSubagentWorktree(this.rootDir); } catch (e) { wt = null; }
+    }
+    if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 启动：${desc}${def ? ' [' + def.name + ']' : ''}${wt ? '（独立 worktree 隔离）' : ''}\n`);
     const subConfig = Object.assign({}, this.config, {
       depth: this.depth + 1,
       backupSession: this.backupSession,
@@ -385,13 +398,16 @@ class Agent {
       mcp: null,
       logger: this.logger,
       trace: this.trace,
-      cost: this.cost
+      cost: this.cost,
+      // 已经在 worktree 里的子 Agent 不再为嵌套子任务重复开 worktree
+      subagentWorktree: false
     });
     if (def && def.model) subConfig.model = def.model;
-    if (task && task.cwd) subConfig.rootDir = path.resolve(this.rootDir, String(task.cwd));
+    if (wt) subConfig.rootDir = wt.path;
+    else if (task && task.cwd) subConfig.rootDir = path.resolve(this.rootDir, String(task.cwd));
     delete subConfig.messages;
     delete subConfig.client;
-    const sub = new Agent(subConfig);
+    const sub = typeof this.subagentFactory === 'function' ? this.subagentFactory(subConfig) : new Agent(subConfig);
     sub.skills = this.skills;
     sub.styleId = this.styleId;
     sub.mode = this.mode;
@@ -399,8 +415,7 @@ class Agent {
     sub.agentsMd = this.agentsMd;
     sub.reasoningEffort = def && def.reasoning ? def.reasoning : this.reasoningEffort;
     // task.allowedTools（如 code_review 的只读评审子 Agent）优先于类型化子 Agent 的工具集限制
-    if (Array.isArray(task && task.allowedTools) && task.allowedTools.length) sub.allowedTools = task.allowedTools.slice();
-    else sub.allowedTools = def && def.tools ? def.tools : (this.allowedTools ? this.allowedTools.slice() : null);
+    sub.allowedTools = subAllowed ? subAllowed.slice() : null;
     // 显式工具集（子 Agent 定义 / task.allowedTools）是权威白名单，不再叠加 core 档限制
     if (Array.isArray(sub.allowedTools) && sub.allowedTools.length) sub._profileAllowed = null;
     sub._syncSystemPrompt();
@@ -410,6 +425,11 @@ class Agent {
         sub.systemPrompt += extra;
         if (sub.type !== 'anthropic' && sub.messages.length && sub.messages[0].role === 'system') sub.messages[0].content = sub.systemPrompt;
       }
+    }
+    if (wt) {
+      const note = `\n\n【工作区隔离】你正在独立 git worktree（${wt.path}，分支 ${wt.branch}）中工作，可以放心直接编辑文件，不会影响主工作区和其他并行子 Agent。完成后你的改动会被自动提交为干净 diff，由主 Agent 验收合并。`;
+      sub.systemPrompt += note;
+      if (sub.type !== 'anthropic' && sub.messages.length && sub.messages[0].role === 'system') sub.messages[0].content = sub.systemPrompt;
     }
     if (parentHooks._onSubCreated) { try { parentHooks._onSubCreated(sub); } catch (e) { /* ignore */ } }
     // 前台子任务超时：task.timeout_sec（后台任务已在 _startBackgroundSubagent 里处理超时）
@@ -442,6 +462,7 @@ class Agent {
         ? await this.scheduler.run(runOnce, { label: desc, priority: task && task.priority })
         : await runOnce();
     } catch (e) {
+      if (wt) { try { subWorktree.discardSubagentWorktree(wt); } catch (e2) { /* ignore */ } }
       if (timedOut) throw new Error(`子 Agent 超时（${timeoutSec} 秒）已中止`);
       throw e;
     } finally {
@@ -458,7 +479,27 @@ class Agent {
         await runHooks(this.hooksConfig, 'SubagentStop', { event: 'SubagentStop', subagent: def ? def.name : null, description: desc, result: String((res && res.content) || '').slice(0, 4000), cwd: this.rootDir }, { cwd: this.rootDir });
       } catch (e) { /* ignore */ }
     }
-    return (res && res.content) || '';
+    let content = (res && res.content) || '';
+    // worktree 隔离：把子 Agent 的改动提交成干净 diff 并登记待验收（主 Agent 用 worktree 工具 accept / discard）
+    if (wt) {
+      try {
+        const cm = subWorktree.commitSubagentWorktree(wt, `subagent: ${desc}`);
+        if (cm.committed) {
+          subWorktree.registerPendingWorktree({
+            id: wt.id, rootDir: wt.rootDir, path: wt.path, branch: wt.branch, base: wt.base,
+            description: desc, files: cm.files, stat: cm.stat, commit: cm.commit, createdAt: wt.createdAt
+          });
+          const info = `\n\n【worktree 待验收】子 Agent 在独立 worktree 中修改了 ${cm.files.length} 个文件（分支 ${wt.branch}，id ${wt.id}）：\n${cm.files.map(f => '  - ' + f).join('\n')}\n主 Agent 请审查 diff 后决定是否合并：worktree(action="diff", id="${wt.id}") 查看，worktree(action="accept", id="${wt.id}") 合并进主工作区，worktree(action="discard", id="${wt.id}") 丢弃。`;
+          content += info;
+          if (parentHooks.onNotice) parentHooks.onNotice(`\n🌿 子 Agent 改动已提交到独立 worktree（${wt.id}，${cm.files.length} 个文件），等待主 Agent 验收\n`);
+        } else {
+          try { subWorktree.discardSubagentWorktree(wt); } catch (e2) { /* ignore */ }
+        }
+      } catch (e) {
+        content += `\n\n【worktree 隔离】提交子 Agent 改动失败：${e && e.message ? e.message : e}（改动仍保留在 ${wt.path}）`;
+      }
+    }
+    return content;
   }
 
   /** 编辑后自动收集 LSP 诊断 */
@@ -475,8 +516,17 @@ class Agent {
       for (const w of Array.isArray(args.writes) ? args.writes : []) if (w && w.path) files.push(w.path);
     } else if (args && args.path) files.push(args.path);
     const out = [];
+    const resident = !(cfg && cfg.resident === false);
+    const lspSession = resident ? require('./lsp-session') : null;
     for (const f of Array.from(new Set(files)).slice(0, 5)) {
-      const r = await collectDiagnostics({ file: path.resolve(this.rootDir, f), rootDir: this.rootDir, config: cfg, timeoutMs: cfg.timeoutMs });
+      const abs = path.resolve(this.rootDir, f);
+      let r = null;
+      // 常驻 LSP 优先：复用后台进程，只发 didChange 拉取最新诊断（毫秒级）；失败再回退一次性冷启动
+      if (lspSession) {
+        r = await lspSession.residentDiagnostics({ file: abs, rootDir: this.rootDir, config: cfg, servers, timeoutMs: cfg.timeoutMs });
+        if (r && r.ok === false) r = null;
+      }
+      if (!r) r = await collectDiagnostics({ file: abs, rootDir: this.rootDir, config: cfg, timeoutMs: cfg.timeoutMs });
       if (r && r.text) out.push(r.text);
     }
     return out.join('\n');
@@ -542,6 +592,9 @@ class Agent {
       cancelSubagent: (id) => this._cancelSubagent(id),
       scheduler: this.scheduler,
       schedulerStats: () => (this.scheduler && typeof this.scheduler.stats === 'function' ? this.scheduler.stats() : null),
+      recordTestResult: (r) => this._recordTestResult(r),
+      noteEditedFiles: (files) => this._noteEditedFiles(files),
+      onNotice: (msg) => { if (hooks && typeof hooks.onNotice === 'function') hooks.onNotice(msg); },
       logger: this.logger,
       trace: this.trace
     };
@@ -801,9 +854,11 @@ class Agent {
 
   /** 按当前工具集生成系统提示（只在初始化 / 显式切换模型 / 模式 / 风格时重建；解锁工具不会触发重建） */
   _buildSystemPrompt() {
+    const fam = require('./model-family');
     return buildSystemPrompt(this.model, this.skills, this.styleId, {
       mode: this.mode, agentsMd: this.agentsMd, memory: this.memoryEnabled ? this.memory : null,
-      tools: this._enabledBuiltinToolNames(), lazyTools: this._lazyEnabled()
+      tools: this._enabledBuiltinToolNames(), lazyTools: this._lazyEnabled(),
+      type: this.type, familyTuning: fam.familyTuningEnabled(this.config)
     });
   }
 
@@ -863,6 +918,12 @@ class Agent {
       } catch (e) { /* hook 异常不影响主流程 */ }
     }
     await this._ensureClient();
+    // 结构化任务状态：新会话首轮记录原始目标；后续轮次沿用同一状态块（压缩时强制保留，结束前做验收闸门）
+    try {
+      const fresh = !this.messages.some(m => m && m.role === 'user');
+      this._ensureTaskState(typeof userMessage === 'string' ? userMessage : '', fresh);
+    } catch (e) { /* 状态维护失败不影响主流程 */ }
+    this._toolCallRepeat = null;   // 每轮用户输入重置「相同工具调用重复」计数（失败自纠偏用）
     if (!this.trace) { try { this.trace = this.logger.startTrace('run'); } catch (e) { /* ignore */ } }
     // 自动模型路由：仅影响本次 run，结束后恢复用户选择的模型
     let routedFrom = null;
@@ -943,6 +1004,15 @@ class Agent {
 
   clear() {
     this.messages = this.type === 'anthropic' ? [] : [{ role: 'system', content: this.systemPrompt }];
+    // 新会话：结构化任务状态一并重置
+    this.taskState = null;
+    try { require('./task-state').clearTaskState(this.rootDir); } catch (e) { /* ignore */ }
+  }
+
+  /** 结构化任务状态块（压缩时强制保留；没有状态时返回空串） */
+  _taskStateBlock(lang) {
+    if (!this.taskState) return '';
+    try { return require('./task-state').formatStateBlock(this.taskState, lang); } catch (e) { return ''; }
   }
 
   /**
@@ -1048,7 +1118,7 @@ class Agent {
 
     this.messages = buildCompactedMessages(summary, this.type, this.systemPrompt, {
       recentMessages: tail,
-      pinned: buildPinnedState({ todos: this.todos, changedFiles: this._changedFiles() }, lang),
+      pinned: [buildPinnedState({ todos: this.todos, changedFiles: this._changedFiles() }, lang), this._taskStateBlock(lang)].filter(Boolean).join('\n\n'),
       lang
     });
     this.compactionCount = (this.compactionCount || 0) + 1;
@@ -1075,6 +1145,107 @@ class Agent {
       if (rel) out.push(String(rel).replace(/\\/g, '/'));
     }
     return out;
+  }
+
+  // ── 结构化任务状态与验收闸门（src/task-state.js） ──
+
+  /** 取（或新建 / 重置）结构化任务状态；fresh=true 表示新会话首轮 */
+  _ensureTaskState(goal, fresh) {
+    if (!this.acceptanceGate && this.taskState === undefined) return null;
+    const ts = require('./task-state');
+    if (fresh) {
+      this.taskState = ts.createTaskState(goal);
+    } else {
+      if (!this.taskState) { try { this.taskState = ts.loadTaskState(this.rootDir); } catch (e) { this.taskState = null; } }
+      if (!this.taskState) this.taskState = ts.createTaskState(goal);
+      else if (!this.taskState.goal && goal) this.taskState.goal = String(goal).trim().slice(0, 1000);
+    }
+    // 不在这里落盘：只在真正发生编辑 / 测试记录时保存，避免只读场景顺手创建数据目录
+    return this.taskState;
+  }
+
+  /** 记录本次编辑改动的文件（executeToolBatch 在编辑类工具执行后调用） */
+  _noteEditedFiles(files) {
+    if (!this.taskState) return;
+    try {
+      require('./task-state').recordEdit(this.taskState, files);
+      require('./task-state').saveTaskState(this.rootDir, this.taskState);
+    } catch (e) { /* ignore */ }
+  }
+
+  /**
+   * 编辑后的分层自动验证：
+   *   1. 受影响单测（按依赖映射只跑相关测试文件，秒级反馈）；
+   *   2. 前端文件改动 → 无头浏览器扫 Console 报错 / 白屏（配置了 frontendUrl 或改了 html 时）。
+   * 返回要附在工具结果末尾的文本（没有可跑的内容返回空串）。
+   */
+  async _postEditChecks(diffs) {
+    const files = (Array.isArray(diffs) ? diffs : []).map(d => d && d.path).filter(Boolean);
+    if (!files.length) return '';
+    const parts = [];
+    const cfg = this.config || {};
+    if (cfg.affectedTests !== false) {
+      try {
+        const at = require('./affected-tests');
+        const now = Date.now();
+        if (!this._affectedGraph || this._affectedGraph.rootDir !== this.rootDir || now - this._affectedGraph.at > 1500) {
+          this._affectedGraph = { rootDir: this.rootDir, at: now, graph: at.buildDependencyGraph(this.rootDir) };
+        }
+        const r = await at.runAffectedTests({ rootDir: this.rootDir, changedFiles: files, graph: this._affectedGraph.graph, timeoutMs: cfg.affectedTestTimeoutMs || 45000 });
+        if (r.ran) {
+          this._recordTestResult({ kind: 'test', ok: !!r.ok, cmd: r.cmd, summary: r.summary });
+          if (r.text) parts.push(r.text);
+        }
+      } catch (e) { /* 受影响单测失败不影响主流程 */ }
+    }
+    if (cfg.frontendCheck !== false) {
+      try {
+        const fc = require('./frontend-check');
+        if (files.some(fc.isFrontendFile)) {
+          const r = await fc.runFrontendCheck({ rootDir: this.rootDir, files, url: cfg.frontendUrl, browser: cfg.frontendBrowser, timeoutMs: cfg.frontendCheckTimeoutMs || 15000 });
+          if (r.ran) {
+            this._recordTestResult({ kind: 'build', ok: !!r.ok, cmd: 'frontend-check', summary: r.ok ? '通过' : `Console 报错 ${r.errors ? r.errors.length : 0} 条` });
+            if (r.text) parts.push(r.text);
+          }
+        }
+      } catch (e) { /* 前端检查失败不影响主流程 */ }
+    }
+    return parts.join('\n\n');
+  }
+
+  /** 影响面提示：改了导出符号 / 签名时，用代码索引把其他文件的调用点精简附在编辑结果里 */
+  _impactNotice(diffs) {
+    if (this.config && this.config.autoImpact === false) return '';
+    try {
+      const r = require('./impact').analyzeImpact(diffs, { rootDir: this.rootDir });
+      return r && r.text ? r.text : '';
+    } catch (e) { return ''; }
+  }
+
+  /** 记录一次测试 / 构建结果（run_tests / run_build 工具执行后调用） */
+  _recordTestResult(r) {
+    if (!this.taskState) return;
+    try {
+      require('./task-state').recordTestResult(this.taskState, r);
+      require('./task-state').saveTaskState(this.rootDir, this.taskState);
+    } catch (e) { /* ignore */ }
+  }
+
+  /** 同步待办清单到结构化状态 */
+  _syncTaskTodos() {
+    if (!this.taskState) return;
+    try {
+      require('./task-state').syncTodos(this.taskState, this.todos);
+      require('./task-state').saveTaskState(this.rootDir, this.taskState);
+    } catch (e) { /* ignore */ }
+  }
+
+  /** 验收闸门：返回 { nudge } / { warning } / null / { ok:true } */
+  _checkAcceptanceGate(attempts) {
+    if (!this.acceptanceGate || !this.taskState) return null;
+    try {
+      return require('./task-state').evaluateAcceptance(this.taskState, { attempts, maxNudges: this.acceptanceGateMaxNudges });
+    } catch (e) { return null; }
   }
 
   /**

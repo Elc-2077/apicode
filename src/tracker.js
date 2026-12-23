@@ -2,40 +2,79 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const dayjs = require('dayjs');
+const stateStore = require('./state-store');
 
 // 数据存储路径：统一经 src/paths.js（APICODE_HOME > 兼容旧 ~/.api-usage-tracker > ~/.apicode）
 const paths = require('./paths');
 function dataFilePath() { return paths.dataPath('records.json'); }
+
+function getStore() {
+  try { return stateStore.open(); } catch (e) { return null; }
+}
 
 // 确保数据目录存在
 function ensureDataDir() {
   paths.ensureDataDir();
 }
 
-// 读取所有记录
-function loadRecords() {
-  ensureDataDir();
+/** 原子写 records.json（兼容导出快照：外部工具仍可直接读 JSON；并发场景以 SQLite 为准） */
+function writeRecordsMirror(records) {
+  try {
+    ensureDataDir();
+    const file = dataFilePath();
+    const tmp = file + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 6);
+    fs.writeFileSync(tmp, JSON.stringify(records, null, 2), 'utf-8');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) { return false; }
+}
+
+/** 从旧 records.json 读取（状态库不可用 / 首次导入） */
+function readRecordsFile() {
   const DATA_FILE = dataFilePath();
-
-  if (!fs.existsSync(DATA_FILE)) {
-    return [];
-  }
-
+  if (!fs.existsSync(DATA_FILE)) return [];
   try {
     const data = fs.readFileSync(DATA_FILE, 'utf-8');
-    return JSON.parse(data);
+    const arr = JSON.parse(data);
+    return Array.isArray(arr) ? arr : [];
   } catch (error) {
     console.error('Error reading data file:', error.message);
     return [];
   }
 }
 
+// 读取所有记录（优先统一状态库；旧 records.json 首次读取时导入状态库）
+function loadRecords() {
+  const store = getStore();
+  if (store) {
+    try {
+      const recs = store.allUsage();
+      if (recs.length) return recs;
+    } catch (e) { /* 回退文件 */ }
+    const legacy = readRecordsFile();
+    if (legacy.length) {
+      try { store.replaceUsage(legacy); } catch (e) { /* ignore */ }
+      return legacy;
+    }
+    return [];
+  }
+  return readRecordsFile();
+}
+
 // 保存记录
 function saveRecords(records) {
   ensureDataDir();
-
+  const list = Array.isArray(records) ? records : [];
+  const store = getStore();
+  if (store) {
+    try {
+      store.replaceUsage(list);
+      writeRecordsMirror(list);
+      return;
+    } catch (e) { /* 回退文件 */ }
+  }
   try {
-    fs.writeFileSync(dataFilePath(), JSON.stringify(records, null, 2), 'utf-8');
+    fs.writeFileSync(dataFilePath(), JSON.stringify(list, null, 2), 'utf-8');
   } catch (error) {
     throw new Error(`Failed to save records: ${error.message}`);
   }
@@ -43,8 +82,6 @@ function saveRecords(records) {
 
 // 添加新记录
 function addRecord({ platform, model, inputTokens, outputTokens, cost, note, apiName }) {
-  const records = loadRecords();
-
   const record = {
     id: Date.now().toString(),
     timestamp: new Date().toISOString(),
@@ -57,9 +94,20 @@ function addRecord({ platform, model, inputTokens, outputTokens, cost, note, api
     apiName: apiName || undefined
   };
 
+  const store = getStore();
+  if (store) {
+    try {
+      // 并发窗口下同一毫秒内可能产生重复 id：加随机后缀避免冲突
+      const existing = store.allUsage();
+      if (existing.some(r => r && r.id === record.id)) record.id = record.id + '-' + Math.random().toString(36).slice(2, 6);
+      store.addUsage(record);
+      writeRecordsMirror(store.allUsage());
+      return record;
+    } catch (e) { /* 回退文件 */ }
+  }
+  const records = readRecordsFile();
   records.push(record);
-  saveRecords(records);
-
+  writeRecordsMirror(records);
   return record;
 }
 
@@ -199,8 +247,9 @@ function exportData(format = 'json', outputPath) {
 // 重置所有数据
 function resetData() {
   ensureDataDir();
+  const store = getStore();
+  if (store) { try { store.clearUsage(); } catch (e) { /* ignore */ } }
   const DATA_FILE = dataFilePath();
-
   if (fs.existsSync(DATA_FILE)) {
     fs.unlinkSync(DATA_FILE);
   }

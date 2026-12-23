@@ -17,6 +17,24 @@ function checkpointsRoot() {
   return process.env.APICODE_CHECKPOINT_DIR || paths.dataPath('checkpoints');
 }
 
+function openStateStore() {
+  try { return require('./state-store').open(); } catch (e) { return null; }
+}
+
+/** 检查点目录是否位于默认的 checkpoints 根目录下（只有这类检查点把元数据放进统一状态库） */
+function isDefaultCheckpointDir(dir) {
+  if (process.env.APICODE_CHECKPOINT_DIR) return false;
+  const root = path.resolve(checkpointsRoot());
+  const abs = path.resolve(dir || '');
+  return abs === root || abs.startsWith(root + path.sep);
+}
+
+/** 检查点在状态库里的主键（规范化后的绝对路径） */
+function cpKey(dir) {
+  const abs = path.resolve(dir || '');
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
 function createCheckpointStore(opts = {}) {
   const rootDir = path.resolve(opts.rootDir || process.cwd());
   const dir = opts.dir || path.join(checkpointsRoot(), `cp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
@@ -109,7 +127,13 @@ function wrapStore(store) {
     _persist() {
       try {
         fs.mkdirSync(store.dir, { recursive: true });
-        fs.writeFileSync(path.join(store.dir, 'steps.json'), JSON.stringify({ rootDir: store.rootDir, steps: store.steps, seq: store.seq, blobSeq: store._blobSeq }, null, 2), 'utf-8');
+        const data = { rootDir: store.rootDir, dir: store.dir, steps: store.steps, seq: store.seq, blobSeq: store._blobSeq };
+        // 默认检查点目录：步骤元数据写入统一状态库（SQLite WAL）；自定义目录（测试 / APICODE_CHECKPOINT_DIR）仍写 steps.json
+        if (isDefaultCheckpointDir(store.dir)) {
+          const st = openStateStore();
+          if (st) { st.putCheckpoint(cpKey(store.dir), data); return; }
+        }
+        fs.writeFileSync(path.join(store.dir, 'steps.json'), JSON.stringify(data, null, 2), 'utf-8');
       } catch (e) { /* ignore */ }
     }
   };
@@ -118,8 +142,14 @@ function wrapStore(store) {
 
 /** 从磁盘重新打开 checkpoint store（用于跨进程恢复） */
 function openCheckpointStore(dir) {
-  const data = JSON.parse(fs.readFileSync(path.join(dir, 'steps.json'), 'utf-8'));
-  const store = { rootDir: data.rootDir, dir, steps: data.steps || [], seq: data.seq || 0, _cur: null, _blobSeq: data.blobSeq || 0 };
+  const absDir = path.resolve(dir);
+  let data = null;
+  if (isDefaultCheckpointDir(absDir)) {
+    const st = openStateStore();
+    if (st) { try { data = st.getCheckpoint(cpKey(absDir)); } catch (e) { data = null; } }
+  }
+  if (!data) data = JSON.parse(fs.readFileSync(path.join(absDir, 'steps.json'), 'utf-8'));
+  const store = { rootDir: data.rootDir, dir: absDir, steps: data.steps || [], seq: data.seq || 0, _cur: null, _blobSeq: data.blobSeq || 0 };
   store._cur = store.steps[store.steps.length - 1] || null;
   return wrapStore(store);
 }

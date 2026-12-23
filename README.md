@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销不到 2K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.21.0** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.22.0** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -10,7 +10,7 @@
 ## 核心卖点
 
 - **零黑盒，不暗改降智**：`apicode doctor` 与会话内 `/doctor` 摊开最近 50 轮快照——请求的模型 vs 响应实际返回的模型（抓中转偷换模型）、当前思考档位与每轮 thinking tokens（看思考量有没有掉）、缓存命中率、首轮固定 token 开销、已压缩次数，以及沙箱 / MCP / 浏览器就绪状态；`apicode doctor --ping` 还能发一次极短探活测延迟并核对实际模型
-- **首轮超低 Token 开销**：默认 `lazy` 工具档只发 Core-9 + 一个极轻量的 `search_tools`（首轮固定 1,989 tokens，旧版全量 9,466，省 79%）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
+- **首轮超低 Token 开销**：默认 `lazy` 工具档只发 Core-9 + 一个极轻量的 `search_tools`（首轮固定 2,124 tokens，旧版全量 10,011，省 79%）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
 - **全模型与中转站零摩擦**：OpenAI 兼容 / Anthropic / Responses 三套协议，任意 baseUrl 与中转站即填即用；DeepSeek 推理内容、Anthropic thinking、`reasoning_effort` 自动适配，不认参数时自动降级重试
 - **Windows 原生友好**：纯 JS 无原生编译依赖，PowerShell / Git Bash 都能跑；AppContainer 沙箱、原生路径与 CRLF 编辑兼容，中文界面与提示词全内置
 
@@ -31,8 +31,10 @@ git diff | apicode -p "审查这些改动" --output-format json
 ## 核心能力
 
 - **默认 10 个基础工具（lazy 档）**：Core-9（读 / 写 / 改 / 搜 / 终端 / 子任务 / todo）+ `search_tools`；Git、浏览器、向量索引、质量检查等 51 个扩展工具由模型按需解锁（遵守子 Agent 白名单与 `permissions.deny`），也可设 `toolProfile: "core"`（只发 Core-9）/ `"full"`（一次全给）或 `enabledTools` 直接启用；MCP 与插件始终可用
+- **多 Agent 编排**：写操作子 Agent 默认独立 git worktree 隔离并由主 Agent 验收合并；`run_workflow` 用配置定义确定性流水线（扇出审查 → 汇总 → 修复 → 测试闸门）；结构化任务状态 + 任务结束前验收闸门
+- **编辑验证闭环**：常驻 LSP 每次编辑后增量拉取诊断；改导出符号自动附跨文件调用点；改完只跑受影响单测，前端改动自动无头浏览器扫 Console 报错与白屏
 - **编辑精准**：`edit_file` 支持精确 → 空白模糊（缩进对齐、CRLF 兼容）→ 按行号替换回退；`batch_edit` 原子落盘
-- **Agent 闭环**：子 Agent（`task`）、`todo_write`、计划模式、权限规则、沙箱、自动备份与 `/rollback`、上下文自动压缩、长期记忆
+- **Agent 闭环**：子 Agent（`task`，支持 worktree 隔离）、`todo_write`、计划模式、权限规则、沙箱、自动备份与 `/rollback`、上下文自动压缩、长期记忆
 - **提示缓存**：Anthropic 缓存断点 + OpenAI `prompt_cache_key`，多轮对话稳定复用前缀
 - **界面**：全屏底部输入区、`@` 文件补全、`/` 命令面板、内联 diff、Markdown 高亮
 - **插件市场**：`apicode -hub` 浏览 / 安装 / 发布插件与技能，安装前校验 SHA-256 完整性与 Ed25519 签名并展示 diff 确认
@@ -43,6 +45,7 @@ git diff | apicode -p "审查这些改动" --output-format json
 ```bash
 apicode doctor [--ping]      # 透明诊断：模型是否被换 / 思考量 / 缓存 / 首轮开销 / 沙箱·MCP·浏览器就绪
 apicode migrate-home         # 把旧数据目录安全迁移到 ~/.apicode（--dry-run 预览）
+apicode workflow run <name>  # 运行 .apicode/workflows 下的确定性工作流（list 查看）
 apicode update               # 更新到最新版本（校验 SRI / provenance 后安装）
 apicode -hub                 # 插件市场 Hub
 apicode pr-fix [PR编号]      # 自动修复失败的 CI 检查与 PR 评审意见

@@ -227,8 +227,9 @@ class LspClient {
     }
     if (msg.method === 'textDocument/publishDiagnostics') {
       const p = msg.params || {};
-      const entry = this.diagnostics.get(p.uri) || { items: [], waiters: [] };
+      const entry = this.diagnostics.get(p.uri) || { items: [], waiters: [], fresh: false };
       entry.items = Array.isArray(p.diagnostics) ? p.diagnostics : [];
+      entry.fresh = true;
       this.diagnostics.set(p.uri, entry);
       for (const w of entry.waiters) w(entry.items);
       entry.waiters = [];
@@ -278,13 +279,19 @@ class LspClient {
 
   didOpen(file, text, languageId) {
     const uri = pathToUri(file);
-    this.diagnostics.set(uri, { items: [], waiters: [] });
+    // fresh=false：必须等到服务端针对当前内容 publish 过一次诊断才算「最新」
+    this.diagnostics.set(uri, { items: [], waiters: [], fresh: false });
     this.notify('textDocument/didOpen', { textDocument: { uri, languageId: languageId || languageIdFor(file), version: 1, text: text == null ? '' : String(text) } });
     return uri;
   }
 
   didChange(file, text, version) {
     const uri = pathToUri(file);
+    // 常驻会话：内容变了，旧诊断立即作废，等待服务端重新 publish（避免把上一次的报错当成本次结果）
+    const entry = this.diagnostics.get(uri) || { items: [], waiters: [] };
+    entry.items = [];
+    entry.fresh = false;
+    this.diagnostics.set(uri, entry);
     this.notify('textDocument/didChange', { textDocument: { uri, version: version || 2 }, contentChanges: [{ text: text == null ? '' : String(text) }] });
     return uri;
   }
@@ -294,17 +301,21 @@ class LspClient {
     this.notify('textDocument/didSave', { textDocument: { uri }, ...(text != null ? { text: String(text) } : {}) });
   }
 
-  /** 等待某文件的最新诊断（收到 publishDiagnostics 即返回，超时返回已有结果） */
+  /**
+   * 等待某文件的最新诊断：
+   *   - 常驻会话里 didChange 后旧诊断已作废（fresh=false），必须等到服务端针对新内容 publish 才返回；
+   *   - 首次 didOpen 同理；超时返回当前已有结果（可能为空），不阻塞主流程。
+   */
   waitDiagnostics(file, timeoutMs) {
     const uri = pathToUri(file);
-    const entry = this.diagnostics.get(uri) || { items: [], waiters: [] };
+    const entry = this.diagnostics.get(uri) || { items: [], waiters: [], fresh: false };
     this.diagnostics.set(uri, entry);
     return new Promise((resolve) => {
       let done = false;
       const finish = (items) => { if (done) return; done = true; clearTimeout(timer); resolve(items || []); };
       const timer = setTimeout(() => finish(entry.items), timeoutMs || this.timeoutMs);
       if (timer && typeof timer.unref === 'function') timer.unref();
-      if (entry.items && entry.items.length) { finish(entry.items); return; }
+      if (entry.fresh) { finish(entry.items); return; }
       entry.waiters.push(finish);
     });
   }
