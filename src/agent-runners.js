@@ -14,13 +14,12 @@ const path = require('path');
 const { withRetry } = require('./retry');
 const { streamResponses } = require('./responses-api');
 const {
-  applyAnthropicCache, toOpenAITools, toAnthropicTools, normalizeBaseUrl,
+  applyAnthropicCache, toOpenAITool, toAnthropicTool, normalizeBaseUrl,
   mapWithConcurrency, serializeConfirm
 } = require('./agent-prompt');
 
 async function runOpenAI(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toOpenAITools(this._mcpSchemas()).filter(t => this._toolAllowed(t.function.name));
     let combinedText = '';       // 自动续写累计的正文
     let autoContinues = 0;
     let emptyRetries = 0;
@@ -40,6 +39,8 @@ async function runOpenAI(userMessage, hooks) {
       // 避免历史一旦被污染就每轮 400。
       this._sanitizeOpenAIMessages();
 
+      // 每步重建工具列表：基础工具 → MCP/自定义 → 本会话解锁的工具（追加在末尾，前缀稳定不破坏缓存）
+      const tools = this._activeToolSchemas().map(toOpenAITool);
       const requestOptions = {
         model: this.model,
         messages: this.messages,
@@ -67,6 +68,7 @@ async function runOpenAI(userMessage, hooks) {
       requestOptions.signal = reqSig.signal;
 
       let stream;
+      const reqStartedAt = Date.now();
       const endModelSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'model.openai', { model: this.model, step }) : null;
       try {
         stream = await withRetry(
@@ -104,6 +106,7 @@ async function runOpenAI(userMessage, hooks) {
       let toolCalls = [];
       let currentToolCall = null;
       let usageData = null;
+      let actualModel = null;     // 响应 chunk 里带的真实模型名（诊断用：抓中转偷换模型）
       let finishReason = null;     // 结束原因：length 表示被 max_tokens 截断
 
       try {
@@ -113,6 +116,7 @@ async function runOpenAI(userMessage, hooks) {
           if ((hooks.signal && hooks.signal.aborted) || reqSig.isUserAborted()) {
             return { content: '（请求已中断）', usage: this.usage };
           }
+          if (!actualModel && chunk && chunk.model) actualModel = String(chunk.model);
 
           const delta = chunk.choices?.[0]?.delta;
 
@@ -179,6 +183,12 @@ async function runOpenAI(userMessage, hooks) {
         if (costRes.exceeded && hooks.onNotice) hooks.onNotice(`\n💰 已达到费用预算上限（${costRes.totalUSD.toFixed(2)} / ${costRes.budgetUSD.toFixed(2)} USD），本轮将停止。\n`);
       }
       if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: usageData && usageData.prompt_tokens || 0, outputTokens: usageData && usageData.completion_tokens || 0, maxTokens: requestOptions.max_tokens, cachedTokens: usageData && usageData.prompt_tokens_details && usageData.prompt_tokens_details.cached_tokens || 0 });
+      // 透明诊断快照：实际模型 / 思考 tokens / 缓存命中 / 延迟
+      this._recordTurnDiagnostics({
+        protocol: 'openai', actualModel, usage: usageData, reasoningText: reasoningContent,
+        thinkingBudget: (REASONING_META[this.reasoningEffort] || {}).budget || 0,
+        latencyMs: Date.now() - reqStartedAt
+      });
 
       const truncated = finishReason === 'length';
       let droppedToolCalls = false;
@@ -344,7 +354,6 @@ async function runOpenAI(userMessage, hooks) {
 
 async function runAnthropic(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toAnthropicTools(this._mcpSchemas()).filter(t => this._toolAllowed(t.name));
     let combinedText = '';
     let autoContinues = 0;
     let emptyRetries = 0;
@@ -356,6 +365,8 @@ async function runAnthropic(userMessage, hooks) {
         if (hooks.onNotice) hooks.onNotice('\n📬 已合并后台子 Agent 完成通知\n');
       }
       const thinkBudget = this.reasoningEffort !== 'off' ? ((REASONING_META[this.reasoningEffort] || REASONING_META.medium).budget || 0) : 0;
+      // 每步重建工具列表：基础工具 → MCP/自定义 → 本会话解锁的工具（追加在末尾，前缀稳定不破坏缓存）
+      const tools = this._activeToolSchemas().map(toAnthropicTool);
       const requestOptions = {
         model: this.model,
         max_tokens: this._maxTokensFor(thinkBudget),
@@ -380,6 +391,7 @@ async function runAnthropic(userMessage, hooks) {
       requestOptions.signal = reqSig.signal;
 
       let resp;
+      const reqStartedAt = Date.now();
       const endModelSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'model.anthropic', { model: this.model, step }) : null;
       try {
         resp = await withRetry(
@@ -424,14 +436,21 @@ async function runAnthropic(userMessage, hooks) {
       const toolUses = [];
       let textOut = '';
       let hadThinking = false;
+      let thinkingText = '';
       for (const block of resp.content) {
         if (block.type === 'text') textOut += block.text;
         else if (block.type === 'thinking') {
           if (block.thinking) hadThinking = true;
+          if (block.thinking) thinkingText += block.thinking;
           if (block.thinking && hooks.onReasoning) hooks.onReasoning(block.thinking);
         }
         else if (block.type === 'tool_use') toolUses.push(block);
       }
+      // 透明诊断快照：实际模型 / 思考 tokens（usage 或思考文本估算）/ 缓存命中 / 延迟
+      this._recordTurnDiagnostics({
+        protocol: 'anthropic', actualModel: resp.model ? String(resp.model) : null, usage: resp.usage || null,
+        reasoningText: thinkingText, thinkingBudget: thinkBudget, latencyMs: Date.now() - reqStartedAt
+      });
       const truncated = resp.stop_reason === 'max_tokens';
       // 截断时 tool_use 参数可能不完整：丢弃这些块，只保留文本/思考块写入历史
       let contentToPush = Array.isArray(resp.content) ? resp.content : [];
@@ -564,7 +583,6 @@ async function runAnthropic(userMessage, hooks) {
   /** OpenAI Responses API（/responses）主循环：config.protocol = 'responses' 时启用 */
 async function runResponses(userMessage, hooks) {
     this.messages.push({ role: 'user', content: userMessage });
-    const tools = toOpenAITools(this._mcpSchemas()).filter(t => this._toolAllowed(t.function.name));
     let combinedText = '';
     for (let step = 0; step < this.maxSteps; step++) {
       const inboxMsg = this._drainSubagentInbox();
@@ -577,7 +595,9 @@ async function runResponses(userMessage, hooks) {
         return { content: combinedText || '（已达到费用预算上限，停止）', usage: this.usage, budgetExceeded: true };
       }
       this._sanitizeOpenAIMessages();
+      const tools = this._activeToolSchemas().map(toOpenAITool);
       const reqSig = this._makeRequestSignal(hooks);
+      const reqStartedAt = Date.now();
       const endModelSpan = this.logger && this.trace ? this.logger.startSpan(this.trace, 'model.responses', { model: this.model, step }) : null;
       let r;
       try {
@@ -614,6 +634,12 @@ async function runResponses(userMessage, hooks) {
         if (costRes.exceeded && hooks.onNotice) hooks.onNotice(`\n💰 已达到费用预算上限（${costRes.totalUSD.toFixed(2)} / ${costRes.budgetUSD.toFixed(2)} USD）。\n`);
       }
       if (endModelSpan) endModelSpan({ status: 'ok', inputTokens: r.usage && r.usage.inputTokens || 0, outputTokens: r.usage && r.usage.outputTokens || 0, cachedTokens: r.usage && r.usage.cachedTokens || 0 });
+      // 透明诊断快照：实际模型 / 思考 tokens / 缓存命中 / 延迟
+      this._recordTurnDiagnostics({
+        protocol: 'responses', actualModel: r.model ? String(r.model) : null, usage: r.usage || null,
+        reasoningText: r.reasoning || '', thinkingBudget: (REASONING_META[this.reasoningEffort] || {}).budget || 0,
+        latencyMs: Date.now() - reqStartedAt
+      });
       const toolCalls = r.toolCalls || [];
       if (r.text) combinedText += r.text;
       const msg = { role: 'assistant', content: r.text || null };

@@ -4,6 +4,7 @@
  */
 
 const { TOOL_SCHEMAS } = require('./agent-tools');
+const { EXTENSION_GROUPS, SEARCH_TOOLS_TOOL } = require('./tool-profile');
 const { buildSkillIndex } = require('./skills');
 const { buildStylePrompt } = require('./styles');
 const { normalizeMode } = require('./modes');
@@ -124,6 +125,11 @@ function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
     guide.push('- 完成任何需求后：自行验证改动（运行相关命令或检查），确认无误再汇报。');
   }
   guide.push('- 汇报时列出改动的文件、备份与回滚方式（/rollback）、构建与测试结果。');
+  // lazy 工具档：只在初始化时附一行静态的扩展分组目录（不随解锁动态改写，保住 Prompt Cache 前缀）。
+  // 目录里只写分组名、不写具体工具名，避免模型幻觉调用尚未解锁的工具。
+  if (opts && opts.lazyTools && has(SEARCH_TOOLS_TOOL)) {
+    guide.push(`- 扩展工具默认未加载（分组：${EXTENSION_GROUPS.join(' / ')}）：需要 Git、联网、浏览器、质量检查、代码索引等扩展能力时，先调用 ${SEARCH_TOOLS_TOOL}（query 关键词 / groups 分组名 / list 查看目录）按需解锁；解锁后的工具会追加到工具列表末尾并在本会话内保持可用，不要直接调用尚未解锁的工具。`);
+  }
   const base = guide.join('\n');
   const memory = opts && opts.memory;
   return base + buildAgentsPrompt(agentsMd) + buildModePrompt(mode) + buildSkillIndex(skills) + (memory ? buildMemoryPrompt(memory) : '') + buildStylePrompt(styleId);
@@ -138,13 +144,21 @@ function normalizeBaseUrl(baseUrl, type) {
   return /\/v1$/i.test(b) ? b : b + '/v1';
 }
 
+/** 单个内置工具 schema → OpenAI function 工具；Anthropic 用 toAnthropicTool */
+function toOpenAITool(t) {
+  return { type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } };
+}
+/** 单个内置工具 schema → Anthropic tool（input_schema） */
+function toAnthropicTool(t) {
+  return { name: t.name, description: t.description, input_schema: t.parameters || { type: 'object', properties: {} } };
+}
 function toOpenAITools(extra) {
   const all = Array.isArray(extra) && extra.length ? TOOL_SCHEMAS.concat(extra) : TOOL_SCHEMAS;
-  return all.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+  return all.map(toOpenAITool);
 }
 function toAnthropicTools(extra) {
   const all = Array.isArray(extra) && extra.length ? TOOL_SCHEMAS.concat(extra) : TOOL_SCHEMAS;
-  return all.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters || { type: 'object', properties: {} } }));
+  return all.map(toAnthropicTool);
 }
 
 /**
@@ -191,6 +205,8 @@ module.exports = {
   buildModePrompt,
   buildSystemPrompt,
   normalizeBaseUrl,
+  toOpenAITool,
+  toAnthropicTool,
   toOpenAITools,
   toAnthropicTools,
   mapWithConcurrency,

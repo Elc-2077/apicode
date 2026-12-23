@@ -108,7 +108,9 @@ function parseResponsesEvent(evt) {
       inputTokens: resp.usage.input_tokens || 0,
       outputTokens: resp.usage.output_tokens || 0,
       totalTokens: resp.usage.total_tokens || (resp.usage.input_tokens || 0) + (resp.usage.output_tokens || 0),
-      cachedTokens: resp.usage.input_tokens_details && resp.usage.input_tokens_details.cached_tokens || 0
+      cachedTokens: resp.usage.input_tokens_details && resp.usage.input_tokens_details.cached_tokens || 0,
+      reasoningTokens: (resp.usage.output_tokens_details && (resp.usage.output_tokens_details.reasoning_tokens || resp.usage.output_tokens_details.thinking_tokens))
+        || (resp.usage.completion_tokens_details && (resp.usage.completion_tokens_details.reasoning_tokens || resp.usage.completion_tokens_details.thinking_tokens)) || 0
     } : null;
     const finishReason = t === 'response.incomplete' ? 'length' : 'stop';
     return { type: 'done', finishReason, usage, response: resp };
@@ -152,14 +154,22 @@ async function streamResponses(opts = {}) {
     err.headers = res.headers;
     throw err;
   }
-  const out = { text: '', reasoning: '', toolCalls: [], usage: null, finishReason: null };
+  const out = { text: '', reasoning: '', toolCalls: [], usage: null, finishReason: null, model: null };
   if (!req.stream) {
     const data = await res.json();
     for (const item of data.output || []) {
       if (item.type === 'message') for (const c of item.content || []) if (c.type === 'output_text') out.text += c.text || '';
       if (item.type === 'function_call') out.toolCalls.push({ id: item.call_id || item.id || ('call_' + crypto.randomBytes(4).toString('hex')), type: 'function', function: { name: item.name || '', arguments: item.arguments || '{}' } });
     }
-    if (data.usage) out.usage = { inputTokens: data.usage.input_tokens || 0, outputTokens: data.usage.output_tokens || 0, totalTokens: data.usage.total_tokens || 0 };
+    if (data.usage) out.usage = {
+      inputTokens: data.usage.input_tokens || 0,
+      outputTokens: data.usage.output_tokens || 0,
+      totalTokens: data.usage.total_tokens || 0,
+      cachedTokens: data.usage.input_tokens_details && data.usage.input_tokens_details.cached_tokens || 0,
+      reasoningTokens: (data.usage.output_tokens_details && (data.usage.output_tokens_details.reasoning_tokens || data.usage.output_tokens_details.thinking_tokens))
+        || (data.usage.completion_tokens_details && (data.usage.completion_tokens_details.reasoning_tokens || data.usage.completion_tokens_details.thinking_tokens)) || 0
+    };
+    out.model = data.model || null;
     out.finishReason = data.status === 'incomplete' ? 'length' : 'stop';
     return out;
   }
@@ -210,7 +220,7 @@ function applyIncrement(out, inc) {
     const id = inc.item.id || ('call_' + crypto.randomBytes(4).toString('hex'));
     out.toolCalls.push({ id, type: 'function', function: { name: inc.item.name, arguments: inc.item.arguments || '{}' } });
   } else if (inc.type === 'usage') out.usage = inc.usage;
-  else if (inc.type === 'done') { out.finishReason = inc.finishReason; if (inc.usage) out.usage = inc.usage; }
+  else if (inc.type === 'done') { out.finishReason = inc.finishReason; if (inc.usage) out.usage = inc.usage; if (inc.response && inc.response.model) out.model = inc.response.model; }
 }
 
 module.exports = { toResponsesTools, toResponsesInput, toResponsesRequest, parseResponsesEvent, parseSseChunk, streamResponses };

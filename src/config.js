@@ -1,22 +1,21 @@
 const fs = require('fs');
-const path = require('path');
-const os = require('os');
 const { encryptConfig, decryptConfig } = require('./secrets');
+const paths = require('./paths');
 
-// 配置文件路径
-const CONFIG_DIR = path.join(os.homedir(), '.api-usage-tracker');
-const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+// 配置路径统一经 src/paths.js（APICODE_HOME > 兼容旧 ~/.api-usage-tracker > ~/.apicode），
+// 每次调用现算，方便测试隔离与 apicode migrate-home 后立即生效。
+function configDir() { return paths.dataDir(); }
+function configPath() { return paths.configFile(); }
 
 // 确保配置目录存在
 function ensureConfigDir() {
-  if (!fs.existsSync(CONFIG_DIR)) {
-    fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  }
+  paths.ensureDataDir();
 }
 
 // 读取配置
 function loadConfig() {
   ensureConfigDir();
+  const CONFIG_FILE = configPath();
 
   if (!fs.existsSync(CONFIG_FILE)) {
     return { apis: [] };
@@ -36,6 +35,7 @@ function loadConfig() {
 // 保存配置
 function saveConfig(config) {
   ensureConfigDir();
+  const CONFIG_FILE = configPath();
 
   try {
     // 写入前加密 apiKey（enc:v1:...）；config.encryptKeys === false 时保持明文
@@ -123,6 +123,8 @@ function updateApi(name, updates) {
 }
 
 module.exports = {
+  configDir,
+  configPath,
   loadConfig,
   saveConfig,
   addApi,

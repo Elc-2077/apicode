@@ -10,7 +10,7 @@ const fs = require('fs');
 
 class ProxyDatabase {
   constructor() {
-    this.dbDir = path.join(os.homedir(), '.api-usage-tracker');
+    this.dbDir = require('../paths').dataDir();
     if (!fs.existsSync(this.dbDir)) {
       fs.mkdirSync(this.dbDir, { recursive: true });
     }

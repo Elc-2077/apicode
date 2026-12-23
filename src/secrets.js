@@ -57,7 +57,7 @@ function maskFields(obj, extraSecrets) {
 }
 
 function keyFile() {
-  return process.env.APICODE_KEY_FILE || path.join(os.homedir(), '.api-usage-tracker', '.key');
+  return process.env.APICODE_KEY_FILE || require('./paths').dataPath('.key');
 }
 
 function deriveKey() {

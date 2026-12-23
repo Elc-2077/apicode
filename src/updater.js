@@ -49,7 +49,7 @@ function defaultRegistry() {
 }
 
 function defaultStatePath() {
-  return path.join(os.homedir(), '.api-usage-tracker', 'update-state.json');
+  return require('./paths').dataPath('update-state.json');
 }
 
 function loadUpdateState(file) {

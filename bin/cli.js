@@ -48,6 +48,8 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode hub [list|search|install|remove|publish|installed]  插件市场（GitHub marketplace/）：浏览 / 下载 / 上传
   apicode -hub                直接进入交互式插件市场（浏览 / 搜索 / 下载 / 上传自己的插件）
   apicode sandbox [--mode auto|on|off|soft] [--json]  查看命令沙箱状态（Linux bwrap / macOS sandbox-exec / Windows AppContainer）
+  apicode doctor [--ping] [--json] [--cwd 目录] [--api 名称] [--model 模型]  透明诊断：模型是否被换 / 思考量 / 缓存命中 / 首轮固定开销 / 沙箱·MCP·浏览器就绪（--ping 附带一次探活测延迟）
+  apicode migrate-home [--dry-run] [--force] [--keep-legacy] [--json]  把旧数据目录 ~/.api-usage-tracker 安全迁移到 ~/.apicode
   apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds N] [--wait-seconds N] [--dry-run] [--json] [--reply] [--no-reviews]  自动 PR 修复闭环：CI 失败 / 评审意见 → Agent 修复 → 推送 → 复查
   apicode visual <test|approve|list> [名称] [url] [--threshold 0.001] [--full-page] [--update]  视觉回归验证：截图与基线逐像素对比
   apicode bench [--live] [--json]              离线自检 / 在线模型评测
@@ -86,7 +88,7 @@ if (args[0] === '-hub' || args[0] === '--hub' || args[0] === 'hub') {
   return;
 }
 
-// 顶层扩展子命令：skill / plugin / bench / image / voice / lsp-install
+// 顶层扩展子命令：skill / plugin / bench / image / voice / lsp-install / doctor / migrate-home
 {
   const extras = require('../src/cli-extras');
   if (args.length && extras.isExtraCommand(args[0])) {
@@ -246,7 +248,7 @@ async function startREPL() {
   // 安全 / 权限 / hooks / 长期记忆 / 输出上限（config.json 可配置）
   config.permissions = savedCfg.permissions;
   config.hooks = savedCfg.hooks;
-  config.configFile = path.join(os.homedir(), '.api-usage-tracker', 'config.json');
+  config.configFile = require('../src/paths').configFile();
   config.allowOutsideProject = savedCfg.allowOutsideProject === true;
   config.requireReadBeforeWrite = savedCfg.requireReadBeforeWrite !== false;
   // v1.16：模型路由 / 提示缓存 / 自动记忆 / 内联图片 / 音频 / LSP 自动安装 / 沙箱与预算等

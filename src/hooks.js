@@ -44,7 +44,7 @@ function loadHookConfig(config, rootDir) {
   const fromCfg = config && config.hooks && typeof config.hooks === 'object' ? config.hooks : null;
   let fromFile = null;
   try {
-    const f = path.join(os.homedir(), '.api-usage-tracker', 'hooks.json');
+    const f = require('./paths').dataPath('hooks.json');
     if (fs.existsSync(f)) fromFile = JSON.parse(fs.readFileSync(f, 'utf8'));
   } catch (e) { fromFile = null; }
   let proj = null;

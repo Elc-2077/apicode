@@ -159,7 +159,7 @@ function loadTrustedKeys(opts = {}) {
     const raw = process.env.APICODE_MARKETPLACE_TRUSTED_KEYS;
     try { return normalizeTrustedKeys(raw.trim().startsWith('{') || raw.trim().startsWith('[') ? JSON.parse(raw) : fs.readFileSync(raw, 'utf8')); } catch (e) { return []; }
   }
-  const file = path.join(os.homedir(), '.api-usage-tracker', 'trusted-keys.json');
+  const file = require('./paths').dataPath('trusted-keys.json');
   try { return normalizeTrustedKeys(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) { return []; }
 }
 

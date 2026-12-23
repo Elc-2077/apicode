@@ -1,11 +1,18 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 类似 Claude Code 的命令行工具：读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.20.10** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销不到 2K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.21.0** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![apicode 演示](docs/demo.gif)
+
+## 核心卖点
+
+- **零黑盒，不暗改降智**：`apicode doctor` 与会话内 `/doctor` 摊开最近 50 轮快照——请求的模型 vs 响应实际返回的模型（抓中转偷换模型）、当前思考档位与每轮 thinking tokens（看思考量有没有掉）、缓存命中率、首轮固定 token 开销、已压缩次数，以及沙箱 / MCP / 浏览器就绪状态；`apicode doctor --ping` 还能发一次极短探活测延迟并核对实际模型
+- **首轮超低 Token 开销**：默认 `lazy` 工具档只发 Core-9 + 一个极轻量的 `search_tools`（首轮固定 1,989 tokens，旧版全量 9,466，省 79%）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
+- **全模型与中转站零摩擦**：OpenAI 兼容 / Anthropic / Responses 三套协议，任意 baseUrl 与中转站即填即用；DeepSeek 推理内容、Anthropic thinking、`reasoning_effort` 自动适配，不认参数时自动降级重试
+- **Windows 原生友好**：纯 JS 无原生编译依赖，PowerShell / Git Bash 都能跑；AppContainer 沙箱、原生路径与 CRLF 编辑兼容，中文界面与提示词全内置
 
 ## 安装与快速开始
 
@@ -17,11 +24,13 @@ apicode -p "解释这个仓库的结构"    # 非交互模式，适合脚本 / C
 git diff | apicode -p "审查这些改动" --output-format json
 ```
 
-更新：`apicode update`（启动时只检查并提示新版本，不会静默安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭检查）。配置保存在 `~/.api-usage-tracker/config.json`。
+更新：`apicode update`（启动时只检查并提示新版本，不会静默安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭检查）。
+
+配置与数据目录：`~/.apicode/`（`config.json` 等）。老用户已有 `~/.api-usage-tracker/` 时自动兼容继续读取，不会丢配置；运行 `apicode migrate-home` 可一键安全迁移（先复制校验，再把旧目录改名备份；`--dry-run` 预览）。也可用环境变量 `APICODE_HOME` 指定其他目录。
 
 ## 核心能力
 
-- **默认 9 个核心工具**：读 / 写 / 改 / 搜 / 终端 / 子任务；浏览器、语音、电脑控制、Git、联网搜索等按需启用（`toolProfile: "full"` 或 `enabledTools`），MCP 与插件始终可用
+- **默认 10 个基础工具（lazy 档）**：Core-9（读 / 写 / 改 / 搜 / 终端 / 子任务 / todo）+ `search_tools`；Git、浏览器、向量索引、质量检查等 51 个扩展工具由模型按需解锁（遵守子 Agent 白名单与 `permissions.deny`），也可设 `toolProfile: "core"`（只发 Core-9）/ `"full"`（一次全给）或 `enabledTools` 直接启用；MCP 与插件始终可用
 - **编辑精准**：`edit_file` 支持精确 → 空白模糊（缩进对齐、CRLF 兼容）→ 按行号替换回退；`batch_edit` 原子落盘
 - **Agent 闭环**：子 Agent（`task`）、`todo_write`、计划模式、权限规则、沙箱、自动备份与 `/rollback`、上下文自动压缩、长期记忆
 - **提示缓存**：Anthropic 缓存断点 + OpenAI `prompt_cache_key`，多轮对话稳定复用前缀
@@ -32,6 +41,8 @@ git diff | apicode -p "审查这些改动" --output-format json
 ## 常用命令
 
 ```bash
+apicode doctor [--ping]      # 透明诊断：模型是否被换 / 思考量 / 缓存 / 首轮开销 / 沙箱·MCP·浏览器就绪
+apicode migrate-home         # 把旧数据目录安全迁移到 ~/.apicode（--dry-run 预览）
 apicode update               # 更新到最新版本（校验 SRI / provenance 后安装）
 apicode -hub                 # 插件市场 Hub
 apicode pr-fix [PR编号]      # 自动修复失败的 CI 检查与 PR 评审意见

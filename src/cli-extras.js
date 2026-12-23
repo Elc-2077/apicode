@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install']);
+const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install', 'doctor', 'migrate-home']);
 
 function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
 
@@ -409,8 +409,95 @@ async function runSandboxCli(argv) {
   return 0;
 }
 
+/**
+ * apicode migrate-home [--dry-run] [--force] [--keep-legacy] [--json]
+ * 把旧数据目录 ~/.api-usage-tracker 安全迁移到 ~/.apicode：
+ *   复制 → 逐文件校验 → 旧目录改名备份（任何一步失败都不动旧目录）。
+ *   目标已存在且非空时需要 --force（合并模式：只补目标中不存在的文件，不覆盖已有数据）。
+ */
+async function runMigrateHomeCli(argv) {
+  const paths = require('./paths');
+  const rest = argv.slice(1);
+  const has = (n) => rest.includes(n);
+  const res = paths.migrateHome({ dryRun: has('--dry-run'), force: has('--force'), keepLegacy: has('--keep-legacy') });
+  if (has('--json')) { console.log(JSON.stringify(res, null, 2)); return res.code || 0; }
+  if (res.status === 'dry-run') {
+    console.log(`[dry-run] 将把 ${paths.displayDir(res.from)} 迁移到 ${paths.displayDir(res.to)}：${res.files} 个文件，${(res.bytes / 1024).toFixed(1)} KB`);
+    if (res.skipExisting) console.log(`  目标已存在 ${res.skipExisting} 项：正式执行时需加 --force，已存在的文件会保留不覆盖`);
+    return 0;
+  }
+  if (!res.ok) { console.error('❌ ' + (res.error || '迁移失败')); return res.code || 1; }
+  if (res.status === 'nothing' || res.status === 'already') { console.log(res.message); return 0; }
+  console.log(`✅ 已迁移到 ${paths.displayDir(res.to)}：复制 ${res.copied} 个文件（${(res.bytes / 1024).toFixed(1)} KB）${res.skipped ? `，保留目标已有的 ${res.skipped} 个` : ''}，校验通过`);
+  if (res.backup) console.log(`   旧目录已改名备份为 ${paths.displayDir(res.backup)}（确认新目录无误后可自行删除）`);
+  if (res.warn) console.log('⚠️ ' + res.warn);
+  console.log('   重新运行 apicode 即会使用新目录。');
+  return 0;
+}
+
+/**
+ * apicode doctor [--ping] [--json] [--cwd <目录>] [--api <名称>] [--model <模型>] [--timeout <毫秒>]
+ * 透明诊断：配置目录 / 模型是否被换 / 思考 tokens / 缓存命中 / 首轮固定开销 / 沙箱·MCP·浏览器就绪。
+ *   --ping  额外发一次极短探活请求，测端到端延迟并核对响应返回的实际模型（会联网）
+ */
+async function runDoctorCli(argv) {
+  const rest = argv.slice(1);
+  const has = (n) => rest.includes(n);
+  const json = has('--json');
+  const ping = has('--ping');
+  const cwd = require('path').resolve(flagValue(rest, '--cwd') || process.cwd());
+  const apiName = flagValue(rest, '--api');
+  const modelName = flagValue(rest, '--model');
+  const timeoutRaw = Number(flagValue(rest, '--timeout'));
+  const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 30000;
+
+  const doctor = require('./doctor');
+  const { loadConfig } = require('./config');
+  let saved = {};
+  try { saved = loadConfig() || {}; } catch (e) { saved = {}; }
+
+  // 尽量构造一个 Agent（只读配置、不发请求），用于估算首轮固定开销与工具档状态
+  let agent = null;
+  let resolveError = '';
+  try {
+    const { resolvePrintConfig } = require('./print-mode');
+    const resolved = await resolvePrintConfig({
+      savedConfig: saved, api: apiName, model: modelName, cwd,
+      fetchModels: ping ? require('./api').fetchSiteModels : undefined
+    });
+    const Agent = require('./agent');
+    agent = new Agent(Object.assign({}, resolved.config, {
+      toolProfile: saved.toolProfile,
+      allowedTools: undefined
+    }));
+    agent.rootDir = cwd;
+  } catch (e) { resolveError = String(e && e.message || e); }
+
+  let pingResult = null;
+  if (ping) {
+    if (!agent) {
+      if (json) console.log(JSON.stringify({ ok: false, error: resolveError || '未找到可用的 API 配置' }, null, 2));
+      else console.error('✗ 无法探活：' + (resolveError || '未找到可用的 API 配置'));
+      return 2;
+    }
+    pingResult = await doctor.pingProbe({ agent, timeoutMs });
+  }
+
+  const report = doctor.collectReport({ agent, rootDir: cwd, savedConfig: saved });
+  if (json) {
+    console.log(JSON.stringify(ping ? { report, ping: pingResult } : report, null, 2));
+  } else {
+    console.log(doctor.formatReport(report));
+    if (pingResult) console.log(doctor.formatPing(pingResult));
+  }
+  if (ping && pingResult && !pingResult.ok) return 1;
+  return 0;
+}
+
 async function run(argv) {
   const cmd = String(argv[0] || '').toLowerCase();
+  if (cmd === 'migrate-home') return runMigrateHomeCli(argv);
+  if (cmd === 'doctor') return runDoctorCli(argv);
   if (cmd === 'skill' || cmd === 'skills') return runSkillCli(argv);
   if (cmd === 'plugin' || cmd === 'plugins') return runPluginCli(argv);
   if (cmd === 'create') return runCreateCli(argv);

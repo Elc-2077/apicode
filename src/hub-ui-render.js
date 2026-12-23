@@ -287,7 +287,7 @@ function actionOptions(item, state) {
   const installed = !!(state.installed && state.installed.has && state.installed.has(item && item.name));
   return [
     { id: 'install-project', label: '安装到当前项目', desc: '装入 .apicode/，仅当前项目生效' },
-    { id: 'install-global', label: '安装到全局', desc: '装入 ~/.api-usage-tracker/，所有项目可用' },
+    { id: 'install-global', label: '安装到全局', desc: `装入 ${require('./paths').displayDir()}/，所有项目可用` },
     { id: 'uninstall', label: installed ? '卸载已安装的同名条目' : '卸载（当前未安装）', desc: '从项目或全局目录移除' },
     { id: 'detail', label: '查看完整详情', desc: '贡献者 / 提交时间 / 提交说明 / 文件清单' },
     { id: 'back', label: '返回列表', desc: '' }

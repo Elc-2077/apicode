@@ -25,7 +25,7 @@ const LIST_TIMEOUT_MS = 15000;
 const CALL_TIMEOUT_MS = 180000;
 
 function mcpConfigDir() {
-  return path.join(os.homedir(), '.api-usage-tracker');
+  return require('./paths').dataDir();
 }
 
 function readJsonSafe(file) {

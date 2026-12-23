@@ -35,7 +35,7 @@ function resolveToken(opts = {}) {
   if (opts.token) return String(opts.token);
   if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
   if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
-  try { return fs.readFileSync(path.join(require('os').homedir(), '.api-usage-tracker', 'github-token'), 'utf8').trim(); } catch (e) { return ''; }
+  try { return fs.readFileSync(require('./paths').dataPath('github-token'), 'utf8').trim(); } catch (e) { return ''; }
 }
 
 function makeGh(opts = {}) {

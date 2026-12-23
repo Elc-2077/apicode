@@ -13,13 +13,16 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const SESSION_DIR = path.join(os.homedir(), '.api-usage-tracker', 'sessions');
 const MAX_SESSIONS = 200;
 const MAX_FILE_BYTES = 8 * 1024 * 1024; // 单条会话上限 8MB（含图片 base64 时避免写爆磁盘）
 
+// 每次现算（经 src/paths.js：APICODE_HOME > 兼容旧 ~/.api-usage-tracker > ~/.apicode）
+function sessionDir() { return require('./paths').dataPath('sessions'); }
+
 function ensureDir() {
   try {
-    if (!fs.existsSync(SESSION_DIR)) fs.mkdirSync(SESSION_DIR, { recursive: true });
+    const dir = sessionDir();
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     return true;
   } catch (e) {
     return false;
@@ -43,7 +46,7 @@ function makeTitle(text) {
 function sessionFile(id) {
   const safe = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safe) return null;
-  return path.join(SESSION_DIR, safe + '.json');
+  return path.join(sessionDir(), safe + '.json');
 }
 
 function saveSession(session) {
@@ -96,17 +99,18 @@ function loadSession(id) {
 /** 列出历史会话（按更新时间倒序），只返回摘要字段 */
 function listSessions(limit) {
   let names = [];
+  const dir = sessionDir();
   try {
-    if (!fs.existsSync(SESSION_DIR)) return [];
-    names = fs.readdirSync(SESSION_DIR).filter(n => n.endsWith('.json'));
+    if (!fs.existsSync(dir)) return [];
+    names = fs.readdirSync(dir).filter(n => n.endsWith('.json'));
   } catch (e) {
     return [];
   }
   const out = [];
   for (const name of names) {
     try {
-      const st = fs.statSync(path.join(SESSION_DIR, name));
-      const data = JSON.parse(fs.readFileSync(path.join(SESSION_DIR, name), 'utf8'));
+      const st = fs.statSync(path.join(dir, name));
+      const data = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
       if (!data || !data.id) continue;
       const msgs = Array.isArray(data.display) ? data.display : [];
       out.push({
@@ -195,7 +199,9 @@ function formatTime(ts) {
 }
 
 module.exports = {
-  SESSION_DIR,
+  sessionDir,
+  // 兼容旧读取方式：每次访问现算当前会话目录
+  get SESSION_DIR() { return sessionDir(); },
   newSessionId,
   makeTitle,
   saveSession,

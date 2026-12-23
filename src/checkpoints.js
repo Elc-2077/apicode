@@ -11,9 +11,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execFileSync } = require('child_process');
+const paths = require('./paths');
 
 function checkpointsRoot() {
-  return process.env.APICODE_CHECKPOINT_DIR || path.join(os.homedir(), '.api-usage-tracker', 'checkpoints');
+  return process.env.APICODE_CHECKPOINT_DIR || paths.dataPath('checkpoints');
 }
 
 function createCheckpointStore(opts = {}) {

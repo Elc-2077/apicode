@@ -57,6 +57,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /trace  - 查看最近一次运行的耗时 trace（模型与工具调用）'));
       ui.print(chalk.gray('  /log    - 查看/设置日志级别（silent/error/warn/info/debug）'));
       ui.print(chalk.gray('  /cost   - 费用统计（按模型 / 工具拆分；/cost 查看，config.budgetUSD 可设预算）'));
+      ui.print(chalk.gray('  /doctor - 透明诊断：模型是否被换 / 思考量有没有掉 / 缓存命中 / 首轮固定 token 开销 / 沙箱·MCP·浏览器就绪（/doctor ping 附带一次探活测延迟）'));
       ui.print(chalk.gray('  /agents - 子 Agent 类型（.apicode/agents/*.md）与后台任务'));
       ui.print(chalk.gray('  /checkpoints - 查看步骤 checkpoint（/rollback <step-N> 回退到该步之前）'));
       ui.print(chalk.gray('  自定义命令：.apicode/commands/<名称>.md → /<名称>（支持 $ARGUMENTS / $1..$9）'));
@@ -210,6 +211,25 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/doctor': {
+      // 透明诊断：模型是否被换 / 思考量有没有掉 / 缓存命中 / 首轮固定开销 / 沙箱·MCP·浏览器就绪
+      //   /doctor        查看最近 50 轮快照与就绪状态
+      //   /doctor ping   额外发一次极短探活请求，测端到端延迟并核对响应返回的实际模型
+      const doctor = require('../doctor');
+      const ag = engine.agent || null;
+      const report = doctor.collectReport({ agent: ag, engine, savedConfig: config && typeof config === 'object' ? config : undefined });
+      ui.print(doctor.formatReport(report, { color: true }));
+      const sub = (parts[1] || '').toLowerCase();
+      if (sub === 'ping') {
+        ui.showInfo('正在探活（一次极短请求）…');
+        const res = await doctor.pingProbe({ agent: ag, timeoutMs: 30000 });
+        ui.print(doctor.formatPing(res, { color: true }));
+      } else {
+        ui.showInfo('提示：/doctor ping 可发一次极短探活请求测延迟并核对实际返回的模型');
+      }
+      break;
+    }
+
     case '/cost': {
       const ag = engine.agent;
       const summary = ag && ag.cost && typeof ag.cost.summary === 'function' ? ag.cost.summary() : null;
@@ -257,7 +277,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       const st = mgr && typeof mgr.status === 'function' ? mgr.status() : [];
       if (!st.length) {
         ui.print(chalk.cyan('\nMCP 外部服务: 未配置'));
-        ui.print(chalk.gray('  在 ~/.api-usage-tracker/mcp.json（或 config.json 的 mcpServers 字段）配置，例如：'));
+        ui.print(chalk.gray(`  在 ${require('../paths').displayDir()}/mcp.json（或 config.json 的 mcpServers 字段）配置，例如：`));
         ui.print(chalk.gray('  { "mcpServers": { "blender": { "command": "uvx", "args": ["blender-mcp"] } } }'));
         ui.print(chalk.gray('  command/args 可以是任意程序或脚本（npx / uvx / node / python …）；项目根目录也可放 .mcp.json'));
         ui.print(chalk.gray('  配置后执行 /mcp reload 连接；模型的 MCP 工具名为 mcp__<服务>__<工具>'));
@@ -540,7 +560,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
           const items = [
             { type: 'choice', id: 'market', label: '发布到插件市场', desc: '在 GitHub marketplace/ 提交并自动开 PR（需要 GITHUB_TOKEN）' },
             { type: 'choice', id: 'local', label: '仅自己使用 · 安装到当前项目', desc: '装入 .apicode/，仅当前项目生效' },
-            { type: 'choice', id: 'global', label: '仅自己使用 · 安装到全局', desc: '装入 ~/.api-usage-tracker/，所有项目可用' }
+            { type: 'choice', id: 'global', label: '仅自己使用 · 安装到全局', desc: `装入 ${require('../paths').displayDir()}/，所有项目可用` }
           ];
           const picked = await ui.pick(items, `${insp.type === 'skill' ? '技能' : '插件'} ${insp.name}@${insp.version} · 选择发布到市场还是自己使用`);
           if (!picked) break;
@@ -814,6 +834,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/trace', desc: '查看最近一次运行的耗时 trace' },
   { cmd: '/log', desc: '日志级别（/log silent|error|warn|info|debug）' },
   { cmd: '/cost', desc: '费用统计（按模型 / 工具拆分）' },
+  { cmd: '/doctor', desc: '透明诊断：模型是否被换 / 思考量 / 缓存 / 首轮开销 / 就绪检查' },
   { cmd: '/agents', desc: '子 Agent 类型与后台任务' },
   { cmd: '/checkpoints', desc: '步骤 checkpoint（/rollback step-N 回退）' },
   { cmd: '/paste', desc: '从剪贴板粘贴文件 / 文本 / 图片（Ctrl+V）' },

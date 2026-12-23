@@ -20,7 +20,7 @@ const MAX_ENTRY_CHARS = 2000;
 
 function memoryPaths(rootDir) {
   return {
-    global: path.join(os.homedir(), '.api-usage-tracker', 'memory.md'),
+    global: require('./paths').dataPath('memory.md'),
     project: path.join(rootDir || process.cwd(), '.apicode', 'memory.md')
   };
 }

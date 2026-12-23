@@ -18,7 +18,7 @@ const path = require('path');
 const os = require('os');
 
 function userToolsDir() {
-  return path.join(os.homedir(), '.api-usage-tracker', 'tools');
+  return require('./paths').dataPath('tools');
 }
 
 function normalizeDef(def, file, scope) {

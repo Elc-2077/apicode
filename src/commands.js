@@ -13,7 +13,7 @@ const os = require('os');
 const { parseFrontmatter } = require('./subagents');
 
 function userCommandsDir() {
-  return path.join(os.homedir(), '.api-usage-tracker', 'commands');
+  return require('./paths').dataPath('commands');
 }
 
 function loadCustomCommands(rootDir, opts = {}) {

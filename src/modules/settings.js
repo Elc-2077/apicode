@@ -47,7 +47,7 @@ module.exports = async function settings() {
 };
 
 function showDataLocation() {
-  const dataDir = path.join(os.homedir(), '.api-usage-tracker');
+  const dataDir = require('../paths').dataDir();
 
   console.log(chalk.yellow('\n📂 数据存储位置\n'));
 
@@ -186,7 +186,7 @@ async function resetAll() {
   if (doubleConfirm === 'RESET ALL') {
     try {
       const fs = require('fs');
-      const dataDir = path.join(os.homedir(), '.api-usage-tracker');
+      const dataDir = require('../paths').dataDir();
 
       // 删除配置文件
       const configFile = path.join(dataDir, 'config.json');

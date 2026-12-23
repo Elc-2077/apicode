@@ -16,7 +16,7 @@ const { maskSecrets, maskFields } = require('./secrets');
 const LEVELS = { silent: 0, error: 1, warn: 2, info: 3, debug: 4 };
 
 function logDir() {
-  return process.env.APICODE_LOG_DIR || path.join(os.homedir(), '.api-usage-tracker', 'logs');
+  return process.env.APICODE_LOG_DIR || require('./paths').dataPath('logs');
 }
 
 function resolveLevel(explicit) {

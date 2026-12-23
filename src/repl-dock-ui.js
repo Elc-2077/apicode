@@ -308,8 +308,8 @@ class REPLDockUI {
       try {
         const sDbg = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
         if (sDbg.length > 1 || sDbg.includes('\x1b')) {
-          const fsD = require('fs'), pathD = require('path'), osD = require('os');
-          const fD = pathD.join(osD.homedir(), '.api-usage-tracker', 'input-debug.log');
+          const fsD = require('fs'), pathD = require('path');
+          const fD = require('./paths').dataPath('input-debug.log');
           fsD.mkdirSync(pathD.dirname(fD), { recursive: true });
           fsD.appendFileSync(fD, new Date().toISOString() + ' ' + JSON.stringify(sDbg) + '\n');
         }

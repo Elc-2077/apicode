@@ -49,7 +49,7 @@ function extractImports(text, lang) {
 }
 
 function cacheDirFor(opts = {}) {
-  return opts.cacheDir || path.join(os.homedir(), '.api-usage-tracker', 'cache', 'repo-map');
+  return opts.cacheDir || require('./paths').cacheDir('repo-map');
 }
 
 function rootHash(rootDir) {

@@ -18,7 +18,7 @@ const path = require('path');
 const os = require('os');
 
 function userAgentsDir() {
-  return path.join(os.homedir(), '.api-usage-tracker', 'agents');
+  return require('./paths').dataPath('agents');
 }
 
 function parseFrontmatter(text) {

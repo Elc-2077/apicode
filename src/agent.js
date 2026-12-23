@@ -25,7 +25,7 @@ const media = require('./media');
 const path = require('path');
 const { createSandbox } = require('./sandbox');
 const { createCheckpointStore } = require('./checkpoints');
-const { resolveToolProfile } = require('./tool-profile');
+const { resolveToolProfile, normalizeToolProfile, TOOL_GROUPS, EXTENSION_GROUPS, SEARCH_TOOLS_TOOL } = require('./tool-profile');
 const { getSubagent, buildSubagentPrompt } = require('./subagents');
 const { loadCustomTools, customToolSchemas } = require('./custom-tools');
 const { collectDiagnostics, effectiveServers } = require('./lsp-client');
@@ -36,6 +36,7 @@ const {
 } = require('./agent-prompt');
 const { runOpenAI, runAnthropic, runResponses } = require('./agent-runners');
 const { TOOL_SCHEMAS } = require('./agent-tools');
+const { createDiagnostics } = require('./doctor');
 
 
 class Agent {
@@ -157,12 +158,21 @@ class Agent {
     } catch (e) { this.jobStore = null; }
     this.lspConfig = config.lsp !== undefined ? config.lsp : null;
     this.allowedTools = Array.isArray(config.allowedTools) ? config.allowedTools : null;
-    // 工具配置档：默认只暴露核心工具（读/写/改/搜/终端/子任务），其余按需启用（见 tool-profile.js）
-    this.toolProfile = config.toolProfile || process.env.APICODE_TOOL_PROFILE || 'core';
+    // 工具配置档（见 tool-profile.js）：默认 lazy = 首轮只暴露 Core-9 + search_tools，其余工具按需解锁；
+    // core = 只暴露 Core-9；full = 一次性暴露全部内置工具。
+    const rawProfile = config.toolProfile != null && config.toolProfile !== '' ? config.toolProfile : (process.env.APICODE_TOOL_PROFILE || 'lazy');
+    this.toolProfile = normalizeToolProfile(rawProfile);
     this.enabledTools = Array.isArray(config.enabledTools) ? config.enabledTools : (config.enabledTools ? String(config.enabledTools).split(/[\s,]+/) : []);
     this._profileAllowed = resolveToolProfile({ toolProfile: this.toolProfile, enabledTools: this.enabledTools, allowedTools: this.allowedTools });
     this._extraToolNames = new Set();
+    // 会话级动态工具集合：模型经 search_tools 解锁的扩展工具名（存 sessionState，子 Agent 共享同一份）
+    if (!Array.isArray(this.sessionState.unlockedTools)) this.sessionState.unlockedTools = [];
     this.cost = config.cost || new CostTracker({ budgetUSD: config.budgetUSD || config.maxCostUSD || 0, pricing: config.pricing });
+    // 透明诊断：记录最近 50 次模型请求快照（请求模型 vs 实际返回模型、思考 tokens、缓存命中、延迟），供 /doctor、apicode doctor 查看
+    this.diagnostics = config.diagnostics || createDiagnostics({
+      limit: 50,
+      defaults: { requestedModel: this.model, reasoningEffort: this.reasoningEffort, provider: this.providerType }
+    });
     this.retry = Object.assign({ retries: 3, baseDelayMs: 500 }, config.retry || {});
     this.protocol = String(config.protocol || config.apiFormat || '').toLowerCase();
 
@@ -482,6 +492,21 @@ class Agent {
     } catch (e) { return { exceeded: false }; }
   }
 
+  /**
+   * 记录一次模型请求的诊断快照（由 agent-runners.js 在每次请求结束后调用）。
+   * 任何异常都吞掉，诊断失败绝不影响正常对话。
+   */
+  _recordTurnDiagnostics(entry) {
+    if (!this.diagnostics || typeof this.diagnostics.record !== 'function') return null;
+    try {
+      return this.diagnostics.record(Object.assign({
+        requestedModel: this.model,
+        provider: this.providerType,
+        reasoningEffort: this.reasoningEffort
+      }, entry || {}));
+    } catch (e) { return null; }
+  }
+
   _ctx(hooks) {
     // skills 传给工具层，load_skill 据此按名查表；mode 决定确认/拒绝策略；backupSession 用于修改前自动备份
     return {
@@ -502,6 +527,7 @@ class Agent {
       requireReadBeforeWrite: this.requireReadBeforeWrite,
       onRemember: (rule) => { if (hooks.onNotice) hooks.onNotice(`\n📌 已记住权限规则：${rule}\n`); },
       runSubagent: (t) => this._runSubagent(t, hooks),
+      searchTools: (a) => this._searchTools(a || {}),
       permissionMode: this.permissionMode,
       sandbox: this._getSandbox(),
       checkpoints: this.checkpoints,
@@ -533,34 +559,251 @@ class Agent {
     return this._filterTools(list);
   }
 
+  /** 白名单（子 Agent）模式下某工具是否被显式允许 */
+  _whitelisted(name) {
+    return Array.isArray(this.allowedTools) && this.allowedTools.includes(name);
+  }
+
+  /** 当前档位下的基础工具集是否包含某工具（lazy 且启用时由 _profileAllowed 决定；白名单模式看白名单） */
+  _baseAllowed(name) {
+    return this._profileAllowed ? this._profileAllowed.has(name) : this._whitelisted(name);
+  }
+
+  /**
+   * lazy 档是否启用：
+   *   - 普通会话：toolProfile=lazy 且存在基础档位集合（full 档不启用）；
+   *   - 子 Agent 白名单：只有白名单显式包含 search_tools 时才启用按需解锁（解锁范围仍受白名单限制），
+   *     没有 search_tools 的白名单子 Agent 保持「白名单即全部」的旧语义。
+   */
+  _lazyEnabled() {
+    if (this.toolProfile !== 'lazy') return false;
+    if (this._profileAllowed) return true;
+    return this._whitelisted(SEARCH_TOOLS_TOOL);
+  }
+
+  /** 会话级动态解锁集合（数组，保持解锁顺序 = 工具列表末尾的追加顺序） */
+  _unlockedList() {
+    const ss = this.sessionState;
+    return ss && Array.isArray(ss.unlockedTools) ? ss.unlockedTools : [];
+  }
+
+  /** 该工具是否已在会话内被 search_tools 解锁，且仍符合子 Agent 白名单 / permissions.deny */
+  _isUnlocked(name) {
+    if (!this._lazyEnabled()) return false;
+    if (!this._unlockedList().includes(name)) return false;
+    return this._unlockBlockedReason(name) === '';
+  }
+
+  /** 返回不可解锁的原因（'' 表示可以解锁）：仅 lazy 档、子 Agent 白名单、permissions.deny 三类约束 */
+  _unlockBlockedReason(name) {
+    if (Array.isArray(this.allowedTools) && this.allowedTools.length && !this.allowedTools.includes(name)) {
+      return '不在当前子 Agent / 白名单允许的工具集内';
+    }
+    try {
+      const { evaluatePermission } = require('./permissions');
+      const r = evaluatePermission(this.permissions, name, {}, { rootDir: this.rootDir, sessionState: this.sessionState });
+      if (r && r.action === 'deny') return '被 permissions.deny 规则禁止';
+    } catch (e) { /* 权限规则异常时放行，实际调用仍会再校验 */ }
+    return '';
+  }
+
   /**
    * 当前是否允许把某个内置工具暴露给模型：
    *   - allowedTools（子 Agent / 白名单）优先；
-   *   - 默认 core 档只放行核心工具 + 用户 enabledTools 启用的工具；
+   *   - 默认 lazy / core 档只放行基础工具 + 用户 enabledTools 启用的工具；
+   *   - lazy 档额外放行本会话经 search_tools 解锁的工具；
    *   - MCP / 自定义插件工具始终放行。
    */
   _toolAllowed(name) {
     if (Array.isArray(this.allowedTools) && this.allowedTools.length && !this.allowedTools.includes(name)) return false;
     if (this._profileAllowed && !this._profileAllowed.has(name)) {
-      return !!(this._extraToolNames && this._extraToolNames.has(name));
+      if (this._extraToolNames && this._extraToolNames.has(name)) return true;
+      return this._isUnlocked(name);
     }
     return true;
   }
 
-  /** 当前实际暴露给模型的内置工具名（系统提示据此只提及已启用的工具） */
+  /**
+   * 当前请求要发给模型的完整工具 schema 列表（顺序即缓存前缀，必须稳定）：
+   *   1. 基础内置工具：当前档位允许的（lazy：Core-9 + search_tools；core：Core-9；full：全部）；
+   *   2. MCP / 自定义插件工具（_mcpSchemas 已按白名单过滤）；
+   *   3. lazy 档本会话动态解锁的工具 —— 严格追加在末尾（按解锁顺序），
+   *      已发出的前缀（system + 前序工具）逐字节不变，不打断 Prompt Cache。
+   */
+  _activeToolSchemas() {
+    const base = [];
+    const lazy = this._lazyEnabled();
+    for (const t of TOOL_SCHEMAS) {
+      if (!t || !t.name) continue;
+      if (t.name === SEARCH_TOOLS_TOOL) continue; // search_tools 只在 lazy 档末尾显式追加
+      if (lazy) {
+        if (this._baseAllowed(t.name)) base.push(t);
+      } else if (this._toolAllowed(t.name)) {
+        base.push(t);
+      }
+    }
+    if (lazy && this._baseAllowed(SEARCH_TOOLS_TOOL)) {
+      const st = TOOL_SCHEMAS.find(t => t && t.name === SEARCH_TOOLS_TOOL);
+      if (st) base.push(st);
+    }
+    const extras = this._mcpSchemas();
+    if (!lazy) return base.concat(extras);
+    const unlocked = [];
+    const seen = new Set(base.map(t => t.name).concat(extras.map(t => t && t.name)));
+    const builtin = new Map(TOOL_SCHEMAS.map(t => [t && t.name, t]));
+    for (const name of this._unlockedList()) {
+      if (seen.has(name)) continue;
+      const sc = builtin.get(name);
+      if (!sc) continue;
+      if (this._unlockBlockedReason(name)) continue;
+      unlocked.push(sc);
+      seen.add(name);
+    }
+    return base.concat(extras, unlocked);
+  }
+
+  /**
+   * search_tools 的实现：返回分组目录，或按关键词 / 分组 / 工具名解锁扩展工具。
+   * 只解锁通过白名单与 permissions.deny 校验的内置工具；结果在下一步请求时追加到工具列表末尾。
+   */
+  _searchTools(args = {}) {
+    if (!this._lazyEnabled()) {
+      return '当前工具档位不是 lazy，search_tools 不可用（可设置 toolProfile: "lazy" 或通过 enabledTools 直接启用）。';
+    }
+    const builtin = new Map(TOOL_SCHEMAS.map(t => [t && t.name, t]));
+    const isBase = (n) => this._baseAllowed(n);
+    const unlockedList = this._unlockedList();
+
+    const groupOf = (name) => {
+      for (const g of EXTENSION_GROUPS) if (TOOL_GROUPS[g].includes(name)) return g;
+      return '';
+    };
+    const candidates = [];
+    for (const g of EXTENSION_GROUPS) {
+      for (const n of TOOL_GROUPS[g]) {
+        if (!builtin.has(n) || isBase(n)) continue; // 不在 schema 里 / 已在基础工具集中
+        if (!candidates.some(c => c.name === n)) candidates.push({ name: n, group: g });
+      }
+    }
+    const descOf = (n) => String((builtin.get(n) && builtin.get(n).description) || '');
+
+    const fmtCatalog = () => {
+      const lines = ['工具分组目录（用 groups / query / names 解锁；解锁后本会话内持续可用）：'];
+      for (const g of EXTENSION_GROUPS) {
+        const names = TOOL_GROUPS[g].filter(n => builtin.has(n));
+        if (!names.length) continue;
+        const avail = names.filter(n => !isBase(n));
+        lines.push(`  • ${g.padEnd(10)} ${avail.length ? `可解锁 ${avail.length} 个：${avail.join(', ')}` : '（已全部在基础工具集中）'}`);
+      }
+      return lines.join('\n');
+    };
+
+    const listOnly = args.list === true || args.list === 'true';
+    const q = String(args.query == null ? '' : args.query).trim().toLowerCase();
+    const wantGroups = (Array.isArray(args.groups) ? args.groups : (typeof args.groups === 'string' && args.groups ? args.groups.split(/[\s,]+/) : [])).map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+    const wantNames = (Array.isArray(args.names) ? args.names : (typeof args.names === 'string' && args.names ? args.names.split(/[\s,]+/) : [])).map(s => String(s || '').trim()).filter(Boolean);
+
+    if (listOnly || (!q && !wantGroups.length && !wantNames.length)) return fmtCatalog();
+
+    /** @type {string[]} */
+    const picked = [];
+    const notes = [];
+    const add = (name) => { if (!picked.includes(name)) picked.push(name); };
+
+    // 1) 显式工具名
+    for (const n of wantNames) {
+      if (isBase(n)) { notes.push(`${n} 已在当前工具列表中`); continue; }
+      if (!builtin.has(n)) { notes.push(`未知内置工具 ${n}`); continue; }
+      if (!TOOL_GROUPS.core.includes(n) && !groupOf(n)) { notes.push(`${n} 不属于可解锁分组的扩展工具`); continue; }
+      const why = this._unlockBlockedReason(n);
+      if (why) { notes.push(`${n} 无法解锁（${why}）`); continue; }
+      add(n);
+    }
+    // 2) 显式分组名
+    for (const g of wantGroups) {
+      const key = Object.keys(TOOL_GROUPS).find(k => k.toLowerCase() === g);
+      if (!key || key === 'core') { notes.push(`未知分组 ${g}（可用：${EXTENSION_GROUPS.join(' / ')}）`); continue; }
+      for (const n of TOOL_GROUPS[key]) {
+        if (!builtin.has(n) || isBase(n)) continue;
+        const why = this._unlockBlockedReason(n);
+        if (why) { notes.push(`${n} 无法解锁（${why}）`); continue; }
+        add(n);
+      }
+    }
+    // 3) 关键词搜索：按 名称 > 分组 > 描述 打分，取前 12 个
+    if (q && !picked.length) {
+      const tokens = q.split(/[\s,，、/]+/).filter(Boolean);
+      const ranked = [];
+      for (const c of candidates) {
+        const name = c.name.toLowerCase();
+        const desc = descOf(c.name).toLowerCase();
+        let score = 0;
+        for (const tk of tokens) {
+          if (name === tk) score += 12;
+          else if (name.includes(tk)) score += 6;
+          if (c.group.includes(tk)) score += 4;
+          if (desc.includes(tk)) score += 2;
+        }
+        if (score > 0) ranked.push({ name: c.name, score });
+      }
+      ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+      for (const r of ranked.slice(0, 12)) {
+        if (isBase(r.name)) continue;
+        const why = this._unlockBlockedReason(r.name);
+        if (why) { notes.push(`${r.name} 无法解锁（${why}）`); continue; }
+        add(r.name);
+      }
+      if (!picked.length && !notes.length && !ranked.length) {
+        return `没有找到与「${args.query}」匹配的扩展工具。\n${fmtCatalog()}`;
+      }
+    }
+
+    const newly = [];
+    for (const n of picked) {
+      if (unlockedList.includes(n)) continue;
+      unlockedList.push(n);
+      newly.push(n);
+    }
+
+    const lines = [];
+    if (newly.length) {
+      lines.push(`🔓 已解锁 ${newly.length} 个工具（本会话内持续可用，已追加到工具列表末尾，下一步即可调用）：`);
+      for (const n of picked) lines.push(`  • ${n} — ${descOf(n).split('\n')[0].slice(0, 90)}`);
+    }
+    if (!newly.length && picked.length) {
+      lines.push(`这些工具已在之前的步骤解锁，可直接调用：${picked.join(', ')}`);
+    }
+    if (notes.length) lines.push('说明：' + notes.join('；'));
+    if (!picked.length) {
+      lines.push(fmtCatalog());
+    } else {
+      lines.push('如还需要其他工具，可继续调用 search_tools（传 query 关键词 / groups 分组名，或 list=true 查看全部分组）。');
+    }
+    return lines.join('\n');
+  }
+
+  /** 当前实际暴露给模型的内置工具名（系统提示据此只提及已启用的工具；lazy 档只算基础工具，不含动态解锁的） */
   _enabledBuiltinToolNames() {
     const names = [];
+    if (this._lazyEnabled()) {
+      for (const t of TOOL_SCHEMAS) {
+        if (!t || !t.name || t.name === SEARCH_TOOLS_TOOL) continue;
+        if (this._baseAllowed(t.name)) names.push(t.name);
+      }
+      if (this._baseAllowed(SEARCH_TOOLS_TOOL)) names.push(SEARCH_TOOLS_TOOL);
+      return names;
+    }
     for (const t of TOOL_SCHEMAS) {
-      if (t && t.name && this._toolAllowed(t.name)) names.push(t.name);
+      if (t && t.name && t.name !== SEARCH_TOOLS_TOOL && this._toolAllowed(t.name)) names.push(t.name);
     }
     return names;
   }
 
-  /** 按当前工具集生成系统提示 */
+  /** 按当前工具集生成系统提示（只在初始化 / 显式切换模型 / 模式 / 风格时重建；解锁工具不会触发重建） */
   _buildSystemPrompt() {
     return buildSystemPrompt(this.model, this.skills, this.styleId, {
       mode: this.mode, agentsMd: this.agentsMd, memory: this.memoryEnabled ? this.memory : null,
-      tools: this._enabledBuiltinToolNames()
+      tools: this._enabledBuiltinToolNames(), lazyTools: this._lazyEnabled()
     });
   }
 

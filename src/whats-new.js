@@ -36,6 +36,16 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.21.0',
+    title: '透明诊断 · 工具按需懒加载 · 统一数据目录',
+    items: [
+      { tag: '透明诊断', text: '新增 apicode doctor 与会话内 /doctor：核对请求模型 vs 实际返回模型（抓中转偷换）、思考档位与每轮 thinking tokens、缓存命中率、已压缩次数、首轮固定开销、沙箱 / MCP / 浏览器就绪状态；--ping 做一次极短探活测延迟，兼容 OpenAI / Anthropic / Responses 三种协议' },
+      { tag: '按需懒加载', text: '默认工具档改为 lazy：首轮只暴露 Core-9 + 一个极轻量的 search_tools，需要 Git、浏览器、向量索引等扩展工具时由模型按关键词或分组解锁，解锁的工具追加在列表末尾、不改写系统提示前缀，不打断 Prompt Cache，并遵守子 Agent 白名单与 permissions.deny；首轮固定开销比 full 档省 79%' },
+      { tag: '统一数据目录', text: '新增 src/paths.js 统一管理数据目录：优先 APICODE_HOME，新用户默认 ~/.apicode，老用户已有 ~/.api-usage-tracker 时继续兼容；apicode migrate-home 一键安全迁移（复制 → 校验 → 旧目录改名备份，支持 --dry-run / --force / --keep-legacy）' },
+      { tag: '文档与基准', text: 'README 首页重新定位（零黑盒、首轮超低 token 开销、全模型与中转站零摩擦、Windows 原生友好）；docs/comparison.md 补充可复现的实测对比：首轮输入 token、编辑命中率、费用与耗时' }
+    ]
+  },
+  {
     version: '1.20.10',
     title: '安全与稳定性修复 · 沙箱 / 权限 / 提示词 / 编辑匹配',
     items: [
@@ -253,7 +263,7 @@ const CHANGELOG = [
 ];
 
 function stateFile() {
-  return path.join(os.homedir(), '.api-usage-tracker', 'whats-new-state.json');
+  return require('./paths').dataPath('whats-new-state.json');
 }
 
 function readState() {

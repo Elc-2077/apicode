@@ -30,13 +30,13 @@ const DEFAULT_REPO = 'Elc-2077/apicode';
 const MARKETPLACE_BASE_PATH = 'marketplace';
 const INDEX_TTL_MS = 6 * 60 * 60 * 1000;
 
-function userSkillsDir() { return path.join(os.homedir(), '.api-usage-tracker', 'skills'); }
-function userPluginsDir() { return path.join(os.homedir(), '.api-usage-tracker', 'plugins'); }
+function userSkillsDir() { return require('./paths').dataPath('skills'); }
+function userPluginsDir() { return require('./paths').dataPath('plugins'); }
 function projectSkillsDir(rootDir) { return path.join(path.resolve(rootDir || process.cwd()), '.apicode', 'skills'); }
 function projectPluginsDir(rootDir) { return path.join(path.resolve(rootDir || process.cwd()), '.apicode', 'plugins'); }
 
-function indexPath() { return path.join(os.homedir(), '.api-usage-tracker', 'cache', 'marketplace-index.json'); }
-function pluginsStateFile() { return path.join(os.homedir(), '.api-usage-tracker', 'plugins-state.json'); }
+function indexPath() { return require('./paths').cacheDir('marketplace-index.json'); }
+function pluginsStateFile() { return require('./paths').dataPath('plugins-state.json'); }
 
 /** 从索引 URL 推导 raw 文件根地址（.../marketplace/index.json → .../marketplace/） */
 function rawBaseFromIndexUrl(url) {

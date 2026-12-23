@@ -26,14 +26,16 @@ function tmpDir(prefix) {
 test('config: apiKey 写入时加密，读取时透明解密', () => {
   const cfg = { apis: [{ id: '1', name: 'demo', baseUrl: 'https://x', apiKey: 'sk-super-secret-key', type: 'openai' }], lastApi: 'demo' };
   config.saveConfig(cfg);
-  const raw = JSON.parse(fs.readFileSync(path.join(FAKE_HOME, '.api-usage-tracker', 'config.json'), 'utf-8'));
+  // 新用户默认数据目录为 ~/.apicode（旧目录 ~/.api-usage-tracker 仅在已存在时兼容复用）
+  assert.ok(config.configPath().startsWith(path.join(FAKE_HOME, '.apicode')));
+  const raw = JSON.parse(fs.readFileSync(config.configPath(), 'utf-8'));
   assert.ok(raw.apis[0].apiKey.startsWith('enc:v1:'));
   assert.ok(!JSON.stringify(raw).includes('sk-super-secret-key'));
   const loaded = config.loadConfig();
   assert.equal(loaded.apis[0].apiKey, 'sk-super-secret-key');
   assert.equal(loaded.lastApi, 'demo');
   // 明文旧配置照常读取
-  fs.writeFileSync(path.join(FAKE_HOME, '.api-usage-tracker', 'config.json'), JSON.stringify({ apis: [{ name: 'old', apiKey: 'plain-key' }] }));
+  fs.writeFileSync(config.configPath(), JSON.stringify({ apis: [{ name: 'old', apiKey: 'plain-key' }] }));
   assert.equal(config.loadConfig().apis[0].apiKey, 'plain-key');
 });
 

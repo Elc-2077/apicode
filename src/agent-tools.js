@@ -205,6 +205,19 @@ const TOOL_SCHEMAS = [
       },
       required: ['name']
     }
+  },
+  {
+    name: 'search_tools',
+    description: '按关键词或分组名搜索并按需解锁扩展工具（Git、联网搜索、浏览器、质量检查、代码索引、子 Agent 编排、记忆、媒体等）。默认档位只暴露核心工具；不传参数（或 list=true）时返回可用分组目录。解锁后的工具在本会话后续步骤中可用，无需重复解锁。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '关键词，例如 "git 提交"、"浏览器 截图"、"跑测试"、"向量检索"' },
+        groups: { type: 'array', items: { type: 'string' }, description: '要解锁的分组名列表（见分组目录，如 ["git","quality"]）' },
+        names: { type: 'array', items: { type: 'string' }, description: '要直接解锁的工具名列表' },
+        list: { type: 'boolean', description: '只返回分组目录，不解锁任何工具' }
+      }
+    }
   }
 ].concat(EXTRA_SCHEMAS);
 
@@ -503,6 +516,12 @@ async function executeTool(name, args, ctx = {}) {
   // 子 Agent 工具集限制
   if (Array.isArray(ctx.allowedTools) && ctx.allowedTools.length && !ctx.allowedTools.includes(name)) {
     return `⛔ 当前子 Agent 的工具集限制不包含 ${name}，已拒绝。可用工具：${ctx.allowedTools.join(', ')}`;
+  }
+
+  // 延迟加载工具：search_tools 只做检索与解锁（真正的工具列表由 Agent 在下一步请求时追加到末尾）
+  if (name === 'search_tools') {
+    if (typeof ctx.searchTools !== 'function') return '❌ 当前工具档位不支持动态解锁（search_tools 仅在 lazy 档可用；可设置 toolProfile:"full" 或 enabledTools 直接启用）。';
+    try { return String(ctx.searchTools(args)); } catch (e) { return `❌ search_tools 出错: ${e && e.message ? e.message : e}`; }
   }
 
   // MCP 外部工具（mcp__server__tool）：计划模式禁止；默认模式先确认；自动模式直接执行

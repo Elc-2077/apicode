@@ -3,20 +3,19 @@ const path = require('path');
 const os = require('os');
 const dayjs = require('dayjs');
 
-// 数据存储路径
-const DATA_DIR = path.join(os.homedir(), '.api-usage-tracker');
-const DATA_FILE = path.join(DATA_DIR, 'records.json');
+// 数据存储路径：统一经 src/paths.js（APICODE_HOME > 兼容旧 ~/.api-usage-tracker > ~/.apicode）
+const paths = require('./paths');
+function dataFilePath() { return paths.dataPath('records.json'); }
 
 // 确保数据目录存在
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
+  paths.ensureDataDir();
 }
 
 // 读取所有记录
 function loadRecords() {
   ensureDataDir();
+  const DATA_FILE = dataFilePath();
 
   if (!fs.existsSync(DATA_FILE)) {
     return [];
@@ -36,7 +35,7 @@ function saveRecords(records) {
   ensureDataDir();
 
   try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(records, null, 2), 'utf-8');
+    fs.writeFileSync(dataFilePath(), JSON.stringify(records, null, 2), 'utf-8');
   } catch (error) {
     throw new Error(`Failed to save records: ${error.message}`);
   }
@@ -200,6 +199,7 @@ function exportData(format = 'json', outputPath) {
 // 重置所有数据
 function resetData() {
   ensureDataDir();
+  const DATA_FILE = dataFilePath();
 
   if (fs.existsSync(DATA_FILE)) {
     fs.unlinkSync(DATA_FILE);
@@ -207,6 +207,7 @@ function resetData() {
 }
 
 module.exports = {
+  dataFilePath,
   addRecord,
   getStats,
   listRecords,

@@ -50,11 +50,12 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 - 工具以 `mcp__<服务>__<工具>` 命名提供给模型；默认模式下每次调用需确认，自动模式直接放行，计划模式禁止。
 - 若目标软件没有现成 MCP 服务，也可以写一个几十行的 stdio 脚本包装它的命令行/API（实现 `initialize`、`tools/list`、`tools/call` 三个方法即可），或直接让模型用 `run_shell` / `run_build` 调用其脚本。
 
-## 默认工具配置档（core / full）
+## 默认工具配置档（lazy / core / full）
 
-- **默认只暴露 9 个核心工具**：`read_file`、`list_dir`、`glob`、`grep`、`write_file`、`edit_file`、`run_shell`、`task`、`todo_write`，减少提示词体积、加快启动并避免稀释模型注意力。
-- **按需启用其余工具**：在 `~/.api-usage-tracker/config.json` 设置 `"toolProfile": "full"` 暴露全部内置工具，或用 `"enabledTools": ["git", "web", "browser", "computer", "media", "code", "quality", "batch", "subagents", "memory"]` 按组 / 按工具名启用；也可用环境变量 `APICODE_TOOL_PROFILE=full`、`APICODE_ENABLED_TOOLS=browser,git`。
-- **MCP 与自定义插件始终可用**：通过 MCP 或 `.apicode/tools/*.js` 加载的工具不受 core 档限制。
+- **默认 lazy 档：Core-9 + `search_tools`**：`read_file`、`list_dir`、`glob`、`grep`、`write_file`、`edit_file`、`run_shell`、`task`、`todo_write` 这 9 个核心工具，外加末尾一个极轻量的 `search_tools`，首轮固定开销约 1,989 tokens（旧版全量约 9,466，省 79%），减少提示词体积并避免稀释模型注意力。
+- **扩展工具按需解锁**：模型需要 Git、浏览器、向量索引、质量检查、子 Agent 编排等扩展能力时，先调用 `search_tools`（`query` 关键词 / `groups` 分组名 / `names` 工具名 / `list` 查看目录）解锁，解锁的工具追加在工具列表末尾并在本会话内持续可用，不改写系统提示、不打断 Prompt Cache；遵守子 Agent 白名单与 `permissions.deny`。
+- **切换档位**：在 `~/.apicode/config.json` 设置 `"toolProfile": "core"`（只发 Core-9，无 `search_tools`）、`"lazy"`（默认）或 `"full"`（一次暴露全部内置工具）；也可用 `"enabledTools": ["git", "web", "browser", "computer", "media", "code", "quality", "batch", "subagents", "memory"]` 按组 / 按工具名直接启用；环境变量 `APICODE_TOOL_PROFILE` / `APICODE_ENABLED_TOOLS` 同理。
+- **MCP 与自定义插件始终可用**：通过 MCP 或 `.apicode/tools/*.js` 加载的工具不受工具档限制。
 - **子 Agent 显式工具集优先**：`.apicode/agents/*.md` 的 `tools` 或 `task.allowedTools` 是权威白名单，不再叠加 core 档限制。
 
 ## 长任务稳定性与自动更新

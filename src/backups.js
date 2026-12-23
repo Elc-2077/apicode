@@ -10,11 +10,11 @@
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
+const paths = require('./paths');
 
 function backupsRoot() {
   if (process.env.APICODE_BACKUP_DIR) return process.env.APICODE_BACKUP_DIR;
-  return path.join(os.homedir(), '.api-usage-tracker', 'backups');
+  return paths.dataPath('backups');
 }
 
 function makeId() {

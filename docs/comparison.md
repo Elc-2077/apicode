@@ -1,4 +1,37 @@
-#  与主流 Agent 的多维能力对比（v1.20.6）
+#  与主流 Agent 的多维能力对比（v1.21.0）
+
+### 一、实测对比数据（离线基准，可复现）
+
+以下数据全部由 `npm run bench`（`node scripts/bench-core.js`，离线、不联网）在本仓库当前代码上实测得到，可用 `npm run bench -- --json` 复现同口径数字。它衡量的是**可本地量化**的三件事：首轮固定输入 Token、编辑命中率与本地耗时、费用。
+
+**1）首轮固定输入 Token 与费用**
+
+用真实 BPE 分词器（gpt-4o / o200k_base）对「system prompt + 工具 schema JSON」计数，不含技能索引 / AGENTS.md / 记忆（取决于用户本机，单独另算）；费用按 `src/cost.js` 内置公开价表估算，只计输入：gpt-4o $2.5 / MTok、Claude Sonnet $3 / MTok。
+
+| 工具档 | 首轮工具数 | system | tools | 首轮固定合计 | 相对 full 节省 | 每 1000 次首轮输入费用（gpt-4o / Claude Sonnet） | 本地构建耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **lazy（默认）** | 10（Core-9 + `search_tools`） | 634 | 1,355 | **1,989 tokens** | **79.0%** | $4.97 / $5.97 | 0.015 ms |
+| core | 9 | 527 | 1,125 | 1,652 tokens | 82.5% | $4.13 / $4.96 | 0.010 ms |
+| full（旧行为） | 61 | 737 | 8,729 | 9,466 tokens | — | $23.67 / $28.40 | 0.045 ms |
+
+- 默认 lazy 档相对旧版 full 档每次请求少发 **7,477 个固定 token（-79.0%）**，每 1000 次首轮调用少花约 $18.7（gpt-4o 口径）。
+- lazy 比 core 多约 337 tokens/次（`search_tools` 的 schema + 系统提示里的一行扩展分组目录），换来的是其余 51 个扩展工具可按需解锁；解锁的工具**追加在工具列表末尾**，已发出的 system + 前序工具前缀逐字节不变，不打断 Prompt Cache。
+- 多轮对话里，锚定前缀稳定性实测：Anthropic 前缀稳定率 100%、缓存断点覆盖率 100%，OpenAI `prompt_cache_key` 稳定率 100%（6 轮模拟，lazy 档 10 个基础工具）。
+
+**2）编辑命中率与本地耗时**
+
+同一套题库 `benchmarks/edit-cases.json`（19 个真实开源风格编辑用例，覆盖精确 / 空白缩进 / 行尾空格 / Tab / CRLF / 多行 / 整块替换 / 边界词 / 中文注释 / 重复匹配歧义 / not-found）。基线是「朴素精确匹配」：只做字符串 `content.replace(old, new)`，不做空白模糊、CRLF 兼容与词边界校验——即很多极简 Agent/脚本的编辑实现方式。
+
+| 实现 | 编辑命中率 | 本地耗时 | 说明 |
+|---|---:|---:|---|
+| **apicode `edit_file`** | **19/19（100%）** | 2.3 µs/次 | 精确 → 空白模糊（缩进对齐、CRLF 兼容）→ 行号 回退；歧义 / 未找到拒绝；`replace_all` |
+| 朴素精确匹配基线 | 12/19（63.2%） | 0.2 µs/次 | 7 个失败：whitespace-indent-4-vs-2、whitespace-trailing-spaces、whitespace-tabs-vs-spaces、crlf-fuzzy-multiline、blank-lines-diff、class-method-edit、old-with-leading-indent |
+
+耗时是全题库重复 200 轮的平均值（本机单线程 Node），只反映本地匹配/替换开销，不含模型推理时间；apicode 多花约 2 µs 换来回退策略与安全校验。
+
+> 说明：以上两表是 apicode 与其朴素基线在同一硬件、同一题库下的**真实测量值**。Claude Code / Codex CLI / Cursor 等闭源或需联网的产品无法在离线基准里同口径运行，本表不填写它们的编造数字；下面的主观打分表用于看功能覆盖与差距方向。
+
+### 二、主观能力打分（17 个维度）
 
 按 17 个维度对当前版本与主流编码 Agent 做 0–10 分评估（总分满分 170）。分数为主观评估，用于看功能覆盖与差距方向，不是公开 benchmark 成绩。v1.20.5 为代码质量与测试工程加固，v1.20.6 新增语义向量索引与跨文件 import 关联，`代码理解与检索` 从 7 提升到 8，总分 117 → 118。
 

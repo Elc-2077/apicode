@@ -24,7 +24,7 @@ const WINDOW_LINES = 60;
 const WINDOW_OVERLAP = 10;
 
 function cacheDirFor(opts = {}) {
-  const base = opts.cacheDir || path.join(os.homedir(), '.api-usage-tracker', 'cache');
+  const base = opts.cacheDir || require('./paths').cacheDir();
   return path.join(base, 'vector-index');
 }
 

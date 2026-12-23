@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const MAX_JOBS = 50;
 
 function jobsDir() {
-  return path.join(os.homedir(), '.api-usage-tracker', 'subagent-jobs');
+  return require('./paths').dataPath('subagent-jobs');
 }
 
 function rootKey(rootDir) {

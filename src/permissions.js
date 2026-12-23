@@ -176,7 +176,7 @@ function rememberRule(name, args, ctx) {
 
 /** 把「始终允许」规则追加写回 config.json（去重） */
 function persistRule(rule, configFile) {
-  const file = configFile || path.join(require('os').homedir(), '.api-usage-tracker', 'config.json');
+  const file = configFile || require('./paths').configFile();
   let cfg = {};
   let raw;
   try {

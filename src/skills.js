@@ -85,7 +85,7 @@ function skillRoots(rootDir) {
     if (isDirLike(inHome)) global.push(inHome);
   }
   // 市场安装的全局技能目录
-  const marketHome = path.join(os.homedir(), '.api-usage-tracker', 'skills');
+  const marketHome = require('./paths').dataPath('skills');
   if (isDirLike(marketHome)) global.push(marketHome);
   return dedupePaths([...project, ...global]);
 }

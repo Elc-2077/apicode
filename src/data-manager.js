@@ -27,13 +27,13 @@ class DataManager {
       },
       localRecords: {
         available: false,
-        path: path.join(os.homedir(), '.api-usage-tracker', 'records.json'),
+        path: require('./paths').dataPath('records.json'),
         recordCount: 0,
         label: '本地记录'
       },
       ownProxy: {
         available: false,
-        path: path.join(os.homedir(), '.api-usage-tracker', 'apistat.db'),
+        path: require('./paths').dataPath('apistat.db'),
         recordCount: 0,
         label: 'apistat 代理'
       }

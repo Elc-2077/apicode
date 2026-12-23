@@ -17,8 +17,8 @@ class RealtimeMonitor extends EventEmitter {
     // 数据源路径
     this.sources = {
       ccswitch: path.join(os.homedir(), '.cc-switch', 'cc-switch.db'),
-      ownProxy: path.join(os.homedir(), '.api-usage-tracker', 'apistat.db'),
-      localRecords: path.join(os.homedir(), '.api-usage-tracker', 'records.json')
+      ownProxy: require('./paths').dataPath('apistat.db'),
+      localRecords: require('./paths').dataPath('records.json')
     };
 
     // 上次检查的文件状态

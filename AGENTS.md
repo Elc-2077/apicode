@@ -1,6 +1,6 @@
 # AGENTS.md
 
-api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.20.10。
+api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.21.0。
 
 ## 常用命令
 
@@ -28,7 +28,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
    - `repl-agent-engine.js` — REPLAgentEngine：包装 Agent 工具循环 + 会话 token 统计，完成后写记录到 tracker
    - `agent.js` — Agent 类：构造、上下文管理、压缩、子 Agent、权限 / hooks / 记忆 / 成本统计；agentic loop 本身拆在下面两个模块里
    - `agent-prompt.js` — 系统提示词组装（`buildSystemPrompt` / `buildModePrompt`）、Anthropic 提示缓存（`applyAnthropicCache`）、`normalizeBaseUrl`、工具 schema 转换、`mapWithConcurrency`、`serializeConfirm`、`normalizePermissionMode`
-   - `tool-profile.js` — 工具配置档：默认 `core` 只向模型暴露 9 个核心工具（`CORE_TOOLS`：read_file / list_dir / glob / grep / write_file / edit_file / run_shell / task / todo_write）；`toolProfile: "full"` 或 `enabledTools`（分组名或工具名，分组见 `TOOL_GROUPS`）按需启用，环境变量 `APICODE_TOOL_PROFILE` / `APICODE_ENABLED_TOOLS` 同理；MCP / 自定义插件工具不受限制。`Agent._toolAllowed(name)` 统一过滤，runner 用 `this._toolAllowed(...)`；子 Agent 显式 `allowedTools` 是权威白名单，不再叠加 core 档
+   - `tool-profile.js` — 工具配置档（三档，默认 `lazy`）：`lazy` 首轮只暴露 Core-9（`CORE_TOOLS`：read_file / list_dir / glob / grep / write_file / edit_file / run_shell / task / todo_write）+ 末尾一个极轻量的 `search_tools`；模型调用 `search_tools`（query 关键词 / groups 分组名 / names 工具名 / list）后把工具名放进 `sessionState.unlockedTools`，`Agent._activeToolSchemas()` 每步把解锁的工具**追加在列表最末尾**（基础工具 → MCP/自定义 → 解锁工具），不改写 systemPrompt、不重建前缀，避免打断 Prompt Cache；解锁与暴露都遵守子 Agent `allowedTools` 白名单（白名单显式含 `search_tools` 时才启用解锁）和 `permissions.deny`。`core` = 只发 Core-9（无 search_tools）；`full` = 一次暴露全部内置工具（旧行为，不含 search_tools）；`enabledTools`（分组名或工具名，分组见 `TOOL_GROUPS`）、环境变量 `APICODE_TOOL_PROFILE` / `APICODE_ENABLED_TOOLS` 同理；MCP / 自定义插件工具不受限制。`Agent._toolAllowed(name)` 统一过滤；子 Agent 显式 `allowedTools` 是权威白名单，不再叠加档位限制。`src/doctor.js` 的 `/doctor`、`apicode doctor` 展示当前档位、已解锁工具与首轮固定 token 开销
    - `agent-runners.js` — 三套模型对话循环 `runOpenAI` / `runAnthropic` / `runResponses`，以函数形式导出并由 `agent.js` 挂到 `Agent.prototype`（`_runOpenAI` / `_runAnthropic` / `_runResponses`），方法体里的 `this` 仍是 Agent 实例
    - `tools-extra.js`（运行时 switch）/ `tools-extra-schemas.js`（`EXTRA_SCHEMAS` + `EXTRA_DANGEROUS`）/ `tools-extra-browser.js`（`browser_*` / `computer_*`）— 扩展工具拆成三个文件，减少单文件体积
    - `agent-tools.js` — 工具 schema（OpenAI function 格式，Anthropic 由 agent.js 转换）+ 执行器：read_file / write_file / edit_file / create_dir / list_dir / glob / grep / run_shell / read_image / load_skill
@@ -52,7 +52,8 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
    - `interceptor.js` — wrapOpenAI / wrapAnthropic / createTrackedFetch / setupAxiosInterceptor，供第三方以库的方式自动追踪（由根 `index.js` 导出）
    - `data-manager.js` — 多数据源检测（cc-switch 的 sqlite + 本地 records.json），用 sql.js 读库
 3. **配置 / API 层**
-   - `config.js` — API 配置存于 `~/.api-usage-tracker/config.json`（README 里写的 `~/.apicode/config.json` 是错的，以代码为准）
+   - `config.js` — API 配置存于 `~/.apicode/config.json`。所有数据路径统一走 `src/paths.js`（`dataDir()` / `dataPath()` / `cacheDir()` / `configFile()`，每次调用现算、不缓存常量）：优先级 `APICODE_HOME` 环境变量 → `~/.apicode` 已有内容 → 兼容旧目录 `~/.api-usage-tracker`（已存在则继续用）→ 默认 `~/.apicode`。**新代码不要再硬编码 `.api-usage-tracker` 或 `.apicode` 数据目录**；`apicode migrate-home [--dry-run] [--force] [--keep-legacy]` 负责复制 → 校验 → 旧目录改名备份（`.api-usage-tracker.migrated-<时间戳>`）
+   - `doctor.js` — 透明诊断：`Agent` 构造时建 `createDiagnostics({ limit: 50 })`，`agent-runners.js` 三次请求（OpenAI / Anthropic / Responses）结束后调用 `this._recordTurnDiagnostics({ protocol, actualModel, usage, reasoningText, thinkingBudget, latencyMs })`；`collectReport` 汇总模型是否被换（`classifyModel`：match / alias（仅日期版本后缀）/ swapped / unknown）、思考 tokens（usage 优先，缺失时按思考文本估算）、缓存命中率、压缩次数、首轮固定开销（system + tools 分词计数）、工具档、沙箱 / MCP / 浏览器；`pingProbe` 做一次极短探活（OpenAI `max_tokens` 不被支持时改用 `max_completion_tokens` 重试）。入口：`src/cli-extras.js` 的 `runDoctorCli`（`apicode doctor [--ping] [--json]`）与 `src/cli/commands.js` 的 `/doctor [ping]`
    - `api.js` — 连接测试、GET /models 拉模型列表、余额查询
    - `presets.js` — 服务商预设（自动填 baseUrl）；`constants.js` — 平台/模型常量
 4. **监控模块层** `src/modules/*` — 仪表盘各功能页：api-manage、group-manage、manual-log、query-status、settings、usage-stats、export-data
@@ -106,7 +107,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - **`/exit` 是软返回，`/quit` 才是退进程**：`/exit` 只复位界面（清输入行、收候选面板），会话上下文、`pendingSkills`、待发送队列、token 统计一律不动，用户接着聊；`/quit` / `Ctrl+C` 才 `process.exit(0)`。`/exit` 的分支里**绝不能有 `process.exit`**。
 - **`handleFixedCommand` 够不到 REPL 的私有状态**：它在 `src/cli/commands.js` 里是模块级函数，而 `inputBuffer` / `panel` / `hidePanel` 都定义在 `bin/cli.js` 的 `startREPL` 闭包内（`node --check` 只验语法，查不出这类越界引用）。要动这些状态必须像 `report` / `pickStyle` 那样经 `skillUi` 参数注入回调——`/exit` 用的是注入的 `softExit`，调用前先 `typeof … === 'function'` 兜底。
 - UI 文案、代码注释、系统提示词全部为中文；README 部分内容已过时（其自述「以文件里面的为准」），改动行为后应同步更新 README
-- 用户数据目录 `~/.api-usage-tracker/`（records.json / config.json / apistat.db）已在 .gitignore 排除，勿提交
+- 用户数据目录默认 `~/.apicode/`（records.json / config.json / apistat.db 等；老用户已有 `~/.api-usage-tracker/` 时兼容沿用），经 `src/paths.js` 解析，已在 .gitignore 排除，勿提交
 - read_image 返回 base64 图像内容，走 OpenAI / Anthropic 的视觉消息格式（见 `agent-runners.js` 中的消息构造）
 
 - **新增工具的规则**：任何会写文件或执行外部动作的工具都要加入 `agent-tools.js` 的 `DANGEROUS`（或 `mcp__` 前缀走同一套模式判断），补 `previewFor` 预览；`plan` 模式对所有危险工具一律拒绝，不要绕过 `executeTool` 入口的判断。写文件前必须调 `backup(p)` 登记原始版本。`/rollback` 回滚后备份条目清空。

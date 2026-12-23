@@ -1,3 +1,10 @@
+## v1.21.0 透明诊断 · 工具按需懒加载 · 统一数据目录
+
+- **透明诊断**：新增 `src/doctor.js`，命令行 `apicode doctor [--ping] [--json]` 与会话内 `/doctor [ping]`。Agent 记录最近 50 轮快照：请求模型 vs 实际返回模型（`match` / 别名 / 被替换）、思考档位与每轮 thinking tokens（兼容 Anthropic `output_tokens_details.thinking_tokens` 与 Responses `reasoning_tokens`）、缓存命中率、压缩次数；报告展示首轮固定 token 开销、沙箱 / MCP / 浏览器就绪状态。`--ping` 做一次极短探活测延迟，支持 OpenAI Chat、Anthropic、Responses 三种协议
+- **工具按需懒加载**：默认工具档由 `core` 改为 `lazy` —— 首轮只暴露 Core-9 加末尾一个极轻量的 `search_tools`；模型按关键词 / 分组 / 工具名解锁 Git、浏览器、向量索引等扩展工具，解锁结果追加在工具列表末尾、不改写 system prompt 前缀（不打断 Prompt Cache），并遵守子 Agent `allowedTools` 白名单与 `permissions.deny`。`core` / `full` 档保持不变
+- **统一数据目录**：新增 `src/paths.js`，所有硬编码的 `.api-usage-tracker` 路径统一走 `dataDir()` / `dataPath()` / `cacheDir()` / `configFile()`（每次现算，可用 `APICODE_HOME` 隔离测试）。优先级：`APICODE_HOME` → `~/.apicode`（已有内容）→ 兼容旧目录 `~/.api-usage-tracker` → 默认 `~/.apicode`。新增 `apicode migrate-home [--dry-run] [--force] [--keep-legacy] [--json]`：复制 → 校验 → 旧目录改名备份（`.api-usage-tracker.migrated-<时间戳>`）
+- **README 与对比文档**：README 首页去掉「类似 Claude Code」定位，直接突出零黑盒不暗改降智、首轮超低 token 开销、全模型与中转站零摩擦、Windows 原生友好；`docs/comparison.md` 增加由 `scripts/bench-core.js` 生成的可复现实测数据（首轮输入 token、编辑命中率、费用与耗时）
+
 ## v1.20.10 安全与稳定性修复（沙箱 / 权限 / 提示词 / 编辑匹配）
 
 - **Linux 沙箱默认断网**：修复 bwrap 包装时 `allowNetwork` 未传却放行网络的问题；现在只有显式开启才跳过 `--unshare-net`

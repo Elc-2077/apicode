@@ -31,7 +31,7 @@ function resolveToken(opts = {}) {
   if (opts.token) return String(opts.token);
   if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
   if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
-  try { return fs.readFileSync(path.join(os.homedir(), '.api-usage-tracker', 'github-token'), 'utf8').trim(); } catch (e) { return ''; }
+  try { return fs.readFileSync(require('./paths').dataPath('github-token'), 'utf8').trim(); } catch (e) { return ''; }
 }
 
 async function gh(method, apiPath, opts = {}) {
@@ -166,7 +166,7 @@ async function hubPublish(dir, opts = {}) {
   const bad = validateName(name, type);
   if (bad) return { ok: false, error: '名称不合法：' + bad };
   const token = resolveToken(opts);
-  if (!token) return { ok: false, error: '缺少 GitHub Token：设置环境变量 GITHUB_TOKEN，或写入 ~/.api-usage-tracker/github-token，或传 --token（需要 public_repo 权限）' };
+  if (!token) return { ok: false, error: `缺少 GitHub Token：设置环境变量 GITHUB_TOKEN，或写入 ${require('./paths').displayDir()}/github-token，或传 --token（需要 public_repo 权限）` };
   const repo = opts.repo || process.env.APICODE_MARKETPLACE_REPO || mk.DEFAULT_REPO;
   const basePath = opts.basePath || mk.MARKETPLACE_BASE_PATH;
   const baseBranch = opts.baseBranch || DEFAULT_BASE;
@@ -650,7 +650,7 @@ async function runHubForUI(ui, opts = {}) {
     if (!it) continue;
     const action = await ui.pick([
       { type: 'choice', id: 'install:project', label: '安装到当前项目（.apicode/）', desc: itemLabel(it) },
-      { type: 'choice', id: 'install:global', label: '安装到全局（~/.api-usage-tracker/）', desc: itemLabel(it) },
+      { type: 'choice', id: 'install:global', label: `安装到全局（${require('./paths').displayDir()}/）`, desc: itemLabel(it) },
       { type: 'choice', id: 'uninstall', label: '卸载已安装的同名条目', desc: '从项目或全局目录移除' },
       { type: 'choice', id: 'back', label: '返回列表', desc: '' }
     ], formatItemDetail(it).split('\n')[0]);

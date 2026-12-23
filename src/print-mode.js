@@ -151,7 +151,7 @@ async function resolvePrintConfig(opts = {}) {
   const saved = opts.savedConfig || loadConfig() || {};
   const apis = opts.apis || (Array.isArray(saved.apis) ? saved.apis : []);
   if (!apis.length) {
-    const err = new Error('未找到已保存的 API 配置。请先在交互模式下运行 apicode 添加一个配置，或检查 ~/.api-usage-tracker/config.json');
+    const err = new Error(`未找到已保存的 API 配置。请先在交互模式下运行 apicode 添加一个配置，或检查 ${require('./paths').displayDir()}/config.json`);
     err.exitCode = EXIT_USAGE;
     throw err;
   }
@@ -192,7 +192,7 @@ async function resolvePrintConfig(opts = {}) {
     compactThreshold: saved.compactThreshold,
     permissions: saved.permissions,
     hooks: saved.hooks,
-    configFile: path.join(os.homedir(), '.api-usage-tracker', 'config.json'),
+    configFile: require('./paths').configFile(),
     allowOutsideProject: opts.allowOutside === true || saved.allowOutsideProject === true,
     requireReadBeforeWrite: saved.requireReadBeforeWrite !== false,
     hooksEnabled: opts.noHooks ? false : undefined,

@@ -655,7 +655,7 @@ function extractDefs(text, file, lang) {
 /* ───────────────────────── 索引构建 + 缓存 ───────────────────────── */
 
 function cacheDirFor(opts = {}) {
-  return opts.cacheDir || path.join(os.homedir(), '.api-usage-tracker', 'cache', 'code-index');
+  return opts.cacheDir || require('./paths').cacheDir('code-index');
 }
 function rootHash(rootDir) {
   const abs = path.resolve(rootDir || process.cwd());

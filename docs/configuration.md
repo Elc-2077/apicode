@@ -1,6 +1,6 @@
 #  配置
 
-配置文件存储在 `~/.api-usage-tracker/config.json`（API Key 写入时自动用 AES-256-GCM 加密为 `enc:v1:...`，读取时透明解密；可用环境变量 `APICODE_CONFIG_KEY` 指定主密钥）
+配置文件存储在 `~/.apicode/config.json`（API Key 写入时自动用 AES-256-GCM 加密为 `enc:v1:...`，读取时透明解密；可用环境变量 `APICODE_CONFIG_KEY` 指定主密钥）。老用户已有 `~/.api-usage-tracker/config.json` 时自动兼容继续读取；运行 `apicode migrate-home` 可安全迁移到 `~/.apicode`（`--dry-run` 先预览）；也可用 `APICODE_HOME` 指定其他数据目录。下文所有数据目录路径（`~/.api-usage-tracker/...`）均指该目录，默认即 `~/.apicode/...`
 
 支持多个 API 配置：
 
