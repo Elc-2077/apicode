@@ -36,6 +36,13 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.22.1',
+    title: '依赖安全修复',
+    items: [
+      { tag: 'axios 安全升级', text: 'axios 升级到 ^1.23.0，修复 GHSA-6746-99mh-37fc（原型污染导致 fetch signal 清理时的未捕获异常）；npm audit 0 漏洞' }
+    ]
+  },
+  {
     version: '1.22.0',
     title: '多 Agent 编排 · 编辑验证闭环 · SQLite 状态库 · 统一适配层',
     items: [
