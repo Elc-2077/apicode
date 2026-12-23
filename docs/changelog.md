@@ -1,3 +1,7 @@
+## v1.22.2 修复 Node 22 下的超时定时器提前退出
+
+- **超时定时器保持 ref**：`doctor --ping` 的 `withTimeout`、流空闲超时与子 Agent 超时定时器此前被 `unref()`，在等待期间没有其他活动句柄时（Node 22 的 `node:test`、嵌入式 SDK 调用、不持句柄的挂起请求）事件循环会提前退出，导致超时不触发、等待中的 Promise 永远不落定（测试被取消）。现在保持 ref，由 `dispose()` / `clearTimeout` 正常清理；Node 22 / 24 CI 矩阵全部通过
+
 ## v1.22.1 依赖安全修复
 
 - **axios 升级到 `^1.23.0`**：修复 GHSA-6746-99mh-37fc（原型污染导致 fetch signal 清理时出现未捕获异常，影响 1.7.6–1.20.0）；`npm audit` 0 漏洞

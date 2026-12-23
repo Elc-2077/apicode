@@ -36,6 +36,13 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.22.2',
+    title: '修复 Node 22 下的超时定时器提前退出',
+    items: [
+      { tag: '超时定时器', text: 'doctor --ping 的 withTimeout、流空闲超时与子 Agent 超时定时器不再 unref：等待期间没有其他活动句柄时事件循环不再提前退出，超时能正常触发，Node 22 / 24 CI 全绿' }
+    ]
+  },
+  {
     version: '1.22.1',
     title: '依赖安全修复',
     items: [

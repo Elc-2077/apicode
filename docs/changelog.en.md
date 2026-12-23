@@ -1,3 +1,7 @@
+## v1.22.2 Keep timeout timers referenced for Node 22
+
+- **Timeout timers are no longer `unref()`'d**: the `withTimeout` used by `doctor --ping`, the stream idle timeout and sub-agent timeouts were unreferenced, so when nothing else kept the event loop alive while awaiting them (Node 22 `node:test`, embedded SDK usage, hung promises without handles) the loop exited early and the timeout never fired, leaving awaited promises unsettled (tests cancelled). They are now ref'd and cleaned up via `dispose()` / `clearTimeout`; the Node 22 / 24 CI matrix passes
+
 ## v1.22.1 Dependency security fix
 
 - **Bumped `axios` to `^1.23.0`**: fixes GHSA-6746-99mh-37fc (prototype-polluted unsubscribe causing an uncaught exception in fetch signal cleanup, affects 1.7.6–1.20.0); `npm audit` reports 0 vulnerabilities
