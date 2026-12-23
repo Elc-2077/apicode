@@ -7,6 +7,7 @@
 - **长任务结构化状态交接 + 客观验收闸门**：新增 `src/task-state.js`，把「原始目标、已改文件、已过 / 未过测试与构建、待办清单」写成结构化状态块，自动压缩与跨阶段时强制保留（不再全押在自由文本摘要上）；任务结束前验收闸门检查——最近测试 / 构建失败或改动后未重新验证时不允许宣布完成（先注入提醒要求修复并重跑，多次后最终回答附带未验证警告）。配置 `acceptanceGate: false` 可关闭
 - **常驻 LSP 实时反馈**：新增 `src/lsp-session.js`，TS / Pyright / gopls / rust-analyzer 等语言服务器按项目常驻复用，每次 `edit_file` 后通过 `didChange` 增量拉取最新诊断直接附在工具返回值里，比每次冷启动 CLI lint 快一个数量级；无服务器时自动回退一次性诊断
 - **跨文件影响面提示**：新增 `src/impact.js`，编辑改动导出函数 / 类 / 常量 / 接口签名时，用代码索引 `findReferences` 把其他文件的调用点精简附在编辑结果末尾（`【影响面】`），防改定义漏改调用方；配置 `autoImpact: false` 可关闭
+- **依赖安全升级**：`axios` 升级到 `^1.23.0`，修复 GHSA-6746-99mh-37fc（原型污染导致 fetch signal 清理时未捕获异常，影响 1.7.6–1.20.0）；`npm audit` 0 漏洞
 - **按模型家族差异化调优 + 失败自纠偏**：新增 `src/model-family.js`，按模型名 / 协议识别 Claude / GPT / DeepSeek（其他模型走通用），在系统提示词里追加各自偏好的调优段落（固定在风格段落之前、不破坏 Prompt Cache）；失败自纠偏覆盖四类场景：工具参数不是合法 JSON 时不再用空参数误执行，而是回灌带家族习惯的纠偏结果；空响应 / 只返回思考、工具调用被截断丢弃时的续写提示按家族定制；相同参数的同一工具调用连续重复达到阈值（DeepSeek 2 次、Claude / GPT 3 次）时附 `【自纠偏】` 提醒防止无效循环。配置 `familyTuning` / `familyCorrection`（或 `APICODE_FAMILY_TUNING=0` / `APICODE_FAMILY_CORRECTION=0`）可关闭
 - **分层自动验证闭环**：新增 `src/affected-tests.js` 与 `src/frontend-check.js`。单文件改动后按依赖映射只跑受影响的相关单测（`node --test` / `vitest` / `jest`，秒级反馈），结果记入任务状态；前端文件（html / jsx / tsx / vue / svelte / css 等）改动自动用无头浏览器打开页面扫描 Console 报错、未捕获异常与白屏；收尾再由 `run_build` / `run_tests` 跑全量。配置 `affectedTests: false` / `frontendCheck: false` / `frontendUrl` 可调整
 
