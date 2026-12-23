@@ -508,8 +508,9 @@ function formatReport(r, opts = {}) {
 function withTimeout(promise, ms, label) {
   let timer = null;
   const timeout = new Promise((_, reject) => {
+    // 注意：不要 unref —— 这是 await 期间唯一能让 Promise 落定的定时器，unref 后在没有其他活动句柄时
+    // 事件循环会提前退出（Node 22 的 node:test 会报 "Promise resolution is still pending but the event loop has already resolved"）
     timer = setTimeout(() => reject(new Error(`${label || '请求'}超时（${Math.round(ms / 1000)} 秒）`)), ms);
-    if (timer && typeof timer.unref === 'function') timer.unref();
   });
   return Promise.race([promise, timeout]).finally(() => { if (timer) clearTimeout(timer); });
 }

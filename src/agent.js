@@ -272,7 +272,6 @@ class Agent {
         job.timedOut = true;
         try { controller.abort(); } catch (e) { /* ignore */ }
       }, timeoutSec * 1000);
-      if (timer && typeof timer.unref === 'function') timer.unref();
     }
     // 进度回调：统计工具调用次数 / 最近工具 / 步数，供 task_status 查看
     const trackHooks = Object.assign({}, parentHooks, {
@@ -444,7 +443,6 @@ class Agent {
         else if (typeof parentHooks.signal.addEventListener === 'function') parentHooks.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
       }
       localTimer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { /* ignore */ } }, timeoutSec * 1000);
-      if (localTimer && typeof localTimer.unref === 'function') localTimer.unref();
       subSignal = ctrl.signal;
     }
     // 在调度器并发上限内运行（嵌套子任务会复用当前槽位，不会死锁）
@@ -986,8 +984,8 @@ class Agent {
     }
     const arm = () => {
       if (timer) clearTimeout(timer);
+      // 不要 unref：空闲超时是等待流数据期间唯一能中止请求的定时器，unref 后事件循环可能提前退出
       timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { /* ignore */ } }, this.streamIdleMs);
-      if (timer && typeof timer.unref === 'function') timer.unref();
     };
     arm();
     return {
