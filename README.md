@@ -1,13 +1,13 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.3** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.4** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![apicode 演示](docs/demo.gif)
 
-## v1.25.3 使用指南
+## v1.25.4 使用指南
 
 - 任务执行时用 `/progress` 看计划，用 `/steer 保留原有接口` 追加约束。普通输入排到下一轮，`/queue` 查看队列。
 - 在原项目目录用 `/history` 查看任务状态。中断后可继续执行、仅恢复会话或查看进度。恢复的队列默认暂停，用 `/queue run` 继续。

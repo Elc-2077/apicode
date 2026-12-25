@@ -1,3 +1,7 @@
+## v1.25.4
+
+The options in `/think`, `/mod` and `/update` now align with the left edge of the progress bar. Click targets follow the options, and adjacent options no longer stay highlighted after the transition.
+
 ## v1.25.3
 
 Use `/update` in the interactive terminal to check, install or change update preferences. An orange version notice appears beside session totals. Automatic installation is opt-in.

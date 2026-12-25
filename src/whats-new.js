@@ -36,6 +36,14 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.4',
+    title: '选择面板对齐修复',
+    items: [
+      { tag: '布局', text: '/think、/mod 和 /update 的选项与进度条左对齐，点击区域同步调整' },
+      { tag: '高亮', text: '保留切换动画，切换结束后相邻选项不再残留高亮' }
+    ]
+  },
+  {
     version: '1.25.3',
     title: '会话内更新',
     items: [

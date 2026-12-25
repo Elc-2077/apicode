@@ -537,7 +537,7 @@ function drawConfirm(W, st, hits, t) {
   ], W, base);
 }
 
-// ─────────────────────────── 思考强度浮层（/think，Claude Code CLI 风格） ───────────────────────────
+// ─────────────────────────── 横向选择面板（/think、/mod、/update） ───────────────────────────
 
 const EFFORT_STOPS = [PAL.dim, PAL.cyan, PAL.green, PAL.accent2, PAL.accent];
 const MODE_STOPS = [PAL.cyan, PAL.green, PAL.accent];
@@ -587,11 +587,10 @@ function drawEffort(W, st, hits, t) {
   const hotColor = mixHex(selColor, PAL.accent2, 0.18 * pulse);
   const innerW = Math.max(4, W - 4); // 边框内可用列：'│ ' ... ' │'
 
-  // 档位轨道几何：每档一个等宽单元格，整体在框内居中
+  // 选项和仪表共用左边距，点击范围从边框和空格后的第 3 列开始。
   const cellW = Math.max(4, Math.min(11, Math.floor(innerW / n)));
   const railW = cellW * n;
-  const railPad = Math.max(0, Math.floor((innerW - railW) / 2));
-  const railLeft = 3 + railPad; // 1-based 起始列
+  const railLeft = 3;
 
   for (let r = stackStart; r < TOTAL; r++) {
     const row = topRow + r;
@@ -613,13 +612,12 @@ function drawEffort(W, st, hits, t) {
     if (r === 1) {
       // 档位轨道：选中档实心高亮（带呼吸），posAbs 缓动让光晕滑过相邻档位
       const segs = [{ t: '│', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
-      segs.push({ t: ' '.repeat(railPad), bg: base });
       for (let i = 0; i < n; i++) {
         const it = items[i] || {};
         const label = e.kind === 'update' && cellW < 8
           ? ['检查', '安装', '提醒', '自动'][i] : String(it.name || it.label || it.id || '');
         const dist = Math.abs(i - posAbs);
-        const glow = st.animate ? easeOutCubic(Math.max(0, 1 - dist / 1.25)) : (i === sel ? 1 : 0);
+        const glow = st.animate ? easeOutCubic(Math.max(0, 1 - dist)) : 0;
         const isSel = i === sel;
         const isHover = i === hover && !isSel;
         const col = effortColor(n > 1 ? i / (n - 1) : 1, stops);
@@ -655,7 +653,7 @@ function drawEffort(W, st, hits, t) {
           payload: i
         });
       }
-      segs.push({ t: ' '.repeat(1 + Math.max(0, innerW - railW - railPad)), bg: base }, { t: '│', fg: PAL.border, bg: base });
+      segs.push({ t: ' '.repeat(1 + Math.max(0, innerW - railW)), bg: base }, { t: '│', fg: PAL.border, bg: base });
       st.rows[row] = paint(segs, W, base);
       continue;
     }
