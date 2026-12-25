@@ -104,7 +104,7 @@ class REPLAgentEngine {
       customTools: c.customTools,
       // v1.16：自动模型路由 / 提示缓存 / 自动记忆 / 终端内联图片 / 音频转写 / LSP 自动安装
       subagentWorktree: c.subagentWorktree, acceptanceGate: c.acceptanceGate, acceptanceGateMaxNudges: c.acceptanceGateMaxNudges,
-      affectedTests: c.affectedTests, frontendCheck: c.frontendCheck, frontendUrl: c.frontendUrl,
+      autoPlan: c.autoPlan, responsiveCheck: c.responsiveCheck, affectedTests: c.affectedTests, frontendCheck: c.frontendCheck, frontendUrl: c.frontendUrl,
       familyCorrection: c.familyCorrection, familyTuning: c.familyTuning,
       promptCaching: c.promptCaching,
       forcePromptCacheKey: c.forcePromptCacheKey,
@@ -375,6 +375,7 @@ class REPLAgentEngine {
         onNotice: hooks.onNotice,
         onToolStart: hooks.onToolStart,
         onToolResult: hooks.onToolResult,
+        userGoal: userMessage, askUser: hooks.askUser, checkpoint: hooks.checkpoint, takeSteering: hooks.takeSteering, hasSteering: hooks.hasSteering,
         confirm: hooks.confirm,
         signal: hooks.signal  // 传递 AbortSignal
       });

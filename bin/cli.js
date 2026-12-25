@@ -253,7 +253,7 @@ async function startREPL() {
   config.allowOutsideProject = savedCfg.allowOutsideProject === true;
   config.requireReadBeforeWrite = savedCfg.requireReadBeforeWrite !== false;
   // v1.16：模型路由 / 提示缓存 / 自动记忆 / 内联图片 / 音频 / LSP 自动安装 / 沙箱与预算等
-  for (const key of ['acceptanceGate', 'acceptanceGateMaxNudges', 'affectedTests', 'frontendCheck',
+  for (const key of ['autoPlan', 'responsiveCheck', 'acceptanceGate', 'acceptanceGateMaxNudges', 'affectedTests', 'frontendCheck',
     'frontendUrl', 'familyTuning', 'familyCorrection', 'subagentWorktree']) {
     if (savedCfg[key] !== undefined) config[key] = savedCfg[key];
   }

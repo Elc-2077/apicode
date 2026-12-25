@@ -133,7 +133,7 @@ function buildRepoMap(rootDir, opts = {}) {
       const relKey = path.resolve(full);
       absSet.add(relKey);
       const cached = prev[relKey];
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      if (cached && cached.endpoints && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
         reused++;
         files.push(Object.assign({}, cached, { file: full, rel }));
         nextCache[relKey] = cached;
@@ -157,7 +157,7 @@ function buildRepoMap(rootDir, opts = {}) {
         symbols = symbolIndex.extractSymbolsFromText(text, full, lang).map(s => ({ name: s.name, kind: s.kind, line: s.line }));
       }
       const imports = extractImports(text, lang);
-      const rec = { mtimeMs: st.mtimeMs, size: st.size, lang, lines: text.split(/\r?\n/).length, symbols, imports };
+      const rec = { mtimeMs: st.mtimeMs, size: st.size, lang, lines: text.split(/\r?\n/).length, symbols, imports, endpoints: require('./architecture').endpoints(text) };
       nextCache[relKey] = rec;
       files.push(Object.assign({}, rec, { file: full, rel }));
     }
@@ -222,7 +222,7 @@ function searchCode(rootDir, query, opts = {}) {
   const root = path.resolve(rootDir || process.cwd());
   const q = String(query == null ? '' : query).trim();
   if (!q) return { ok: false, error: '缺少 query', results: [] };
-  const map = opts.map || buildRepoMap(root, { cacheDir: opts.cacheDir, maxFiles: opts.maxFiles || 3000 });
+  const map = opts.map || buildRepoMap(root, { cacheDir: opts.cacheDir, force: opts.refresh, maxFiles: opts.maxFiles || 3000 });
   const limit = Math.max(1, Math.min(30, opts.limit || 8));
   const docs = [];
   for (const f of map.files.slice(0, opts.maxFiles || 3000)) {
@@ -230,20 +230,25 @@ function searchCode(rootDir, query, opts = {}) {
     try { text = fs.readFileSync(f.file, 'utf8'); } catch (e) { continue; }
     docs.push({ f, text: text.slice(0, 200000) });
   }
+  const arch = require('./architecture');
+  const terms = arch.tokens(q);
+  const graph = arch.buildGraph(map);
   const ranked = rankBySimilarity(docs.map(d => d.text), q, { keywordBonus: 0.35 })
+    .map(r => ({ ...r, score: r.score + Math.min(1.5, arch.relevance(docs[r.index].f, terms) / 10) }))
+    .sort((a,b) => b.score - a.score)
     .filter(r => r.score > 0.04)
     .slice(0, limit);
   const results = ranked.map(r => {
     const d = docs[r.index];
     const lines = d.text.split(/\r?\n/);
     const ql = q.toLowerCase();
-    const terms = ql.split(/\s+/).filter(Boolean);
+    const searchTerms = terms.length ? terms : [ql];
     const hits = [];
     for (let i = 0; i < lines.length && hits.length < 4; i++) {
       const low = lines[i].toLowerCase();
-      if (low.includes(ql) || terms.every(t => low.includes(t))) hits.push({ line: i + 1, text: lines[i].trim().slice(0, 200) });
+      if (low.includes(ql) || searchTerms.some(t => low.includes(t))) hits.push({ line: i + 1, text: lines[i].trim().slice(0, 200) });
     }
-    return { file: d.f.rel, score: Number(r.score.toFixed(3)), semantic: Number(r.semantic.toFixed(3)), hits };
+    return { file: d.f.rel, impact: arch.trace(graph,d.f.rel), score: Number(r.score.toFixed(3)), semantic: Number(r.semantic.toFixed(3)), hits };
   });
   return { ok: true, query: q, results };
 }
@@ -254,7 +259,8 @@ function formatSearchCode(r) {
   return r.results.map((x, i) => {
     const head = `${i + 1}. ${x.file}  (相关度 ${x.score})`;
     const hits = x.hits.map(h => `     ${h.line}: ${h.text}`).join('\n');
-    return hits ? head + '\n' + hits : head;
+    const related = x.impact ? [...x.impact.tests.slice(0,3), ...x.impact.callers.slice(0,3)] : [];
+    return [head, hits, related.length ? '     相关测试与引用方 · ' + related.join(', ') : ''].filter(Boolean).join('\n');
   }).join('\n');
 }
 

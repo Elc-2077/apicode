@@ -61,7 +61,7 @@ async function createClient(options = {}) {
 
   const baseHooks = (hooks = {}) => {
     const confirm = typeof hooks.confirm === 'function' ? hooks.confirm : opts.confirm;
-    return Object.assign({}, hooks, { confirm });
+    return Object.assign({}, hooks, { confirm, askUser: hooks.askUser || opts.askUser });
   };
 
   async function run(prompt, hooks = {}) {

@@ -145,6 +145,8 @@ function formatStateBlock(state, lang) {
   lines.push((en ? '### Files modified' : '### 已修改文件'));
   if (state.changedFiles.length) for (const f of state.changedFiles.slice(-60)) lines.push(`- ${f}`);
   else lines.push(en ? '(none)' : '（暂无）');
+  if (state.plan?.stages?.length) lines.push(en ? '### Plan' : '### 执行计划',
+    ...state.plan.stages.map(t => '- ' + t), ...state.plan.adjustments.map(t => '- ' + t));
   const fmt = (list) => list.map(x => `- ${x.cmd ? '`' + x.cmd + '`' : ''}${x.summary ? ' — ' + x.summary : ''}`).join('\n');
   lines.push((en ? '### Tests / builds passed' : '### 已通过的测试 / 构建'));
   const passed = [...state.tests.passed, ...state.builds.passed];
@@ -200,10 +202,13 @@ function evaluateAcceptance(state, opts = {}) {
       reasons.push('又修改了文件，请重新测试：' + item.cmd.slice(0, 300));
   }
   for (const item of state.builds.passed) {
-    if (item.revision != null && item.revision < state.revision && item.cmd !== 'frontend-check')
+    if (item.revision != null && item.revision < state.revision && item.cmd !== 'frontend-check' && !item.automatic)
       reasons.push('又修改了文件，请重新构建：' + item.cmd.slice(0, 300));
   }
-  if (state.changedFiles.length && lastEditAt > lastPassAt && !state.builds.passed.some(x => x.revision === state.revision && x.cmd !== 'frontend-check')) {
+  const staticPage = state.changedFiles.every(f => /\.(html?|css)$/i.test(f));
+  const verifiedBuild = state.builds.passed.some(x => x.revision === state.revision &&
+    (staticPage || (x.cmd !== 'frontend-check' && !x.cmd.startsWith('browser_review '))));
+  if (state.changedFiles.length && lastEditAt > lastPassAt && !verifiedBuild) {
     if (lastPassAt > 0) {
       reasons.push('最近一次测试通过之后又修改了文件，改动尚未经过测试 / 构建验证');
     } else if (state.changedFiles.some(isCodeFile)) {

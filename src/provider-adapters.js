@@ -57,7 +57,7 @@ const openaiAdapter = {
     const tools = agent._activeToolSchemas().map(toOpenAITool);
     const requestOptions = {
       model: agent.model,
-      messages: agent.messages,
+      messages: require('./task-progress').requestMessages(agent),
       tools,
       tool_choice: 'auto',
       max_tokens: agent._maxTokensFor(0),
@@ -179,7 +179,7 @@ const anthropicAdapter = {
       max_tokens: agent._maxTokensFor(thinkBudget),
       system: agent.systemPrompt,
       tools,
-      messages: agent.messages
+      messages: require('./task-progress').requestMessages(agent)
     };
     // 提示缓存：system / 最后一个工具 / 最后一条消息打上 cache_control，降低重复前缀成本
     if (agent.promptCaching) {
@@ -282,7 +282,7 @@ const responsesAdapter = {
       apiKey: agent.config.apiKey,
       baseUrl,
       model: agent.model,
-      messages: agent.messages,
+      messages: require('./task-progress').requestMessages(agent),
       tools: ctx.requestOptions.tools,
       max_tokens: agent._maxTokensFor(0),
       reasoning_effort: agent.reasoningEffort,
@@ -417,8 +417,13 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
   const { executeTool } = require('./agent-tools');
   const confirmSerial = serializeConfirm(hooks.confirm);
   const toolCtx = Object.assign({}, agent._ctx(hooks), { confirm: confirmSerial });
-  return mapWithConcurrency(calls, agent.maxParallelTools, async (call) => {
-    const info = mapCall(call);
+  const batch = calls.map(call => ({ call, info: mapCall(call) }));
+  const question = hooks.askUser && batch.find(x => x.info.name === 'ask_user' && !x.info.parseError);
+  return mapWithConcurrency(batch, agent.maxParallelTools, async ({ call, info }) => {
+    // Let the model reconsider all other operations in light of the answer or new instructions.
+    if ((question && info !== question.info) || hooks.hasSteering?.() || hooks.signal?.aborted) {
+      return { call, info, result: '未执行。请先根据最新用户输入重新决定此操作。', reviewImages: [] };
+    }
     const args = info.args || {};
     const callId = info.id || info.name;
     if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: info.name, args });
@@ -474,12 +479,21 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
     // 分层自动验证：受影响单测 + 前端无头浏览器检查（配置可关闭）
     if (callCtx._diffs && callCtx._diffs.length && typeof agent._postEditChecks === 'function') {
       try {
-        const extra = await agent._postEditChecks(callCtx._diffs);
+        const extra = await agent._postEditChecks(callCtx._diffs, hooks.signal);
         if (extra) result = String(result) + '\n\n' + extra;
       } catch (e) { /* 自动验证失败不影响主流程 */ }
     }
+    if (callCtx._diffs.length && agent.taskState?.plan && String(result).includes('【前端检查】❌')) {
+      const plan = agent.taskState.plan;
+      plan.phase = agent.taskState.phase = '布局修复';
+      plan.adjustments.push('按布局报告修复溢出或白屏，编辑后自动复查各视口');
+      plan.adjustments = plan.adjustments.slice(-8);
+      result += '\n请对照上面的错误定位组件并修复，编辑后将自动复测。';
+    }
+    const adjustment = require('./task-progress').observe(agent, info.name, result, args);
+    if (adjustment && typeof result === 'string') result += adjustment;
     if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: info.name, result, diffs: callCtx._diffs.length ? callCtx._diffs : undefined });
-    return { call, info, result };
+    return { call, info, result, reviewImages: callCtx.reviewImages || [] };
   });
 }
 

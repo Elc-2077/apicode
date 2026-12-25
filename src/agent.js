@@ -571,6 +571,7 @@ class Agent {
     return {
       rootDir: this.rootDir,
       confirm: hooks.confirm,
+      askUser: hooks.askUser,
       skills: this.skills,
       signal: hooks && hooks.signal,
       mode: this.mode,
@@ -914,6 +915,7 @@ class Agent {
    */
   async run(userMessage, hooks = {}) {
     hooks = hooks || {};
+    const originalGoal = typeof hooks.userGoal === 'string' ? hooks.userGoal : userMessage;
     // SessionStart hook：会话首次运行前触发，可附加上下文
     if (this.hooksEnabled && !this._sessionStarted) {
       this._sessionStarted = true;
@@ -932,8 +934,9 @@ class Agent {
     // 结构化任务状态：新会话首轮记录原始目标；后续轮次沿用同一状态块（压缩时强制保留，结束前做验收闸门）
     try {
       const fresh = !this.messages.some(m => m && m.role === 'user');
-      this._ensureTaskState(typeof userMessage === 'string' ? userMessage : '', fresh);
+      this._ensureTaskState(typeof originalGoal === 'string' ? originalGoal : '', fresh);
     } catch (e) { /* 状态维护失败不影响主流程 */ }
+    require('./task-progress').start(this, originalGoal, hooks);
     this._toolCallRepeat = null;   // 每轮用户输入重置「相同工具调用重复」计数（失败自纠偏用）
     if (!this.trace) { try { this.trace = this.logger.startTrace('run'); } catch (e) { /* ignore */ } }
     const res = this.type === 'anthropic'
@@ -947,6 +950,9 @@ class Agent {
       res.verification = { ok: false, reasons: [...(res.verification?.reasons || []), ...check.reasons] };
       if (!res.content.includes(check.warning)) res.content += '\n\n' + check.warning;
       if (hooks.onNotice) hooks.onNotice('\n' + check.warning + '\n');
+    }
+    if (this.taskState?.plan) {
+      this.taskState.plan.phase = this.taskState.phase = res.verification?.ok === false ? '待恢复' : '完成';
     }
     if (this.hooksEnabled) {
       try {
@@ -1008,6 +1014,11 @@ class Agent {
 
   clear() {
     this.messages = this.type === 'anthropic' ? [] : [{ role: 'system', content: this.systemPrompt }];
+    this.pendingReviews.clear();
+    this.readFiles.clear();
+    this.sessionState.unlockedTools = [];
+    this.todos.length = 0;
+    this.sessionState.todos = this.todos;
     // 新会话：结构化任务状态一并重置
     this.taskState = null;
     try { require('./task-state').clearTaskState(this.rootDir); } catch (e) { /* ignore */ }
@@ -1157,7 +1168,8 @@ class Agent {
   _ensureTaskState(goal, fresh) {
     // 即使关闭验收，也保留状态供上下文压缩使用。
     const ts = require('./task-state');
-    if (fresh) {
+    if (fresh || this.taskState?.plan?.phase === '完成') {
+      if (!fresh) this.todos.length = 0;
       this.taskState = ts.createTaskState(goal);
     } else {
       if (!this.taskState) { try { this.taskState = ts.loadTaskState(this.rootDir); } catch (e) { this.taskState = null; } }
@@ -1183,7 +1195,7 @@ class Agent {
    *   2. 前端文件改动 → 无头浏览器扫 Console 报错 / 白屏（配置了 frontendUrl 或改了 html 时）。
    * 返回要附在工具结果末尾的文本（没有可跑的内容返回空串）。
    */
-  async _postEditChecks(diffs) {
+  async _postEditChecks(diffs, signal) {
     const files = (Array.isArray(diffs) ? diffs : []).map(d => d && d.path).filter(Boolean);
     if (!files.length) return '';
     const revision = this.taskState?.revision;
@@ -1207,13 +1219,13 @@ class Agent {
       try {
         const fc = require('./frontend-check');
         if (files.some(fc.isFrontendFile)) {
-          const r = await fc.runFrontendCheck({ rootDir: this.rootDir, files, url: cfg.frontendUrl, browser: cfg.frontendBrowser, timeoutMs: cfg.frontendCheckTimeoutMs || 15000 });
+          const r = await fc.runFrontendCheck({ rootDir: this.rootDir, files, url: cfg.frontendUrl, browser: cfg.frontendBrowser, signal, responsive: cfg.responsiveCheck, timeoutMs: cfg.frontendCheckTimeoutMs || 15000 });
           if (r.ran) {
-            this._recordTestResult({ revision, cwd: this.rootDir, kind: 'build', ok: !!r.ok, cmd: 'frontend-check', summary: r.ok ? '通过' : `Console 报错 ${r.errors ? r.errors.length : 0} 条` });
-            if (r.text) parts.push(r.text);
+            this._recordTestResult({ revision, cwd: this.rootDir, kind: 'build', ok: !!r.ok, cmd: 'frontend-check', summary: r.ok ? '通过' : (r.errors || []).join(' / ').slice(0,500) });
           }
+          if (r.text) parts.push(r.text);
         }
-      } catch (e) { /* 前端检查失败不影响主流程 */ }
+      } catch (e) { parts.push('前端验证未完成：' + e.message); }
     }
     return parts.join('\n\n');
   }

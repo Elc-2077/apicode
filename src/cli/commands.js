@@ -31,6 +31,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
   switch (cmd) {
     case '/help':
       ui.print(chalk.cyan('\n可用命令:'));
+      ui.print(chalk.gray('  /map [查询] · /progress · /queue [run|clear] · /steer 追加要求'));
       ui.print(chalk.gray('  /help   - 显示帮助'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
@@ -47,7 +48,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /hub    - 打开插件市场（GitHub marketplace/）：浏览 / 搜索 / 下载 / 安装；命令行 apicode -hub 进入交互式 Hub'));
       ui.print(chalk.gray('  /create - 创建自己的插件 / 技能骨架并交给 apicode 编写（/create <名称> [需求...]；别名 /creat）'));
       ui.print(chalk.gray('  /publish - 把自己做的插件发布到插件市场，或安装给自己使用（/publish [目录]）'));
-      ui.print(chalk.gray('  /history - 查看历史对话（直接回车弹列表；/history <编号或ID前缀> 直接打开；列表顶部可「回到会话」；/history back 返回上一个会话）'));
+      ui.print(chalk.gray('  /history - 查看会话和任务状态，选择继续执行、仅恢复会话或查看进度。/history back 返回上一个会话'));
       ui.print(chalk.gray('  /attach - 从剪贴板挂入文件（资源管理器 Ctrl+C 复制文件后执行，等同拖拽；也可直接在输入框按 Ctrl+V）'));
       ui.print(chalk.gray('  /paste  - 从剪贴板粘贴文件 / 文本 / 截图（图片会保存为临时 PNG 并提示用 read_image 查看）'));
       ui.print(chalk.gray('  /todo   - 查看当前任务清单（模型用 todo_write 维护）'));
@@ -79,15 +80,14 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
     case '/history':
     case '/resume':
       if (typeof skillUi.pickHistory === 'function') {
-        await skillUi.pickHistory(parts.slice(1).join(' ').trim());
-        break;
+        return skillUi.pickHistory(parts.slice(1).join(' ').trim());
       }
       {
         const list = listSessions(20);
         if (!list.length) { ui.showInfo('还没有历史对话（发出第一条消息后自动保存）'); break; }
         ui.print(chalk.cyan('\n历史对话:'));
         list.forEach((s, i) => {
-          ui.print(chalk.white(`  ${i + 1}. [${formatTime(s.updatedAt)}] ${s.title}`) + chalk.gray(`  (${s.turns} 轮 · ${s.model || '未知模型'} · ${s.id})`));
+          ui.print(chalk.white(`  ${i + 1}. [${s.status}] [${formatTime(s.updatedAt)}] ${s.title}`) + chalk.gray(`  (${s.turns} 轮 · ${s.model || '未知模型'} · ${s.id})`));
         });
         ui.showInfo('使用 /history <编号或ID前缀> 打开并恢复；当前界面请在底部输入框使用 /history 选择');
       }
@@ -211,6 +211,17 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/map': {
+      const root = engine.agent?.rootDir || process.cwd();
+      const map = require('../repo-map').buildRepoMap(root);
+      ui.print('项目地图 · ' + map.files.length + ' 个文件 · ' + map.edges.length + ' 条内部依赖');
+      ui.print(require('../architecture').describe(map, parts.slice(1).join(' ')));
+      break;
+    }
+    case '/progress': {
+      ui.print(require('../task-progress').describe(engine.agent?.taskState));
+      break;
+    }
     case '/context': {
       if (!engine.agent) ui.showInfo('请先选择模型');
       else ui.print(require('../context-report').formatContext(engine.agent, engine.config?.compactThreshold));
@@ -815,6 +826,10 @@ function cleanup(ui) {
  * ═══════════════════════════════════════════════════════════════════════ */
 
 const DOCK_SLASH_COMMANDS = [
+  { cmd: '/map', desc: '项目结构、依赖、接口与测试，如 /map login' },
+  { cmd: '/progress', desc: '查看当前计划、动态调整与待验证项' },
+  { cmd: '/queue', desc: '查看消息队列，run 继续或 clear 清空' },
+  { cmd: '/steer', desc: '运行中追加当前任务的要求' },
   { cmd: '/help', desc: '显示帮助' },
   { cmd: '/clear', desc: '清空会话' },
   { cmd: '/model', desc: '查看/切换模型' },
@@ -829,7 +844,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/hub', desc: '打开插件市场（浏览 / 下载 / 发布 / 创建）' },
   { cmd: '/create', desc: '创建自己的插件 / 技能并交给 apicode 编写（/create <名称> [需求]）' },
   { cmd: '/publish', desc: '发布自己做的插件到市场，或安装给自己使用' },
-  { cmd: '/history', desc: '历史对话：查看并恢复' },
+  { cmd: '/history', desc: '历史会话、任务进度与继续执行' },
   { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
   { cmd: '/vim', desc: '切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）' },
   { cmd: '/whats-new', desc: '查看本版本更新内容' },

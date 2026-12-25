@@ -51,6 +51,7 @@ async function runOpenAI(userMessage, hooks) {
 
   for (let step = 0; step < this.maxSteps; step++) {
     // 后台子 Agent 完成通知：在下一步开始时交给模型，避免模型反复轮询
+    require('./task-progress').beforeRequest(this, hooks);
     const inboxMsg = this._drainSubagentInbox();
     if (inboxMsg) {
       this.messages.push({ role: 'user', content: inboxMsg });
@@ -67,6 +68,11 @@ async function runOpenAI(userMessage, hooks) {
     const req = await executeRequest(this, hooks, step, openaiAdapter);
     if (req.kind === 'shrink') { step--; continue; }
     if (req.kind === 'aborted') return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
+    if (require('./task-progress').steer(this, hooks)) {
+      hooks.onNotice?.('\n已跳过上一条回复中尚未执行的操作。\n');
+      combinedText = '';
+      continue; // a pending instruction supersedes the unexecuted model response
+    }
     const res = req.result;
     let textContent = res.text || '';
     let reasoningContent = res.reasoningText || '';
@@ -158,7 +164,8 @@ async function runOpenAI(userMessage, hooks) {
       return { id: call.id || call.function.name, name: call.function.name, args: parsed.args, parseError: parsed.parseError };
     });
 
-    for (const { call, result } of toolOutcomes) {
+    for (const { call, result, reviewImages } of toolOutcomes) {
+      for (const shot of reviewImages) imageDataCache.set(call.id + ':' + shot.label, shot);
       // 处理图像结果 - OpenAI 需要特殊格式
       if (call.function.name === 'read_image') {
         try {
@@ -211,6 +218,7 @@ async function runAnthropic(userMessage, hooks) {
   let gateAttempts = 0;
 
   for (let step = 0; step < this.maxSteps; step++) {
+    require('./task-progress').beforeRequest(this, hooks);
     const inboxMsg = this._drainSubagentInbox();
     if (inboxMsg) {
       this.messages.push({ role: 'user', content: inboxMsg });
@@ -223,6 +231,11 @@ async function runAnthropic(userMessage, hooks) {
     const req = await executeRequest(this, hooks, step, anthropicAdapter);
     if (req.kind === 'shrink') { step--; continue; }
     if (req.kind === 'aborted') return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
+    if (require('./task-progress').steer(this, hooks)) {
+      hooks.onNotice?.('\n已跳过上一条回复中尚未执行的操作。\n');
+      combinedText = '';
+      continue; // a pending instruction supersedes the unexecuted model response
+    }
     const res = req.result;
     const toolUses = res.toolCalls || [];
     const textOut = res.text || '';
@@ -302,7 +315,13 @@ async function runAnthropic(userMessage, hooks) {
       id: tu.id || tu.name, name: tu.name, ...parseCallArgs(tu.input ?? {})
     }));
 
-    for (const { call: tu, result } of toolOutcomes) {
+    for (const { call: tu, result, reviewImages } of toolOutcomes) {
+      if (reviewImages.length) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: [
+          { type: 'text', text: result }, ...reviewImages.map(s => ({ type: 'image', source: s.source }))
+        ] });
+        continue;
+      }
       // 处理图像结果 - Anthropic 原生支持
       let toolContent = this._capToolResult(result, tu.name);
       if (tu.name === 'read_image') {
@@ -343,6 +362,7 @@ async function runResponses(userMessage, hooks) {
   let emptyRetries = 0;
   let gateAttempts = 0;
   for (let step = 0; step < this.maxSteps; step++) {
+    require('./task-progress').beforeRequest(this, hooks);
     const inboxMsg = this._drainSubagentInbox();
     if (inboxMsg) {
       this.messages.push({ role: 'user', content: inboxMsg });
@@ -355,6 +375,11 @@ async function runResponses(userMessage, hooks) {
     this._sanitizeOpenAIMessages();
     const req = await executeRequest(this, hooks, step, responsesAdapter);
     if (req.kind === 'aborted') return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
+    if (require('./task-progress').steer(this, hooks)) {
+      hooks.onNotice?.('\n已跳过上一条回复中尚未执行的操作。\n');
+      combinedText = '';
+      continue; // a pending instruction supersedes the unexecuted model response
+    }
     const r = req.result;
     const toolCalls = r.toolCalls || [];
     if (r.text) combinedText += r.text;
@@ -384,7 +409,10 @@ async function runResponses(userMessage, hooks) {
       const parsed = parseCallArgs(call.function.arguments);
       return { id: call.id, name: call.function.name, args: parsed.args, parseError: parsed.parseError };
     });
-    for (const { call, result } of outcomes) {
+    for (const { call, result, reviewImages } of outcomes) {
+      for (const shot of reviewImages) imageParts.push({
+        type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + shot.source.data }
+      });
       if (call.function.name === 'read_image') {
         try {
           const d = JSON.parse(result);

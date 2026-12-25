@@ -202,7 +202,7 @@ async function resolvePrintConfig(opts = {}) {
     // v1.13：沙箱 / 权限模式 / 协议 / 预算 / 重试 / LSP / 定价
     permissionMode: opts.permissionMode || undefined,
     subagentWorktree: saved.subagentWorktree, acceptanceGate: saved.acceptanceGate, acceptanceGateMaxNudges: saved.acceptanceGateMaxNudges,
-    affectedTests: saved.affectedTests, frontendCheck: saved.frontendCheck, frontendUrl: saved.frontendUrl,
+    autoPlan: opts.autoPlan ?? saved.autoPlan, responsiveCheck: opts.responsiveCheck ?? saved.responsiveCheck, affectedTests: saved.affectedTests, frontendCheck: opts.frontendCheck ?? saved.frontendCheck, frontendUrl: opts.frontendUrl ?? saved.frontendUrl,
     familyCorrection: saved.familyCorrection, familyTuning: saved.familyTuning,
     autoMemory: saved.autoMemory,
     inlineImages: false,

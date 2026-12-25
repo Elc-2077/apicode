@@ -1,6 +1,8 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.0** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.2** · [中文](README.md)
+
+In the default interactive terminal, use `/map login` to trace dependencies and `/progress` to inspect a plan. Enter queues a new turn. `/steer keep the public API` updates the active task. Use `/history` to inspect progress, restore a conversation or continue interrupted work. Resume queued turns separately with `/queue run`. Responsive checks report layout issues at three widths. Screenshots are opt-in and require a vision-capable model.
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

@@ -129,7 +129,7 @@ function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
   // lazy 工具档：只在初始化时附一行静态的扩展分组目录（不随解锁动态改写，保住 Prompt Cache 前缀）。
   // 目录里只写分组名、不写具体工具名，避免模型幻觉调用尚未解锁的工具。
   if (opts && opts.lazyTools && has(SEARCH_TOOLS_TOOL)) {
-    guide.push(`- 扩展工具默认未加载（分组：${EXTENSION_GROUPS.join(' / ')}）：需要 Git、联网、浏览器、质量检查、代码索引等扩展能力时，先调用 ${SEARCH_TOOLS_TOOL}（query 关键词 / groups 分组名 / list 查看目录）按需解锁；解锁后的工具会追加到工具列表末尾并在本会话内保持可用，不要直接调用尚未解锁的工具。`);
+    guide.push(`- 扩展工具默认未加载（分组：${EXTENSION_GROUPS.join(' / ')}）：需要向用户提问（ask_user）、Git、联网、浏览器、质量检查、代码索引等扩展能力时，先调用 ${SEARCH_TOOLS_TOOL}（query 关键词 / groups 分组名 / list 查看目录）按需解锁；解锁后的工具会追加到工具列表末尾并在本会话内保持可用，不要直接调用尚未解锁的工具。`);
   }
   const base = guide.join('\n');
   const memory = opts && opts.memory;

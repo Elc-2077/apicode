@@ -4,6 +4,10 @@
 
 配置文件存储在 `~/.apicode/config.json`（API Key 写入时自动用 AES-256-GCM 加密为 `enc:v1:...`，读取时透明解密；可用环境变量 `APICODE_CONFIG_KEY` 指定主密钥）。老用户已有 `~/.api-usage-tracker/config.json` 时自动兼容继续读取；运行 `apicode migrate-home` 可安全迁移到 `~/.apicode`（`--dry-run` 先预览）；也可用 `APICODE_HOME` 指定其他数据目录。下文所有数据目录路径（`~/.api-usage-tracker/...`）均指该目录，默认即 `~/.apicode/...`
 
+### 规划和页面检查
+
+`autoPlan` 默认开启，可设为 `false` 关闭自动拆分任务。`frontendCheck` 控制编辑后的页面检查，`responsiveCheck` 设为 `false` 可仅保留控制台与白屏检查。对需要开发服务器的应用，先启动项目，再将 `frontendUrl` 设为实际预览地址，例如 `http://localhost:5173/`。详见[示例](v1.25.1.md)。
+
 支持多个 API 配置：
 
 ```json

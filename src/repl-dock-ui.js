@@ -1262,7 +1262,7 @@ class REPLDockUI {
 
     // 光标闪烁：敲键后 480ms 常亮，之后 530ms 亮 / 530ms 灭
     let caretVisible = true;
-    if (this.busy || this.confirmState || this._pickResolve || this.effortState) caretVisible = false;
+    if ((this.busy && !this.opts.allowBusyInput?.()) || this.confirmState || this._pickResolve || this.effortState) caretVisible = false;
     else if (this.animate) {
       const dt = now - this.lastKeyAt;
       caretVisible = dt < 480 || Math.floor((dt - 480) / 530) % 2 === 0;
@@ -1328,9 +1328,10 @@ class REPLDockUI {
       tlines: this._wrapped,
       scroll: this.scroll,
       input: { text: String(this.input.text).replace(/\n/g, '↵'), caret: this.input.caret, scrollCol: this.inputScroll, vimMode: this.vim ? this.vimMode : null },
-      placeholder: PLACEHOLDER,
+      placeholder: this.busy && this.opts.allowBusyInput?.() ? (this.opts.busyHint?.() || 'Enter 排队 · /steer 追加要求') : PLACEHOLDER,
       todos: typeof this.opts.todos === 'function' ? (this.opts.todos() || []) : [],
       busy: this.busy,
+      busyInput: !!this.busy && !!this.opts.allowBusyInput?.(),
       activity: this.activity,
       caretVisible,
       panel: panelState,
@@ -1444,14 +1445,11 @@ class REPLDockUI {
       return;
     }
 
-    // 2) 忙碌中：只允许 Esc 中断 / Ctrl+C 退出 / 滚轮类键不拦
+    // 网络请求期间可编辑输入。确认卡片和其他忙碌状态仍独占输入。
     if (this.busy) {
-      if (name === 'ESCAPE') {
-        try { this.opts.onAbort(); } catch (e) { /* ignore */ }
-      } else if (name === 'CTRL_C') {
-        this._quit();
-      }
-      return;
+      if (name === 'ESCAPE') { this.opts.onAbort(); return; }
+      if (name === 'CTRL_C') { this._quit(); return; }
+      if (!this.opts.allowBusyInput?.()) return;
     }
 
     // 3) 候选面板（斜杠搜索 / 二级选择）
@@ -1610,7 +1608,7 @@ class REPLDockUI {
     const raw = this.input.text;
     if (!raw.trim()) return;
     // 面板打开且不是完整的可执行命令 → 交给面板接受（光标在命令中间也按整串判断）
-    if (this.panel.items.length > 0 && !this._isCommandForm(raw)) {
+    if (!this.busy && this.panel.items.length > 0 && !this._isCommandForm(raw)) {
       const it = this.panel.items[Math.max(0, this.panel.sel)];
       if (it) { this._acceptPanelItem(it); return; }
     }
@@ -1695,6 +1693,7 @@ class REPLDockUI {
   }
 
   _refreshPanel() {
+    if (this.busy && !this._pickResolve) { this._hidePanel(); return; }
     const text = this.input.text;
     const p = this.panel;
     if (this._pickResolve) return;             // 二级选择进行中，输入不会流到这里

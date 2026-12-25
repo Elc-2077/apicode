@@ -5,6 +5,13 @@
 
 const EXTRA_SCHEMAS = [
   {
+    name: 'ask_user',
+    description: '单独调用。仅在缺少关键信息时询问用户，可给出 2–6 个选项或让用户自由回答；不得替代操作权限确认。',
+    parameters: { type: 'object', properties: {
+      question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, maxItems: 6 }
+    }, required: ['question'] }
+  },
+  {
     name: 'web_search',
     description: '搜索网页，返回标题、链接与摘要。用于查询最新文档、报错信息、API 用法等实时信息。',
     parameters: {
@@ -244,7 +251,7 @@ const EXTRA_SCHEMAS = [
   },
   {
     name: 'repo_map',
-    description: '生成仓库结构地图：按重要性列出源码文件及其主要符号、被引用次数与规模（带缓存，二次构建只扫变更文件）。适合在大型仓库里先了解全局结构。',
+    description: '生成仓库结构地图，含模块、接口候选、上下游引用和测试。按重要性列出源码文件及其主要符号、被引用次数与规模（带缓存，二次构建只扫变更文件）。适合在大型仓库里先了解全局结构。',
     parameters: {
       type: 'object',
       properties: {
@@ -361,6 +368,14 @@ const EXTRA_SCHEMAS = [
       },
       required: ['path']
     }
+  },
+  {
+    name: 'browser_review',
+    description: '在当前页面或指定 URL 检查手机、平板、桌面布局。仅当模型支持视觉且用户同意发送页面时设 images=true，截图将进入模型上下文。修复后复查。',
+    parameters: { type: 'object', properties: {
+      url: { type: 'string', description: '可选，留空复查当前浏览器页面' },
+      images: { type: 'boolean', description: '将三张截图发给当前模型，默认 false' }
+    }, required: [] }
   },
   {
     name: 'browser_open',
@@ -609,6 +624,6 @@ const EXTRA_SCHEMAS = [
   }
 ];
 
-const EXTRA_DANGEROUS = new Set(['git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'notebook_execute', 'browser_click', 'browser_click_text', 'browser_type', 'browser_eval', 'browser_network', 'computer_click', 'computer_type', 'computer_key']);
+const EXTRA_DANGEROUS = new Set(['browser_review', 'git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'notebook_execute', 'browser_click', 'browser_click_text', 'browser_type', 'browser_eval', 'browser_network', 'computer_click', 'computer_type', 'computer_key']);
 
 module.exports = { EXTRA_SCHEMAS, EXTRA_DANGEROUS };

@@ -364,6 +364,8 @@ function previewFor(name, args, rootDir) {
     return lines.join('\n');
   }
   if (name === 'create_dir') return `创建目录: ${resolve(args.path)}`;
+  if (name === 'browser_review') return '检查三个视口 · ' + (args.url || '当前页面') +
+    (args.images === true ? ' · 将截图发送至当前模型' : ' · 只返回布局诊断');
   if (name === 'run_shell') return `执行命令${args.cwd ? ` (cwd=${args.cwd})` : ''}:\n$ ${args.command}`;
   if (name === 'run_build') {
     const cwd = args.cwd ? resolve(args.cwd) : rootDir;

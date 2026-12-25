@@ -75,11 +75,21 @@ async function runExtraTool(name, args, ctx = {}) {
   const resolve = (p) => path.resolve(rootDir, p || '.');
 
   // 浏览器 / 电脑控制类工具已拆到 tools-extra-browser.js
+  if (name === 'browser_review') return require('./layout-review').review(args, ctx);
   if (name.startsWith('browser_') || name.startsWith('computer_')) {
     return runBrowserComputerTool(name, args);
   }
 
   switch (name) {
+    case 'ask_user': {
+      if (!ctx.askUser) return '当前无交互输入，请在最终回复中提出问题，不要假定用户回答。';
+      const clean = v => String(v || '').replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim();
+      const question = clean(args.question).slice(0, 500);
+      if (!question) return '❌ 需要明确的问题';
+      const options = Array.isArray(args.options) ? args.options.slice(0, 6).map(v => clean(v).slice(0,120)).filter(Boolean) : [];
+      const answer = await ctx.askUser({ question, options });
+      return answer ? '用户回答：' + answer : '用户未作答，请暂停当前决定。';
+    }
     case 'web_search': {
       const r = await webSearch(args.query, { limit: args.limit });
       return formatSearchResult(r);
@@ -311,7 +321,9 @@ async function runExtraTool(name, args, ctx = {}) {
     }
     case 'repo_map': {
       const map = repoMap.buildRepoMap(rootDir, { force: args.refresh === true, cacheDir: ctx.cacheDir });
-      return repoMap.renderRepoMap(map, { focus: args.focus, maxChars: args.max_chars || 6000 });
+      const limit = Math.max(500, Math.min(20000, Number(args.max_chars) || 6000));
+      const overview = require('./architecture').describe(map, args.focus, Math.floor(limit * 0.55));
+      return (overview + '\n' + repoMap.renderRepoMap(map, { focus: args.focus, maxChars: limit - overview.length })).slice(0,limit);
     }
     case 'search_code': {
       const mode = args.mode === 'vector' || args.mode === 'keyword' ? args.mode : 'auto';
@@ -322,7 +334,7 @@ async function runExtraTool(name, args, ctx = {}) {
           if (vr.ok && vr.results && vr.results.length) return vectorIndex.formatVectorResults(vr);
           if (vr.ok) {
             // 向量没有命中：auto 模式回退关键字检索补充
-            const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir });
+            const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir, refresh: args.refresh === true });
             const text = repoMap.formatSearchCode(r);
             return `语义向量检索未命中，已回退关键字检索（TF-IDF）：\n${text}`;
           }
@@ -336,7 +348,7 @@ async function runExtraTool(name, args, ctx = {}) {
           if (mode === 'vector') return `❌ 语义向量检索失败：${String(e && e.message || e)}`;
         }
       }
-      const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir });
+      const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir, refresh: args.refresh === true });
       const text = repoMap.formatSearchCode(r);
       if (mode !== 'keyword' && !vectorIndex.resolveEmbeddingConfig(ctx.config).available) {
         return text + '\n（提示：未配置 embeddings，当前为 TF-IDF 词袋检索；配置后可启用语义向量索引）';

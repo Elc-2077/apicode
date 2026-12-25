@@ -4,6 +4,7 @@ export interface ConfirmRequest { name: string; args: Record<string, unknown>; p
 export interface Usage { inputTokens: number; outputTokens: number; totalTokens: number; [key: string]: unknown }
 export interface HookOptions {
   signal?: AbortSignal;
+  askUser?: (req: { question: string; options: string[] }) => string | null | Promise<string | null>;
   confirm?: (req: ConfirmRequest) => ConfirmResult | Promise<ConfirmResult>;
   onText?: (text: string) => void;
   onReasoning?: (text: string) => void;
@@ -47,6 +48,11 @@ export interface ClientOptions {
   continue?: boolean;
   saveSession?: boolean;
   sessionId?: string;
+  askUser?: HookOptions['askUser'];
+  autoPlan?: boolean;
+  frontendCheck?: boolean;
+  responsiveCheck?: boolean;
+  frontendUrl?: string;
   confirm?: HookOptions['confirm'];
   savedConfig?: unknown;
   apis?: unknown[];

@@ -3,7 +3,7 @@
  */
 const chalk = require('chalk');
 const REPLDockUI = require('../repl-dock-ui');
-const { newSessionId, makeTitle, saveSession, loadSession, listSessions, formatTime } = require('../sessions');
+const { newSessionId, makeTitle, saveSession, loadSession, listSessions, historyStatus, formatTime } = require('../sessions');
 const { listStyles, styleTag, DEFAULT_STYLE } = require('../styles');
 const { normalizeReasoningEffort, listReasoningLevels } = require('../reasoning');
 const { MODES, MODES_META, normalizeMode, listModes } = require('../modes');
@@ -14,7 +14,13 @@ const { applyStyleChoice, applyReasoningChoice, applyModeChoice, notifyStartupCo
 const { setLastModelList } = require('./setup');
 
 async function startDockREPL(config, engine) {
+  const progress = require('../task-progress');
+  const inbox = new (require('../turn-inbox').TurnInbox)();
   let abortController = null;
+  const inFlight = new Set();
+  let savedMessages = null;
+  let checkpointFailed = false;
+  let interrupted = false;
   const confirmState = { allowAll: false };   // 本次「全部同意」只对当前这一轮请求有效
 
   // ── 历史会话持久化：每条普通消息后自动落盘，/history 可回放并恢复上下文 ──
@@ -30,17 +36,28 @@ async function startDockREPL(config, engine) {
     }
     return currentSession;
   }
-  function persistSession() {
+  function persistSession(stable = true) {
     if (!currentSession) return false;
     const s = currentSession;
     s.model = config.model || s.model;
     s.updatedAt = Date.now();
-    try { s.messages = engine.getMessages ? engine.getMessages() : []; } catch (e) { s.messages = []; }
+    if (stable) savedMessages = engine.getMessages().slice();
+    if (savedMessages) s.messages = savedMessages;
+    const pending = {
+      queue: inbox.queue.slice(), steering: inbox.steering.slice(), inFlight: [...inFlight],
+      interrupted: !!abortController || interrupted
+    };
+    // Reuse the latest stable fingerprints while a command is running. Results may still be changing.
+    if (!stable && s.progress) Object.assign(s.progress, pending);
+    else s.progress = progress.snapshot(engine.agent, pending);
     if (!s.title) {
       const firstUser = s.display.find(d => d.role === 'user');
       s.title = makeTitle(firstUser ? firstUser.text : '');
     }
-    return saveSession(s);
+    const ok = saveSession(s, { checkpoint: !!abortController });
+    if (!ok && !checkpointFailed) ui.showError('任务存档失败，检查磁盘空间或压缩会话后重试');
+    checkpointFailed = !ok;
+    return ok;
   }
 
   let customCommands = [];
@@ -53,15 +70,17 @@ async function startDockREPL(config, engine) {
     skills: () => engine.getSkills(),
     pendingNames: () => engine.getPendingSkills().map(s => s.name),
     loadedNames: () => engine.getLoadedSkills(),
-    onSubmit: (text) => handleDockSubmit(text),
+    allowBusyInput: () => !!abortController,
+    busyHint: () => inbox.pending ? '输入编号或文字作答' : 'Enter 排队 · /steer 追加要求',
+    onSubmit: submit,
     onAbort: () => {
       if (!abortController) return;
+      inbox.paused = true;
       abortController.abort();
-      abortController = null;
       confirmState.allowAll = false;
       ui.endStream();
       ui.print(chalk.red('⚠️  已中断请求'));
-      ui.setBusy(false);
+      ui.setBusyLabel('正在中断');
     },
     onAcceptItem: (item) => {
       if (!item) return;
@@ -158,7 +177,7 @@ async function startDockREPL(config, engine) {
       }
     },
     pickHistory: async (arg) => {
-      const sessions = listSessions(30);
+      const sessions = listSessions(200);
       if (!sessions.length) {
         ui.showInfo('还没有历史对话（发出第一条消息后会自动保存）');
         return;
@@ -172,7 +191,14 @@ async function startDockREPL(config, engine) {
         backId = top.id;
       } else if (key) {
         if (/^\d+$/.test(key) && sessions[Number(key) - 1]) chosen = sessions[Number(key) - 1];
-        else chosen = sessions.find(s => s.id === key) || sessions.find(s => s.id.startsWith(key));
+        else {
+          chosen = sessions.find(s => s.id === key);
+          if (!chosen) {
+            const matches = sessions.filter(s => s.id.startsWith(key));
+            if (matches.length > 1) { ui.showError('多个会话使用此前缀，请输入更完整的 ID'); return; }
+            chosen = matches[0];
+          }
+        }
         if (!chosen) { ui.showError('找不到历史会话: ' + key); return; }
       } else {
         const items = [];
@@ -190,32 +216,56 @@ async function startDockREPL(config, engine) {
           items.push({
             type: 'choice',
             id: s.id,
-            label: `${formatTime(s.updatedAt)}  ${s.title}${isCur ? '（当前）' : ''}`,
+            label: `[${s.status}] ${formatTime(s.updatedAt)}  ${s.title}${isCur ? '（当前）' : ''}`,
             desc: `${s.turns} 轮 · ${s.model || '未知模型'}${s.preview ? ' · ' + s.preview : ''}`
           });
         }
-        const it = await ui.pick(items, '历史对话 · ↑↓ 选择 · Enter 或数字打开并恢复 · Esc 取消 · 可点击');
+        const it = await ui.pick(items, '历史对话 · ↑↓ 选择 · Enter 或数字选择会话 · Esc 取消 · 可点击');
         if (!it) { ui.showInfo('已取消'); return; }
         if (it.id === '__back__') backId = sessionStack[sessionStack.length - 1].id;
         else chosen = sessions.find(s => s.id === it.id);
       }
-      let targetId = backId;
-      if (backId) {
-        while (sessionStack.length && sessionStack[sessionStack.length - 1].id === backId) sessionStack.pop();
-      } else if (chosen) {
-        targetId = chosen.id;
-      }
+      const targetId = backId || chosen?.id;
       if (!targetId) return;
-      if (currentSession && currentSession.id === targetId) {
-        ui.showInfo('当前就在这个会话中');
-        return;
-      }
       const full = loadSession(targetId);
       if (!full) { ui.showError('读取历史会话失败: ' + targetId); return; }
+      const saved = full.progress;
+      const sameSession = currentSession?.id === targetId;
+      let resume = false;
+      if (saved?.interrupted) {
+        const choice = await ui.pick([
+          { type: 'choice', id: 'continue', label: '恢复会话并继续执行', desc: '使用当前模型核实进度后继续任务' },
+          { type: 'choice', id: 'restore', label: '仅恢复会话', desc: '载入对话和任务状态，等待输入' },
+          { type: 'choice', id: 'inspect', label: '查看任务进度', desc: '保留当前会话，不调用模型' }
+        ], `[${historyStatus(saved)}] ${full.title} · Esc 取消`);
+        if (!choice) return;
+        if (choice.id === 'inspect') {
+          const ts = require('../task-state');
+          ui.print([full.title, progress.describe(ts.normalizeState(saved.state)),
+            saved.inFlight?.length ? '中断时结果待确认 · ' + saved.inFlight.join(', ') : '',
+            saved.queue?.length ? '待执行消息 · ' + saved.queue.length + ' 条' : '',
+            ...(saved.steering || []).map(v => '用户追加 · ' + v)
+          ].filter(Boolean).join('\n'));
+          return;
+        }
+        resume = choice.id === 'continue';
+      }
+      if (sameSession && !resume) { ui.showInfo('当前就在这个会话中'); return; }
+      if (saved && !progress.compatible(engine.agent, full)) {
+        ui.showError('请在原项目目录和相同接口协议下恢复此任务。'); return;
+      }
+      if (!full.messages.some(m => m?.role === 'user')) {
+        for (const d of full.display.slice(-60)) if (d?.text) ui.print(String(d.text));
+        ui.showInfo('该会话只有回放记录，已保留当前会话');
+        return;
+      }
       const label = (chosen && chosen.title) || full.title || '（未命名）';
       const turns = (chosen && chosen.turns) || (full.display || []).filter(d => d.role === 'user').length;
       // 先把当前会话存盘并入栈，之后可用 /history 顶部的「回到会话」切回来
-      if (persistSession() && currentSession) {
+      if (!sameSession && currentSession && !persistSession(false)) return;
+      if (!engine.loadMessages(full.messages)) { ui.showError('无法载入历史消息'); return; }
+      if (backId) sessionStack.pop();
+      if (!sameSession && currentSession) {
         const curTitle = currentSession.title || '（未命名）';
         if (!sessionStack.length || sessionStack[sessionStack.length - 1].id !== currentSession.id) {
           sessionStack.push({ id: currentSession.id, title: curTitle });
@@ -225,25 +275,54 @@ async function startDockREPL(config, engine) {
       currentSession = {
         id: full.id, title: label, model: config.model, cwd: full.cwd || process.cwd(),
         createdAt: full.createdAt || Date.now(), updatedAt: Date.now(),
-        messages: full.messages.slice(), display: full.display.slice()
+        messages: full.messages.slice(), display: full.display.slice(), progress: full.progress
       };
-      ui.endStream();
-      ui.print(chalk.magenta(`── ${backId ? '回到会话' : '历史对话'} ${full.id} · ${formatTime(full.updatedAt)} · ${turns} 轮 · ${full.model || '未知模型'} ──`));
-      for (const d of full.display.slice(-60)) {
-        const text = String(d && d.text != null ? d.text : '');
-        if (!text) continue;
-        if (d.role === 'user') ui.print(chalk.green('❯ ') + chalk.white(text));
-        else if (d.role === 'tool') ui.print(chalk.gray(text));
-        else ui.print(chalk.cyan(text));
+      if (!resume) {
+        ui.endStream();
+        ui.print(chalk.magenta(`── ${backId ? '回到会话' : '历史对话'} ${full.id} · ${formatTime(full.updatedAt)} · ${turns} 轮 · ${full.model || '未知模型'} ──`));
+        for (const d of full.display.slice(-60)) {
+          const text = String(d && d.text != null ? d.text : '');
+          if (!text) continue;
+          if (d.role === 'user') ui.print(chalk.green('❯ ') + chalk.white(text));
+          else if (d.role === 'tool') ui.print(chalk.gray(text));
+          else ui.print(chalk.cyan(text));
+        }
+        ui.print(chalk.magenta('────────────────────────────────────────'));
       }
-      ui.print(chalk.magenta('────────────────────────────────────────'));
-      const ok = typeof engine.loadMessages === 'function' ? engine.loadMessages(full.messages) : false;
-      if (ok) ui.showInfo(`已恢复会话「${label}」（${turns} 轮），可直接继续输入消息；/history 顶部可回到刚才的会话`);
-      else ui.showInfo('该会话只有回放记录，没有可恢复的上下文');
+      savedMessages = full.messages.slice();
+      inFlight.clear();
+      for (const name of full.progress?.inFlight || []) inFlight.add(name);
+      inbox.queue = [];
+      inbox.steering = [];
+      interrupted = !!full.progress?.interrupted;
+      inbox.paused = !!full.progress?.queue?.length;
+      let continuation;
+      if (saved) {
+        continuation = progress.restore(engine.agent, full);
+        inbox.queue = (saved.queue || []).slice();
+        if (!resume) inbox.steering = (saved.steering || []).slice();
+      } else {
+        engine.agent.taskState = require('../task-state').createTaskState(full.title);
+        engine.agent.todos.length = 0;
+        engine.agent.pendingReviews.clear();
+        engine.agent.readFiles.clear();
+        engine.agent.sessionState.unlockedTools = [];
+      }
+      if (inbox.paused) ui.showInfo('消息队列已暂停，使用 /queue 查看或 /queue run 继续');
+      if (resume) {
+        ui.showInfo(`继续任务「${label}」`);
+        return continuation;
+      }
+      ui.showInfo(`已恢复会话「${label}」（${turns} 轮），可直接继续输入消息`);
     },
     resetSession: () => {
-      persistSession();
       currentSession = null;
+      inbox.queue.length = 0;
+      inbox.steering.length = 0;
+      savedMessages = null;
+      interrupted = false;
+      inbox.paused = false;
+      inFlight.clear();
       sessionStack.length = 0;
     },
     pickModel: async () => {
@@ -280,14 +359,26 @@ async function startDockREPL(config, engine) {
     }
   };
 
-  async function handleDockSubmit(rawText) {
+  async function submit(text) {
+    if (text.trim() === '/progress') { ui.print(progress.describe(engine.agent.taskState)); return; }
+    const running = !!abortController;
+    if (running && abortController.signal.aborted) { ui.showInfo('正在停止，请稍候再输入'); return; }
+    const action = inbox.submit(text, running);
+    if (action.notice) ui.showInfo(action.notice);
+    if (running || action.notice || !action.next) {
+      if (currentSession) persistSession(false);
+      return;
+    }
+    await handleDockSubmit(action.next, action.queued);
+  }
+
+  async function handleDockSubmit(rawText, queued = false) {
     let userMessage = String(rawText || '').trim();
     if (!userMessage) return;
-
     // # 快捷记忆：写入项目长期记忆并刷新系统提示
     {
       const { parseHashMemory, appendMemory } = require('../memory');
-      const memText = parseHashMemory(userMessage);
+      const memText = !queued && parseHashMemory(userMessage);
       if (memText) {
         try {
           appendMemory(memText, { scope: 'project', rootDir: process.cwd() });
@@ -302,7 +393,7 @@ async function startDockREPL(config, engine) {
     // 输入框已经清空，正文区回显用户消息
     ui.print(chalk.green('❯ ') + chalk.white(userMessage));
 
-    if (userMessage.startsWith('/')) {
+    if (!queued && userMessage.startsWith('/')) {
       // 自定义斜杠命令（.apicode/commands/*.md）：展开模板后作为普通消息发送
       try {
         const { isCustomCommand, expandCommand } = require('../commands');
@@ -316,6 +407,7 @@ async function startDockREPL(config, engine) {
           else { ui.drawInputLine(); return; }
         }
       } catch (e) {
+        if (/^\/(history|resume)(?:\s|$)/i.test(userMessage)) { ui.showError(e.message); return; }
         const follow = await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
         if (typeof follow === 'string' && follow) userMessage = follow;
         else { ui.drawInputLine(); return; }
@@ -328,6 +420,7 @@ async function startDockREPL(config, engine) {
     abortController = new AbortController();
     const myAbort = abortController;
     const sess = ensureSession();
+    inFlight.clear();
     sess.display.push({ role: 'user', text: userMessage });
     if (!sess.title) sess.title = makeTitle(userMessage);
     let assistantText = '';
@@ -336,10 +429,26 @@ async function startDockREPL(config, engine) {
     try {
       const res = await engine.sendMessage(userMessage, {
         signal: myAbort.signal,
+        checkpoint: () => { inFlight.clear(); persistSession(); },
+        hasSteering: () => inbox.steering.length > 0,
+        takeSteering: () => {
+          const extra = inbox.take();
+          for (const t of extra) sess.display.push({ role: 'user', text: t });
+          return extra;
+        },
+        askUser: req => inbox.ask(req, myAbort.signal, text => {
+          ui.endStream();
+          ui.print(chalk.cyan(text));
+          ui.setBusyLabel('等待回答');
+        }).finally(() => ui.setBusyLabel('思考中')),
         onText: (text) => { streamedAny = true; ui.stream(chalk.cyan(text)); },
         onReasoning: (text) => ui.streamReasoning(text),
         onNotice: (text) => ui.stream(chalk.yellow(text)),
-        onToolStart: ({ id, name, args }) => ui.startTool({ id, name, args }),
+        onToolStart: ({ id, name, args }) => {
+          inFlight.add(name);
+          persistSession(false);
+          ui.startTool({ id, name, args });
+        },
         onToolResult: ({ id, name, result, diffs }) => ui.endTool({ id, name, result, diffs }),
         confirm: makeConfirm(confirmState),
         onComplete: (content, usage, sessionStats) => {
@@ -351,6 +460,8 @@ async function startDockREPL(config, engine) {
           }
         }
       });
+      taskFailed = res.verification?.ok === false;
+      if (taskFailed && !myAbort.signal.aborted) ui.showError('任务尚未完成。用 /history 查看进度或继续执行。');
       if (typeof res.content === 'string' && !assistantText) assistantText = res.content;
       // 兜底：模型没有流式输出任何正文就直接返回了结果（如步数上限/空响应），也要显示出来
       if (!streamedAny && typeof res.content === 'string' && res.content.trim() && !myAbort.signal.aborted) {
@@ -365,8 +476,17 @@ async function startDockREPL(config, engine) {
       }
     } finally {
       if (assistantText) currentSession && currentSession.display.push({ role: 'assistant', text: assistantText });
-      persistSession();
       if (abortController === myAbort) abortController = null;
+      interrupted = taskFailed || myAbort.signal.aborted;
+      if (!interrupted && inbox.steering.length) {
+        // A late addition arrived while the final result was being saved.
+        inbox.queue.unshift(...inbox.take());
+      }
+      if (interrupted) inbox.paused = inbox.queue.length > 0;
+      if (!taskFailed && !myAbort.signal.aborted) inFlight.clear();
+      if (interrupted && engine.agent.taskState?.plan) engine.agent.taskState.phase = engine.agent.taskState.plan.phase = '待恢复';
+      persistSession(!inFlight.size);
+      if (interrupted && inFlight.size && savedMessages) engine.loadMessages(savedMessages);
       confirmState.allowAll = false;
       ui.setBusy(false);
       const elapsedMs = Date.now() - taskStartedAt;
@@ -382,6 +502,12 @@ async function startDockREPL(config, engine) {
         if (typeof ui.notifyDone === 'function') ui.notifyDone({ ok: true, elapsedMs });
       }
       ui.drawInputLine();
+      if (!inbox.paused && inbox.queue.length) {
+        const next = inbox.queue.shift();
+        await handleDockSubmit(next, true);
+      } else if (inbox.paused && inbox.queue.length) {
+        ui.showInfo('队列已暂停 · /queue run 继续 · /queue clear 清空');
+      }
     }
   }
 

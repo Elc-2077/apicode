@@ -102,6 +102,14 @@ function scanSessionFiles() {
   return out;
 }
 
+function historyStatus(progress) {
+  if (!progress) return '历史对话';
+  const state = progress.state;
+  if (state?.tests?.failed?.length || state?.builds?.failed?.length) return '验证失败';
+  if (progress.interrupted) return '已中断';
+  return state?.plan?.phase === '完成' ? '已完成' : '对话';
+}
+
 function summarize(data, fallbackTime) {
   const msgs = Array.isArray(data.display) ? data.display : [];
   return {
@@ -111,12 +119,14 @@ function summarize(data, fallbackTime) {
     cwd: data.cwd || '',
     createdAt: data.createdAt || fallbackTime || 0,
     updatedAt: data.updatedAt || fallbackTime || 0,
+    interrupted: !!data.progress?.interrupted,
+    status: historyStatus(data.progress),
     turns: msgs.filter(m => m.role === 'user').length,
     preview: msgs.length ? String(msgs[msgs.length - 1].text || '').replace(/\s+/g, ' ').slice(0, 48) : ''
   };
 }
 
-function saveSession(session) {
+function saveSession(session, { checkpoint = false } = {}) {
   if (!session || !session.id) return false;
   const payload = {
     id: String(session.id),
@@ -125,6 +135,7 @@ function saveSession(session) {
     cwd: session.cwd || '',
     createdAt: session.createdAt || Date.now(),
     updatedAt: session.updatedAt || Date.now(),
+    progress: session.progress || undefined,
     messages: Array.isArray(session.messages) ? session.messages : [],
     display: Array.isArray(session.display) ? session.display.slice(-400) : []
   };
@@ -141,7 +152,7 @@ function saveSession(session) {
   if (store) {
     try {
       store.putSession(payload);
-      pruneSessions();
+      if (!checkpoint) pruneSessions();
       return true;
     } catch (e) { /* 写入失败回退 JSON 文件 */ }
   }
@@ -149,8 +160,10 @@ function saveSession(session) {
   const file = sessionFile(payload.id);
   if (!file) return false;
   try {
-    fs.writeFileSync(file, json, 'utf8');
-    pruneSessions();
+    const tmp = file + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, json, 'utf8');
+    fs.renameSync(tmp, file);
+    if (!checkpoint) pruneSessions();
     return true;
   } catch (e) {
     return false;
@@ -285,6 +298,7 @@ module.exports = {
   get SESSION_DIR() { return sessionDir(); },
   newSessionId,
   makeTitle,
+  historyStatus,
   saveSession,
   loadSession,
   listSessions,

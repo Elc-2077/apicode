@@ -201,7 +201,7 @@ function drawInputRow(W, st, t) {
     { t: ' ', bg: PAL.inputBg }
   ];
 
-  if (st.busy) {
+  if (st.busy && !st.busyInput) {
     const fi = Math.floor(t * 14) % SPINNER.length;
     const sp = st.animate ? SPINNER[fi] : SPINNER[0];
     segs.push({ t: sp, fg: PAL.cyan, bg: PAL.inputBg, bold: true });

@@ -1,3 +1,11 @@
+## v1.25.2
+
+Use `/history` to inspect, restore or continue interrupted tasks. Removed the separate task recovery shortcut.
+
+## v1.25.1
+
+Adds task planning and checkpoint recovery, dependency and test maps, responsive browser checks with optional screenshots, and interactive questions. Use `/steer` for active work and `/queue` to inspect future turns.
+
 ## v1.25.0
 
 Track checks independently, report incomplete tasks to CI, and inspect context usage with `/context`. All five agent roles share the chosen model. Added Qwen, GLM and Kimi profiles, API parameter compatibility retries and a 50-case repository benchmark.

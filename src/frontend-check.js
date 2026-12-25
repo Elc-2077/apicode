@@ -72,6 +72,9 @@ async function runFrontendCheck(opts = {}) {
       return { ran: false, ok: true, errors: [], text: `【前端检查】跳过：无法启动无头浏览器（${e && e.message ? e.message : e}）` };
     }
   }
+  if (opts.responsive !== false && typeof browser.send === 'function' && !opts.locked) {
+    return require('./layout-review').exclusive(browser, () => runFrontendCheck({ ...opts, browser, locked: true }));
+  }
   const errors = [];
   const off = typeof browser.onEvent === 'function' ? browser.onEvent((msg) => {
     const err = eventToError(msg);
@@ -96,9 +99,11 @@ async function runFrontendCheck(opts = {}) {
     } catch (e) { info = null; }
     // 白屏：body 里既没有可见文本，也没有实质元素（只有 script / 空容器）
     const blank = !!info && info.htmlLen === 0 && info.elements <= 1;
+    const layout = opts.locked ? await require('./layout-review').scan(browser, { signal: opts.signal }) : null;
+    if (layout) errors.push(...layout.issues);
     const ok = !blank && errors.length === 0;
     const shown = errors.slice(0, MAX_ERRORS);
-    return { ran: true, ok, blank, errors: shown, totalErrors: errors.length, url: target.url, text: formatFrontendResult({ ok, blank, errors: shown, totalErrors: errors.length, url: target.url, title: nav.title }) };
+    return { ran: true, ok, blank, errors: shown, totalErrors: errors.length, url: target.url, text: formatFrontendResult({ ok, blank, errors: shown, totalErrors: errors.length, url: target.url, title: nav.title }) + (layout && layout.ok ? '\n' + layout.text : '') };
   } catch (e) {
     errors.push('检查失败: ' + (e && e.message ? e.message : e));
     const shown = errors.slice(0, MAX_ERRORS);

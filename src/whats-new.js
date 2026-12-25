@@ -36,6 +36,24 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.2',
+    title: '统一会话恢复入口',
+    items: [
+      { tag: '历史', text: '/history 查看会话和任务状态，选择中断任务即可继续执行' },
+      { tag: '进度', text: '也可只查看进度或仅恢复会话，等待下一条输入' }
+    ]
+  },
+  {
+    version: '1.25.1',
+    title: '长任务恢复与页面检查',
+    items: [
+      { tag: '计划', text: '/progress 查看计划和待验证项，/history 继续中断任务' },
+      { tag: '地图', text: '/map 登录 查找入口、依赖、接口和相关测试' },
+      { tag: '布局', text: '编辑页面后检查三个视口，定位溢出并在修复后复测' },
+      { tag: '交互', text: '执行时回车排队，/steer 追加到当前任务，支持编号回答' }
+    ]
+  },
+  {
     version: '1.25.0',
     title: '同模型协作与任务验收',
     items: [

@@ -1,14 +1,18 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.0** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.2** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![apicode 演示](docs/demo.gif)
 
-## v1.25.0 使用指南
+## v1.25.2 使用指南
 
+- 任务执行时用 `/progress` 看计划，用 `/steer 保留原有接口` 追加约束。普通输入排到下一轮，`/queue` 查看队列。
+- 在原项目目录用 `/history` 查看任务状态。中断后可继续执行、仅恢复会话或查看进度。恢复的队列默认暂停，用 `/queue run` 继续。
+- `/map 登录` 查找相关模块、引用方、接口候选和测试。编辑页面后自动检查三种视口，默认只返回文字诊断。
+- [长任务、提问和浏览器使用指南](docs/v1.25.1.md)
 - 主任务、子任务和重试使用同一个模型。用 `/model` 手动切换，`/agents` 查看五种协作角色。
 - `/context` 查看上下文分项估算。只有显式标注的参考章节按需读取。
 - 失败的构建、测试和未完成待办会触发纠错。`-p` 在验收未通过时以非零状态退出。
@@ -19,7 +23,7 @@
 ## 核心卖点
 
 - **零黑盒，不暗改降智**：`apicode doctor` 与会话内 `/doctor` 摊开最近 50 轮快照——请求的模型 vs 响应实际返回的模型（抓中转偷换模型）、当前思考档位与每轮 thinking tokens（看思考量有没有掉）、缓存命中率、首轮固定 token 开销、已压缩次数，以及沙箱 / MCP / 浏览器就绪状态；`apicode doctor --ping` 还能发一次极短探活测延迟并核对实际模型
-- **首轮超低 Token 开销**：默认 `lazy` 工具档只发 Core-9 + 一个极轻量的 `search_tools`（首轮固定 2,124 tokens，旧版全量 10,011，省 79%）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
+- **首轮超低 Token 开销**：默认 `lazy` 工具档基础集为 Core-9 + 一个极轻量的 `search_tools`（基础开销 2,132 tokens，全量 10,232，省 79%，规划时按需加载的额外工具另计）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
 - **全模型与中转站零摩擦**：OpenAI 兼容 / Anthropic / Responses 三套协议，任意 baseUrl 与中转站即填即用；DeepSeek 推理内容、Anthropic thinking、`reasoning_effort` 自动适配，不认参数时自动降级重试
 - **Windows 原生友好**：纯 JS 无原生编译依赖，PowerShell / Git Bash 都能跑；AppContainer 沙箱、原生路径与 CRLF 编辑兼容，中文界面与提示词全内置
 
@@ -39,7 +43,7 @@ git diff | apicode -p "审查这些改动" --output-format json
 
 ## 核心能力
 
-- **默认 10 个基础工具（lazy 档）**：Core-9（读 / 写 / 改 / 搜 / 终端 / 子任务 / todo）+ `search_tools`；Git、浏览器、向量索引、质量检查等 51 个扩展工具由模型按需解锁（遵守子 Agent 白名单与 `permissions.deny`），也可设 `toolProfile: "core"`（只发 Core-9）/ `"full"`（一次全给）或 `enabledTools` 直接启用；MCP 与插件始终可用
+- **默认 10 个基础工具（lazy 档）**：Core-9（读 / 写 / 改 / 搜 / 终端 / 子任务 / todo）+ `search_tools`；Git、浏览器、向量索引、质量检查等 51 个扩展工具由模型按需解锁（遵守子 Agent 白名单与 `permissions.deny`），也可设 `toolProfile: "core"`（基础集为 Core-9）/ `"full"`（一次全给）或 `enabledTools` 直接启用；MCP 与插件始终可用
 - **多 Agent 编排**：写操作子 Agent 默认独立 git worktree 隔离并由主 Agent 验收合并；`run_workflow` 用配置定义确定性流水线（扇出审查 → 汇总 → 修复 → 测试闸门）；结构化任务状态 + 任务结束前验收闸门
 - **编辑验证闭环**：常驻 LSP 每次编辑后增量拉取诊断；改导出符号自动附跨文件调用点；改完只跑受影响单测，前端改动自动无头浏览器扫 Console 报错与白屏
 - **编辑精准**：`edit_file` 支持精确 → 空白模糊（缩进对齐、CRLF 兼容）→ 按行号替换回退；`batch_edit` 原子落盘
