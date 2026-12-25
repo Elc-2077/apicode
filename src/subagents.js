@@ -6,7 +6,7 @@
  * frontmatter 支持字段：
  *   name: 子 Agent 名称（默认取文件名）
  *   description: 何时使用（展示给主 Agent 的 task 工具说明）
- *   model: 覆盖模型（可选）
+ *   model: 兼容读取旧字段，执行时统一沿用主模型
  *   tools: 允许使用的工具，逗号分隔（可选；缺省继承全部工具）
  *   reasoning: off/low/medium/high/xhigh（可选）
  *   background: true/false（可选，默认允许后台运行）
@@ -76,8 +76,24 @@ function listSubagents(rootDir, opts = {}) {
   return Array.from(map.values());
 }
 
+const readOnly = ['read_file', 'list_dir', 'glob', 'grep', 'search_code', 'git_diff', 'git_status'];
+const roles = [
+  ['planner', '拆解需求，列出依赖、可并行工作和逐项验收条件。', readOnly],
+  ['explorer', '只读定位相关文件、调用链和测试入口，返回路径与证据。', readOnly],
+  ['implementer', '只修改分配范围内的代码，验证后交接变更清单和剩余风险。',
+    [...readOnly, 'edit_file', 'write_file', 'batch_edit', 'run_tests', 'run_build']],
+  ['reviewer', '只读审查变更，按严重程度给出可复现的问题与文件位置。', readOnly],
+  ['tester', '运行相关测试和构建，报告命令与结果，禁止修改源文件。',
+    [...readOnly, 'run_tests', 'run_build']]
+].map(([name, description, tools]) => ({ name, description, tools, prompt: description, scope: 'builtin' }));
+
+function availableRoles(rootDir, opts) {
+  const custom = listSubagents(rootDir, opts);
+  return custom.concat(roles.filter(r => !custom.some(d => d.name === r.name)));
+}
+
 function getSubagent(name, rootDir, opts = {}) {
-  const list = listSubagents(rootDir, opts);
+  const list = availableRoles(rootDir, opts);
   const key = String(name || '').trim();
   return list.find(a => a.name === key) || null;
 }
@@ -91,4 +107,4 @@ function buildSubagentPrompt(def) {
   return parts.length ? '\n\n' + parts.join('\n\n') : '';
 }
 
-module.exports = { parseFrontmatter, parseAgentFile, listSubagents, getSubagent, buildSubagentPrompt, userAgentsDir };
+module.exports = { availableRoles, parseFrontmatter, parseAgentFile, listSubagents, getSubagent, buildSubagentPrompt, userAgentsDir };

@@ -54,8 +54,8 @@ test('model-family: classifyFamily 识别 Claude / GPT / DeepSeek / 通用', () 
   assert.equal(mf.classifyFamily('openai/o4-mini', 'openai'), 'gpt');
   assert.equal(mf.classifyFamily('deepseek-chat', 'openai'), 'deepseek');
   assert.equal(mf.classifyFamily('deepseek-reasoner', 'openai'), 'deepseek');
-  assert.equal(mf.classifyFamily('qwen-max', 'openai'), 'generic');
-  assert.equal(mf.classifyFamily('glm-4.6', 'openai'), 'generic');
+  assert.equal(mf.classifyFamily('qwen-max', 'openai'), 'qwen');
+  assert.equal(mf.classifyFamily('glm-4.6', 'openai'), 'glm');
   // 模型名看不出家族时按协议兜底
   assert.equal(mf.classifyFamily('', 'anthropic'), 'claude');
   assert.equal(mf.classifyFamily('', 'openai'), 'generic');
@@ -67,7 +67,7 @@ test('model-family: 系统提示词按家族追加不同调优段落，通用模
   const claude = buildSystemPrompt('claude-sonnet-5-6', [], 'code', { mode: 'default' });
   const gpt = buildSystemPrompt('gpt-4o', [], 'code', { mode: 'default' });
   const ds = buildSystemPrompt('deepseek-chat', [], 'code', { mode: 'default' });
-  const other = buildSystemPrompt('qwen-max', [], 'code', { mode: 'default' });
+  const other = buildSystemPrompt('custom', [], 'code', { mode: 'default' });
   assert.ok(claude.includes('【模型调优 · Claude】'));
   assert.ok(gpt.includes('【模型调优 · GPT】'));
   assert.ok(ds.includes('【模型调优 · DeepSeek】'));
@@ -80,7 +80,7 @@ test('model-family: 系统提示词按家族追加不同调优段落，通用模
   // 关闭调优：与通用模型一致的提示词
   const off = buildSystemPrompt('gpt-4o', [], 'code', { mode: 'default', familyTuning: false });
   assert.ok(!off.includes('【模型调优'));
-  assert.equal(off.replace(/gpt-4o/g, 'qwen-max'), other);
+  assert.equal(off.replace(/gpt-4o/g, 'custom'), other);
   // Agent 集成：按模型名自动附加；config.familyTuning=false 可关闭
   const a = makeAgent({ model: 'deepseek-chat' });
   assert.ok(a.systemPrompt.includes('【模型调优 · DeepSeek】'));

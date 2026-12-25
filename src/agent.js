@@ -18,7 +18,6 @@ const {
 const { computeMaxTokens, normalizeOutputOverride, getModelLimits, MIN_OUTPUT } = require('./model-limits');
 const { resolveProvider } = require('./providers');
 const { loadHookConfig, runHooks, fireHooks } = require('./hooks');
-const { routeModel } = require('./model-router');
 const { loadMemories } = require('./memory');
 const { defaultLogger } = require('./logger');
 const media = require('./media');
@@ -89,8 +88,10 @@ class Agent {
     this.compactionCount = 0;
     // 结构化任务状态（原始目标 / 已改文件 / 测试结果 / 待办）与客观验收闸门
     this.taskState = null;
+    this.pendingReviews = new Set();
     this.acceptanceGate = config.acceptanceGate !== false;
-    this.acceptanceGateMaxNudges = Number.isFinite(Number(config.acceptanceGateMaxNudges)) ? Number(config.acceptanceGateMaxNudges) : 2;
+    this.acceptanceGateMaxNudges = Number.isFinite(Number(config.acceptanceGateMaxNudges))
+      ? Math.max(0, Math.floor(Number(config.acceptanceGateMaxNudges))) : 2;
     // MCP 管理器（可选）：提供的外部工具（mcp__server__tool）每轮动态拼进工具列表
     this.mcp = config.mcp || null;
 
@@ -119,9 +120,6 @@ class Agent {
     this.toolResultMaxChars = config.toolResultMaxChars !== undefined && Number.isFinite(Number(config.toolResultMaxChars))
       ? Math.max(0, Math.floor(Number(config.toolResultMaxChars)))
       : 60000;
-    // 自动模型路由（config.routing / config.modelRouter）；baseModel 保存用户选择的原始模型
-    this.routing = config.routing !== undefined ? config.routing : (config.modelRouter !== undefined ? config.modelRouter : null);
-    this.baseModel = config.model;
     this._sessionStarted = false;
     this._inlineImages = config.inlineImages === true;
 
@@ -312,7 +310,10 @@ class Agent {
     };
     Promise.resolve()
       .then(() => this._execSubagent(task, def, desc, Object.assign({}, trackHooks, { signal: controller.signal, _timeoutHandled: true, _onSubCreated: (s) => { job._sub = s; } })))
-      .then((r) => { finish('done', { result: r }); })
+      .then((r) => {
+        if (job.timedOut || controller.signal.aborted || /^❌/.test(r)) throw new Error(r);
+        finish('done', { result: r });
+      })
       .catch((e) => {
         if (job.status === 'cancelled') { finish('cancelled'); return; }
         const msg = String(e && e.message || e);
@@ -368,7 +369,7 @@ class Agent {
     if (task && task.subagent_type) {
       def = getSubagent(task.subagent_type, this.rootDir);
       if (!def) {
-        const names = require('./subagents').listSubagents(this.rootDir).map(a => a.name);
+        const names = require('./subagents').availableRoles(this.rootDir).map(a => a.name);
         return `❌ 未找到子 Agent 类型「${task.subagent_type}」。${names.length ? '可用类型：' + names.join(', ') : '项目里还没有 .apicode/agents/*.md 定义。'}`;
       }
     }
@@ -378,13 +379,14 @@ class Agent {
 
   async _execSubagent(task, def, desc, parentHooks = {}) {
     const subWorktree = require('./subagent-worktree');
-    const subAllowed = Array.isArray(task && task.allowedTools) && task.allowedTools.length
-      ? task.allowedTools.slice()
-      : (def && def.tools ? def.tools : (this.allowedTools ? this.allowedTools.slice() : null));
+    const scopes = [this.allowedTools, def?.tools, task?.allowedTools].filter(a => Array.isArray(a) && a.length);
+    const subAllowed = scopes.length ? scopes.reduce((a, b) => a.filter(tool => b.includes(tool))) : null;
+    if (subAllowed && !subAllowed.length) return '❌ 子任务没有共同可用的工具，已停止。';
+    if (this.cost?.exceeded()) return '❌ 已达到会话预算上限，未启动子任务。';
     // 写操作子 Agent 默认进入独立 git worktree（只读调研共享主工作区）；task.isolation / config.subagentWorktree 可覆盖
     let wt = null;
     if (subWorktree.isGitRepo(this.rootDir) && !(task && task.cwd) && subWorktree.resolveIsolation(task, def, this.config, subAllowed)) {
-      try { wt = subWorktree.prepareSubagentWorktree(this.rootDir); } catch (e) { wt = null; }
+      try { wt = subWorktree.prepareSubagentWorktree(this.rootDir); } catch (e) { return '❌ 未能创建隔离工作区，已停止子任务：' + e.message; }
     }
     if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 启动：${desc}${def ? ' [' + def.name + ']' : ''}${wt ? '（独立 worktree 隔离）' : ''}\n`);
     const subConfig = Object.assign({}, this.config, {
@@ -392,7 +394,7 @@ class Agent {
       backupSession: this.backupSession,
       readFiles: new Set(this.readFiles),
       todos: [],
-      sessionState: Object.assign({}, this.sessionState, { todos: [] }),
+      sessionState: Object.assign({}, this.sessionState, { todos: [], unlockedTools: [] }),
       memory: this.memory,
       mcp: null,
       logger: this.logger,
@@ -401,7 +403,7 @@ class Agent {
       // 已经在 worktree 里的子 Agent 不再为嵌套子任务重复开 worktree
       subagentWorktree: false
     });
-    if (def && def.model) subConfig.model = def.model;
+    subConfig.model = this.model; // 子任务沿用用户选定的模型
     if (wt) subConfig.rootDir = wt.path;
     else if (task && task.cwd) subConfig.rootDir = path.resolve(this.rootDir, String(task.cwd));
     delete subConfig.messages;
@@ -413,7 +415,7 @@ class Agent {
     sub.permissionMode = this.permissionMode;
     sub.agentsMd = this.agentsMd;
     sub.reasoningEffort = def && def.reasoning ? def.reasoning : this.reasoningEffort;
-    // task.allowedTools（如 code_review 的只读评审子 Agent）优先于类型化子 Agent 的工具集限制
+    // 父任务、角色和当前请求的白名单取交集。
     sub.allowedTools = subAllowed ? subAllowed.slice() : null;
     // 显式工具集（子 Agent 定义 / task.allowedTools）是权威白名单，不再叠加 core 档限制
     if (Array.isArray(sub.allowedTools) && sub.allowedTools.length) sub._profileAllowed = null;
@@ -471,22 +473,31 @@ class Agent {
     this.usage.inputTokens += sub.usage.inputTokens || 0;
     this.usage.outputTokens += sub.usage.outputTokens || 0;
     this.usage.totalTokens += sub.usage.totalTokens || 0;
-    if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent 完成：${desc}\n`);
+    if (parentHooks.onNotice) parentHooks.onNotice(`\n🧩 子 Agent ${res?.verification?.ok === false ? '未通过验收' : '完成'}：${desc}\n`);
     if (this.hooksEnabled) {
       try {
         await runHooks(this.hooksConfig, 'SubagentStop', { event: 'SubagentStop', subagent: def ? def.name : null, description: desc, result: String((res && res.content) || '').slice(0, 4000), cwd: this.rootDir }, { cwd: this.rootDir });
       } catch (e) { /* ignore */ }
     }
     let content = (res && res.content) || '';
+    if (!content.trim() || res?.verification?.ok === false || res?.budgetExceeded || res?.stopped || timedOut || subSignal?.aborted)
+      content = '❌ 子任务未完成：' + content;
+    if (!wt && sub.taskState?.changedFiles?.length) {
+      this._noteEditedFiles(sub.taskState.changedFiles.map(file => path.relative(this.rootDir, path.resolve(sub.rootDir, file))));
+    }
     // worktree 隔离：把子 Agent 的改动提交成干净 diff 并登记待验收（主 Agent 用 worktree 工具 accept / discard）
     if (wt) {
       try {
         const cm = subWorktree.commitSubagentWorktree(wt, `subagent: ${desc}`);
         if (cm.committed) {
+          const overlaps = subWorktree.listPendingWorktrees().filter(w => w.rootDir === wt.rootDir)
+            .flatMap(w => (w.files || []).filter(file => cm.files.includes(file)).map(file => w.id + ' / ' + file));
+          if (overlaps.length) content += '\n⚠️ 与其他待合并任务修改了相同文件，请先审查冲突：' + overlaps.join(', ');
           subWorktree.registerPendingWorktree({
             id: wt.id, rootDir: wt.rootDir, path: wt.path, branch: wt.branch, base: wt.base,
             description: desc, files: cm.files, stat: cm.stat, commit: cm.commit, createdAt: wt.createdAt
           });
+          this.pendingReviews.add(wt.id);
           const info = `\n\n【worktree 待验收】子 Agent 在独立 worktree 中修改了 ${cm.files.length} 个文件（分支 ${wt.branch}，id ${wt.id}）：\n${cm.files.map(f => '  - ' + f).join('\n')}\n主 Agent 请审查 diff 后决定是否合并：worktree(action="diff", id="${wt.id}") 查看，worktree(action="accept", id="${wt.id}") 合并进主工作区，worktree(action="discard", id="${wt.id}") 丢弃。`;
           content += info;
           if (parentHooks.onNotice) parentHooks.onNotice(`\n🌿 子 Agent 改动已提交到独立 worktree（${wt.id}，${cm.files.length} 个文件），等待主 Agent 验收\n`);
@@ -494,7 +505,7 @@ class Agent {
           try { subWorktree.discardSubagentWorktree(wt); } catch (e2) { /* ignore */ }
         }
       } catch (e) {
-        content += `\n\n【worktree 隔离】提交子 Agent 改动失败：${e && e.message ? e.message : e}（改动仍保留在 ${wt.path}）`;
+        content = `❌ ${content}\n\n【worktree 隔离】提交子 Agent 改动失败：${e && e.message ? e.message : e}（改动仍保留在 ${wt.path}）`;
       }
     }
     return content;
@@ -590,6 +601,8 @@ class Agent {
       cancelSubagent: (id) => this._cancelSubagent(id),
       scheduler: this.scheduler,
       schedulerStats: () => (this.scheduler && typeof this.scheduler.stats === 'function' ? this.scheduler.stats() : null),
+      onReviewClosed: id => this.pendingReviews.delete(id),
+      currentRevision: () => this.taskState?.revision,
       recordTestResult: (r) => this._recordTestResult(r),
       noteEditedFiles: (files) => this._noteEditedFiles(files),
       onNotice: (msg) => { if (hooks && typeof hooks.onNotice === 'function') hooks.onNotice(msg); },
@@ -923,24 +936,17 @@ class Agent {
     } catch (e) { /* 状态维护失败不影响主流程 */ }
     this._toolCallRepeat = null;   // 每轮用户输入重置「相同工具调用重复」计数（失败自纠偏用）
     if (!this.trace) { try { this.trace = this.logger.startTrace('run'); } catch (e) { /* ignore */ } }
-    // 自动模型路由：仅影响本次 run，结束后恢复用户选择的模型
-    let routedFrom = null;
-    try {
-      const routed = routeModel({ prompt: typeof userMessage === 'string' ? userMessage : '', messages: this.messages, config: { routing: this.routing, model: this.baseModel || this.model }, currentModel: this.baseModel || this.model });
-      if (routed.tier !== 'none' && routed.model && routed.model !== this.model) {
-        routedFrom = this.model;
-        this.model = routed.model;
-        this._syncSystemPrompt();
-        if (hooks.onNotice) hooks.onNotice(`\n🔀 自动路由模型：${routed.model}（${routed.reason}）\n`);
-      }
-    } catch (e) { /* 路由失败按原模型 */ }
-    let res;
-    try {
-      res = this.type === 'anthropic'
-        ? await this._runAnthropic(userMessage, hooks)
-        : (this.protocol === 'responses' ? await this._runResponses(userMessage, hooks) : await this._runOpenAI(userMessage, hooks));
-    } finally {
-      if (routedFrom) { this.model = routedFrom; this._syncSystemPrompt(); }
+    const res = this.type === 'anthropic'
+      ? await this._runAnthropic(userMessage, hooks)
+      : (this.protocol === 'responses' ? await this._runResponses(userMessage, hooks) : await this._runOpenAI(userMessage, hooks));
+    const check = this._checkAcceptanceGate(this.acceptanceGateMaxNudges);
+    if (res.stopped || res.budgetExceeded || hooks.signal?.aborted) {
+      res.verification = { ok: false, reasons: [res.budgetExceeded ? '已达到费用上限' : '任务提前停止'] };
+    }
+    if (check && !check.ok) {
+      res.verification = { ok: false, reasons: [...(res.verification?.reasons || []), ...check.reasons] };
+      if (!res.content.includes(check.warning)) res.content += '\n\n' + check.warning;
+      if (hooks.onNotice) hooks.onNotice('\n' + check.warning + '\n');
     }
     if (this.hooksEnabled) {
       try {
@@ -1041,7 +1047,7 @@ class Agent {
 
   /** 估算当前上下文（system 提示 + 全部消息）的 token 数 */
   contextTokens() {
-    return estimateTokens(this.messages, this.systemPrompt, this.model);
+    return require('./context-report').contextReport(this).total;
   }
 
   /**
@@ -1149,7 +1155,7 @@ class Agent {
 
   /** 取（或新建 / 重置）结构化任务状态；fresh=true 表示新会话首轮 */
   _ensureTaskState(goal, fresh) {
-    if (!this.acceptanceGate && this.taskState === undefined) return null;
+    // 即使关闭验收，也保留状态供上下文压缩使用。
     const ts = require('./task-state');
     if (fresh) {
       this.taskState = ts.createTaskState(goal);
@@ -1167,7 +1173,7 @@ class Agent {
     if (!this.taskState) return;
     try {
       require('./task-state').recordEdit(this.taskState, files);
-      require('./task-state').saveTaskState(this.rootDir, this.taskState);
+      if (!this.depth) require('./task-state').saveTaskState(this.rootDir, this.taskState);
     } catch (e) { /* ignore */ }
   }
 
@@ -1180,6 +1186,7 @@ class Agent {
   async _postEditChecks(diffs) {
     const files = (Array.isArray(diffs) ? diffs : []).map(d => d && d.path).filter(Boolean);
     if (!files.length) return '';
+    const revision = this.taskState?.revision;
     const parts = [];
     const cfg = this.config || {};
     if (cfg.affectedTests !== false) {
@@ -1191,7 +1198,7 @@ class Agent {
         }
         const r = await at.runAffectedTests({ rootDir: this.rootDir, changedFiles: files, graph: this._affectedGraph.graph, timeoutMs: cfg.affectedTestTimeoutMs || 45000 });
         if (r.ran) {
-          this._recordTestResult({ kind: 'test', ok: !!r.ok, cmd: r.cmd, summary: r.summary });
+          this._recordTestResult({ revision, automatic: true, cwd: this.rootDir, kind: 'test', ok: !!r.ok, cmd: r.cmd, summary: r.summary });
           if (r.text) parts.push(r.text);
         }
       } catch (e) { /* 受影响单测失败不影响主流程 */ }
@@ -1202,7 +1209,7 @@ class Agent {
         if (files.some(fc.isFrontendFile)) {
           const r = await fc.runFrontendCheck({ rootDir: this.rootDir, files, url: cfg.frontendUrl, browser: cfg.frontendBrowser, timeoutMs: cfg.frontendCheckTimeoutMs || 15000 });
           if (r.ran) {
-            this._recordTestResult({ kind: 'build', ok: !!r.ok, cmd: 'frontend-check', summary: r.ok ? '通过' : `Console 报错 ${r.errors ? r.errors.length : 0} 条` });
+            this._recordTestResult({ revision, cwd: this.rootDir, kind: 'build', ok: !!r.ok, cmd: 'frontend-check', summary: r.ok ? '通过' : `Console 报错 ${r.errors ? r.errors.length : 0} 条` });
             if (r.text) parts.push(r.text);
           }
         }
@@ -1225,7 +1232,7 @@ class Agent {
     if (!this.taskState) return;
     try {
       require('./task-state').recordTestResult(this.taskState, r);
-      require('./task-state').saveTaskState(this.rootDir, this.taskState);
+      if (!this.depth) require('./task-state').saveTaskState(this.rootDir, this.taskState);
     } catch (e) { /* ignore */ }
   }
 
@@ -1234,7 +1241,7 @@ class Agent {
     if (!this.taskState) return;
     try {
       require('./task-state').syncTodos(this.taskState, this.todos);
-      require('./task-state').saveTaskState(this.rootDir, this.taskState);
+      if (!this.depth) require('./task-state').saveTaskState(this.rootDir, this.taskState);
     } catch (e) { /* ignore */ }
   }
 
@@ -1242,8 +1249,12 @@ class Agent {
   _checkAcceptanceGate(attempts) {
     if (!this.acceptanceGate || !this.taskState) return null;
     try {
-      return require('./task-state').evaluateAcceptance(this.taskState, { attempts, maxNudges: this.acceptanceGateMaxNudges });
-    } catch (e) { return null; }
+      return require('./task-state').evaluateAcceptance(this.taskState, {
+        attempts, maxNudges: this.acceptanceGateMaxNudges, pendingReviews: [...this.pendingReviews]
+      });
+    } catch (e) {
+      return { ok: false, warning: '⚠️ 验收状态不可用，无法确认任务完成。', reasons: ['验收状态异常'] };
+    }
   }
 
   /**
@@ -1404,28 +1415,13 @@ class Agent {
     return this.todos;
   }
 
-  /**
-   * 带思考参数的请求失败兜底：部分站点不认 reasoning_effort / thinking 参数会返回 400，
-   * 此时去掉思考参数重试一次，避免用户开了思考强度反而完全不能用。
-   */
-  async _createWithReasoningFallback(createFn, requestOptions) {
-    try {
-      return await createFn(requestOptions);
-    } catch (error) {
-      if (error && (error.name === 'AbortError' || error.code === 'ABORT_ERR')) throw error;
-      const hasReasoning = !!requestOptions.reasoning_effort || !!requestOptions.thinking;
-      if (!hasReasoning) throw error;
-      const status = (error && (error.status || error.statusCode)) || (error && error.response && error.response.status);
-      const msg = String((error && error.message) || '');
-      const mentionsParam = /reasoning_effort|thinking|budget_tokens|enable_thinking/i.test(msg)
-        || (/unknown|unrecognized|unsupported|unexpected|invalid/i.test(msg) && /param|field|argument|parameter/i.test(msg));
-      if (status !== 400 || !mentionsParam) throw error;
-      const clean = Object.assign({}, requestOptions);
-      delete clean.reasoning_effort;
-      delete clean.thinking;
-      return await createFn(clean);
-    }
+  // Learn only from explicit parameter errors for this Agent. Never change providers or model.
+  async _createWithReasoningFallback(createFn, requestOptions, onNotice) {
+    const { compatibleRequest } = require('./request-compat');
+    this.parameterOverrides ||= new Set();
+    return compatibleRequest(createFn, requestOptions, this.parameterOverrides, onNotice);
   }
+
 }
 
 // 三套模型对话循环拆到 agent-runners.js，以原型方法挂载，保持原有方法名与行为

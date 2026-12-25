@@ -145,6 +145,7 @@ async function runExtraTool(name, args, ctx = {}) {
         for (let attempt = 0; attempt <= retries; attempt++) {
           try {
             const out = await ctx.runSubagent(req);
+            if (/^❌/.test(String(out))) throw new Error(String(out));
             return { i, desc, ok: true, text: clipResult(out == null ? '（未返回内容）' : out), attempts: attempt + 1 };
           } catch (e) {
             lastErr = e;
@@ -191,13 +192,13 @@ async function runExtraTool(name, args, ctx = {}) {
       const sw = require('./subagent-worktree');
       const action = String(args.action || 'list');
       if (action === 'list') {
-        const list = sw.listPendingWorktrees();
+        const list = sw.listPendingWorktrees().filter(w => path.resolve(w.rootDir) === path.resolve(rootDir));
         if (!list.length) return '没有待验收的 worktree 改动。';
         return '待验收的 worktree 改动：\n' + list.map(w => `- ${w.id} · ${w.description || ''} · 分支 ${w.branch} · ${(w.files || []).length} 个文件${w.files && w.files.length ? '（' + w.files.slice(0, 8).join(', ') + (w.files.length > 8 ? ' …' : '') + '）' : ''}`).join('\n');
       }
       const id = String(args.id || '');
       const rec = sw.getPendingWorktree(id);
-      if (!rec) return `❌ 未找到待验收的 worktree：${id || '（缺少 id）'}`;
+      if (!rec || path.resolve(rec.rootDir) !== path.resolve(rootDir)) return `❌ 未找到待验收的 worktree：${id || '（缺少 id）'}`;
       if (action === 'diff') {
         const diff = sw.worktreeDiff({ path: rec.path, base: rec.base });
         if (!diff.trim()) return '（该 worktree 没有改动）';
@@ -207,13 +208,16 @@ async function runExtraTool(name, args, ctx = {}) {
       if (action === 'accept') {
         const r = sw.acceptSubagentWorktree({ path: rec.path, base: rec.base, rootDir: rec.rootDir });
         if (!r.ok) return `❌ 合并失败（可能存在冲突，请查看 diff 后手动处理）：${r.error || ''}\n改动仍在 ${rec.path}（分支 ${rec.branch}）。`;
+        if (ctx.noteEditedFiles) ctx.noteEditedFiles(r.files);
         sw.removeWorktreeFiles(rec);
         sw.removePendingWorktree(id);
+        ctx.onReviewClosed?.(id);
         return `✅ 已把 worktree ${id} 的改动合并进主工作区（${r.files.length} 个文件：${r.files.join(', ')}）。改动尚未提交，请验收（测试 / 构建）后统一 git_commit。`;
       }
       if (action === 'discard') {
         sw.removeWorktreeFiles(rec);
         sw.removePendingWorktree(id);
+        ctx.onReviewClosed?.(id);
         return `✅ 已丢弃并删除 worktree ${id}（分支 ${rec.branch}）。`;
       }
       return `❌ 未知的 worktree 操作：${action}（支持 list / diff / accept / discard）`;

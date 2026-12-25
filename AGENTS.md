@@ -1,6 +1,6 @@
 # AGENTS.md
 
-api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.22.2。
+api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.0。
 
 ## 常用命令
 
@@ -11,6 +11,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - `node bin/cli.js update` — 自更新（`npm install -g api-code-cli@latest`）
 - 无构建步骤、无 TypeScript；测试使用 Node 内置 `node:test`（`test/*.test.js`，`npm test` 运行，随仓库提交并在 CI 运行）；项目自身未配置 lint，但 Agent 编辑后会检测并运行被编辑项目已配置的 eslint / prettier / ruff / flake8 / black / gofmt
 
+<!-- apicode:reference CLI 入口、架构分层、模块目录与开发工具 -->
 ## 入口与命令分发（bin/）
 
 - `bin/cli.js` — 主入口。按第一个参数分发：`update` / `serve` / `monitor` / `hub` / `lsp` / `mcp-serve` / `-p` 等，默认进入 REPL（`startREPL` 与 `/` 候选面板仍在此文件）；具体命令处理已拆到 `src/cli/*`
@@ -90,6 +91,8 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - **工程**：`test/*.test.js`（`node:test`，`npm test` = `node --test "test/*.test.js"`）；`.github/workflows/ci.yml`（Node 20/22/24 × Linux/Windows + 覆盖率）；Issue / PR 模板；`CONTRIBUTING.md`；`README.en.md`。
 - **测试注意**：`runPrint` 在测试里要传 `stdinText`（否则会等 process.stdin 直到 EOF）；Agent 的 OpenAI 分支 `messages[0]` 是 system 消息，下标从 1 起算。
 
+<!-- /apicode:reference -->
+
 ## 编辑时需要知道的规则与坑
 
 - **全部 CommonJS**（require/module.exports），chalk 用 v4（CJS 兼容）；不要引入 ESM 语法
@@ -124,6 +127,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - `PLAN.md` — REPL 改造的完整设计文档（架构图、分层、状态栏设计）
 - `src/repl-agent-engine.js` + `src/agent.js` — 理解一次对话从输入到统计落盘的完整链路
 
+<!-- apicode:reference v1.13 历史模块清单 -->
 ## v1.13.0 新增模块（差距补齐）
 
 - 安全：`src/sandbox.js`（bwrap / sandbox-exec / 危险命令）、`src/secrets.js`（脱敏 + AES-256-GCM 配置加密）、`src/updater.js#verifyProvenance`
@@ -132,3 +136,4 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - 编辑与协议：`src/diff.js`（unified diff / apply_patch）、`src/lsp-client.js`（诊断回灌）、`src/responses-api.js`（Responses API）、`src/retry.js`（429/5xx 退避 + Retry-After）
 - 可观测性与输出：`src/cost.js`（预算 / 明细）、`src/otel.js`（OTLP 导出）、`src/json-schema.js`（结构化输出校验）、`src/tui/markdown.js`（高亮 / diff / OSC 8）
 - 类型：`index.d.ts`、`sdk.d.ts`；测试：`test/v113-core.test.js`、`test/v113-integration.test.js`
+<!-- /apicode:reference -->

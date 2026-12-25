@@ -28,7 +28,11 @@ function nudge(agent, kind, vars) {
 
 /** 解析 OpenAI 风格工具调用的 JSON 参数；解析失败时记录 parseError（交给 executeToolBatch 做自纠偏） */
 function parseCallArgs(raw) {
-  try { return { args: JSON.parse(raw || '{}'), parseError: null }; }
+  try {
+    const args = typeof raw === 'object' ? raw : JSON.parse(raw || '{}');
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('需要 JSON 对象');
+    return { args, parseError: null };
+  }
   catch (e) { return { args: {}, parseError: e }; }
 }
 
@@ -62,7 +66,7 @@ async function runOpenAI(userMessage, hooks) {
     // 每步重建工具列表（由 adapter 构造请求并处理缓存 / 思考参数）
     const req = await executeRequest(this, hooks, step, openaiAdapter);
     if (req.kind === 'shrink') { step--; continue; }
-    if (req.kind === 'aborted') return { content: combinedText + '（请求已中断）', usage: this.usage };
+    if (req.kind === 'aborted') return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
     const res = req.result;
     let textContent = res.text || '';
     let reasoningContent = res.reasoningText || '';
@@ -109,7 +113,7 @@ async function runOpenAI(userMessage, hooks) {
         continue;
       }
       if (hooks.onNotice) hooks.onNotice(`\n⚠️ 输出被 max_tokens 截断，已连续自动续写 ${this.maxAutoContinue} 次，本轮到此为止。可输入「继续」接着输出。`);
-      return { content: combinedText || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
+      return { stopped: true, content: combinedText || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）', usage: this.usage };
     }
 
     // 如果没有工具调用，返回结果；空响应 / 只返回思考内容则自动继续
@@ -124,7 +128,7 @@ async function runOpenAI(userMessage, hooks) {
             : `\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}${limit}）…\n`);
         }
         await this._sleep(300, hooks && hooks.signal);
-        if (hooks.signal && hooks.signal.aborted) return { content: combinedText + '（请求已中断）', usage: this.usage };
+        if (hooks.signal && hooks.signal.aborted) return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
         this.messages.push({ role: 'user', content: nudge(this, onlyThinking ? 'thinkingOnly' : 'empty') });
         continue;
       }
@@ -140,6 +144,7 @@ async function runOpenAI(userMessage, hooks) {
         continue;
       }
       return {
+        stopped: !String(finalText || '').trim(),
         content: ((combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）') + (gate && gate.warning ? '\n\n' + gate.warning : ''),
         usage: this.usage
       };
@@ -195,7 +200,7 @@ async function runOpenAI(userMessage, hooks) {
     }
   }
   if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。输入「继续」可接着执行剩余任务。`);
-  return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
+  return { stopped: true, content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
 }
 
 async function runAnthropic(userMessage, hooks) {
@@ -211,9 +216,13 @@ async function runAnthropic(userMessage, hooks) {
       this.messages.push({ role: 'user', content: inboxMsg });
       if (hooks.onNotice) hooks.onNotice('\n📬 已合并后台子 Agent 完成通知\n');
     }
+    if (this.cost?.exceeded()) {
+      if (hooks.onNotice) hooks.onNotice('已达到费用预算上限。');
+      return { content: combinedText || '（已达到费用预算上限，停止）', usage: this.usage, budgetExceeded: true };
+    }
     const req = await executeRequest(this, hooks, step, anthropicAdapter);
     if (req.kind === 'shrink') { step--; continue; }
-    if (req.kind === 'aborted') return { content: combinedText + '（请求已中断）', usage: this.usage };
+    if (req.kind === 'aborted') return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
     const res = req.result;
     const toolUses = res.toolCalls || [];
     const textOut = res.text || '';
@@ -241,7 +250,7 @@ async function runAnthropic(userMessage, hooks) {
         || (res.stopDetails?.category ? `类别：${res.stopDetails.category}` : '');
       const suffix = detail ? `：${detail}` : '';
       if (hooks.onNotice) hooks.onNotice(`\n⛔ 模型拒绝了本次请求（stop_reason=refusal）${suffix}`);
-      return { content: textOut || `（请求被安全策略拒绝${suffix}）`, usage: this.usage };
+      return { stopped: true, content: textOut || `（请求被安全策略拒绝${suffix}）`, usage: this.usage };
     }
 
     // 输出被 max_tokens 截断且无工具调用：自动续写
@@ -257,7 +266,7 @@ async function runAnthropic(userMessage, hooks) {
         continue;
       }
       if (hooks.onNotice) hooks.onNotice(`\n⚠️ 输出被 max_tokens 截断，已连续自动续写 ${this.maxAutoContinue} 次，本轮到此为止。可输入「继续」接着输出。`);
-      return { content: combinedText, usage: this.usage };
+      return { stopped: true, content: combinedText, usage: this.usage };
     }
 
     if (toolUses.length === 0 || res.stopReason !== 'tool_use') {
@@ -270,7 +279,7 @@ async function runAnthropic(userMessage, hooks) {
             : `\n↪ 模型本轮未返回内容，正在自动重试（${emptyRetries}${limit}）…\n`);
         }
         await this._sleep(300, hooks && hooks.signal);
-        if (hooks.signal && hooks.signal.aborted) return { content: combinedText + '（请求已中断）', usage: this.usage };
+        if (hooks.signal && hooks.signal.aborted) return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
         this.messages.push({ role: 'user', content: nudge(this, hadThinking ? 'thinkingOnly' : 'empty') });
         continue;
       }
@@ -284,13 +293,13 @@ async function runAnthropic(userMessage, hooks) {
         this.messages.push({ role: 'user', content: gate.nudge });
         continue;
       }
-      return { content: combinedText + textOut + (gate && gate.warning ? '\n\n' + gate.warning : ''), usage: this.usage };
+      return { stopped: !String(textOut || '').trim(), content: combinedText + textOut + (gate && gate.warning ? '\n\n' + gate.warning : ''), usage: this.usage };
     }
 
     // 一轮里的多个工具调用并行执行（确认框串行排队）
     const toolResults = [];
     const toolOutcomes = await executeToolBatch(this, toolUses, hooks, (tu) => ({
-      id: tu.id || tu.name, name: tu.name, args: tu.input || {}
+      id: tu.id || tu.name, name: tu.name, ...parseCallArgs(tu.input ?? {})
     }));
 
     for (const { call: tu, result } of toolOutcomes) {
@@ -324,13 +333,14 @@ async function runAnthropic(userMessage, hooks) {
     this.messages.push({ role: 'user', content: toolResults });
   }
   if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。输入「继续」可接着执行剩余任务。`);
-  return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
+  return { stopped: true, content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
 }
 
 /** OpenAI Responses API（/responses）主循环：config.protocol = 'responses' 时启用 */
 async function runResponses(userMessage, hooks) {
   this.messages.push({ role: 'user', content: userMessage });
   let combinedText = '';
+  let emptyRetries = 0;
   let gateAttempts = 0;
   for (let step = 0; step < this.maxSteps; step++) {
     const inboxMsg = this._drainSubagentInbox();
@@ -344,7 +354,7 @@ async function runResponses(userMessage, hooks) {
     }
     this._sanitizeOpenAIMessages();
     const req = await executeRequest(this, hooks, step, responsesAdapter);
-    if (req.kind === 'aborted') return { content: combinedText + '（请求已中断）', usage: this.usage };
+    if (req.kind === 'aborted') return { stopped: true, content: combinedText + '（请求已中断）', usage: this.usage };
     const r = req.result;
     const toolCalls = r.toolCalls || [];
     if (r.text) combinedText += r.text;
@@ -353,15 +363,20 @@ async function runResponses(userMessage, hooks) {
     const hasText = typeof msg.content === 'string' && msg.content.trim() !== '';
     if (hasText || toolCalls.length) this.messages.push(msg);
     if (!toolCalls.length) {
+      if (!hasText && emptyRetries++ < this.maxEmptyRetries) {
+        this.messages.push({ role: 'user', content: nudge(this, r.reasoningText ? 'thinkingOnly' : 'empty') });
+        continue;
+      }
       if (!String(r.text || '').trim() && hooks.onNotice) hooks.onNotice('\n⚠️ 模型未返回内容。\n');
       const gate = String(r.text || '').trim() ? gateCheck(this, gateAttempts) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
         if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
         this.messages.push({ role: 'user', content: gate.nudge });
+        combinedText = '';
         continue;
       }
-      return { content: (combinedText || '（模型本轮未返回任何内容）') + (gate && gate.warning ? '\n\n' + gate.warning : ''), usage: this.usage };
+      return { stopped: !hasText, content: (combinedText || '（模型本轮未返回任何内容）') + (gate && gate.warning ? '\n\n' + gate.warning : ''), usage: this.usage };
     }
     const toolMessages = [];
     const imageParts = [];
@@ -386,7 +401,7 @@ async function runResponses(userMessage, hooks) {
     if (imageParts.length) this.messages.push({ role: 'user', content: [{ type: 'text', text: '这是你请求读取的图像：' }, ...imageParts] });
   }
   if (hooks.onNotice) hooks.onNotice(`\n⚠️ 已达到最大步数上限（${this.maxSteps} 步），本轮自动停止。\n`);
-  return { content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
+  return { stopped: true, content: `（已达到最大步数上限 ${this.maxSteps} 步，停止）`, usage: this.usage };
 }
 
 module.exports = { runOpenAI, runAnthropic, runResponses };

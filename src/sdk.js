@@ -98,6 +98,7 @@ async function createClient(options = {}) {
     if (failure) { yield { type: 'error', error: String((failure && failure.message) || failure) }; return; }
     yield {
       type: 'result',
+      verification: finalResult?.verification,
       content: finalResult ? finalResult.content : '',
       usage: finalResult ? finalResult.usage : null,
       sessionStats: finalResult ? finalResult.sessionStats : null

@@ -12,14 +12,15 @@ export interface HookOptions {
   onToolResult?: (e: { id?: string; name: string; result: unknown }) => void;
   onComplete?: (content: string, usage: Usage, sessionStats: unknown) => void;
 }
-export interface RunResult { content: string; usage: Usage; sessionStats?: unknown; budgetExceeded?: boolean; [key: string]: unknown }
+export interface Verification { ok: boolean; reasons: string[] }
+export interface RunResult { verification?: Verification; content: string; usage: Usage; sessionStats?: unknown; budgetExceeded?: boolean; [key: string]: unknown }
 export type StreamEvent =
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'notice'; text: string }
   | { type: 'tool_start'; id?: string; name: string; args: Record<string, unknown> }
   | { type: 'tool_result'; id?: string; name: string; result: string }
-  | { type: 'result'; content: string; usage: Usage | null; sessionStats?: unknown }
+  | { type: 'result'; verification?: Verification; content: string; usage: Usage | null; sessionStats?: unknown }
   | { type: 'error'; error: string };
 export interface ClientOptions {
   model?: string;

@@ -81,8 +81,8 @@ const openaiAdapter = {
     };
   },
 
-  send(agent, ctx) {
-    return agent._createWithReasoningFallback((opts) => agent.client.chat.completions.create(opts), ctx.requestOptions);
+  send(agent, ctx, hooks = {}) {
+    return agent._createWithReasoningFallback((opts) => agent.client.chat.completions.create(opts), ctx.requestOptions, hooks.onNotice);
   },
 
   async consume(agent, stream, ctx, hooks) {
@@ -112,13 +112,16 @@ const openaiAdapter = {
         }
 
         if (delta?.tool_calls) {
-          for (const tc of delta.tool_calls) {
-            if (tc.index !== undefined) {
-              if (!toolCalls[tc.index]) toolCalls[tc.index] = { id: tc.id || '', type: 'function', function: { name: '', arguments: '' } };
-              if (tc.id) toolCalls[tc.index].id = tc.id;
-              if (tc.function?.name) toolCalls[tc.index].function.name += tc.function.name;
-              if (tc.function?.arguments) toolCalls[tc.index].function.arguments += tc.function.arguments;
-            }
+          for (const [pos, tc] of delta.tool_calls.entries()) {
+            // Some compatible endpoints omit index or send a complete arguments object.
+            const byId = tc.id ? toolCalls.findIndex(c => c?.id === tc.id) : -1;
+            const i = tc.index ?? (byId >= 0 ? byId : (tc.id && toolCalls[pos]?.id ? toolCalls.length : pos));
+            if (!Number.isInteger(i) || i < 0 || i >= 256) throw new Error('无效工具调用序号');
+            const item = toolCalls[i] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
+            if (tc.id) item.id = tc.id;
+            if (tc.function?.name && item.function.name !== tc.function.name) item.function.name += tc.function.name;
+            const part = tc.function?.arguments;
+            if (part != null) item.function.arguments += typeof part === 'string' ? part : JSON.stringify(part);
           }
         }
 
@@ -129,6 +132,10 @@ const openaiAdapter = {
       if (ctx.reqSig.isTimedOut()) return { timedOut: true };
       if (isAbortError(error) || ctx.reqSig.isUserAborted()) return { aborted: true };
       throw error;
+    }
+    toolCalls = toolCalls.filter(Boolean);
+    for (const [i, call] of toolCalls.entries()) {
+      if (!call.id) call.id = 'call_' + agent.messages.length + '_' + i;
     }
     return { text: textContent, reasoningText: reasoningContent, toolCalls, usage: usageData, actualModel, finishReason };
   },
@@ -194,8 +201,8 @@ const anthropicAdapter = {
     };
   },
 
-  send(agent, ctx) {
-    return agent._createWithReasoningFallback((opts) => agent.client.messages.create(opts), ctx.requestOptions);
+  send(agent, ctx, hooks = {}) {
+    return agent._createWithReasoningFallback((opts) => agent.client.messages.create(opts), ctx.requestOptions, hooks.onNotice);
   },
 
   async consume(agent, resp, ctx, hooks) {
@@ -271,7 +278,7 @@ const responsesAdapter = {
 
   send(agent, ctx, hooks) {
     const baseUrl = normalizeBaseUrl(agent.config.baseUrl, 'openai') || 'https://api.openai.com/v1';
-    return streamResponses({
+    return agent._createWithReasoningFallback(streamResponses, {
       apiKey: agent.config.apiKey,
       baseUrl,
       model: agent.model,
@@ -286,7 +293,7 @@ const responsesAdapter = {
         if (inc.type === 'text' && hooks.onText) hooks.onText(inc.delta);
         if (inc.type === 'reasoning' && hooks.onReasoning) hooks.onReasoning(inc.delta);
       }
-    });
+    }, hooks.onNotice);
   },
 
   async consume(agent, r, ctx) {
@@ -336,6 +343,10 @@ function getAdapter(protocol) {
  */
 async function executeRequest(agent, hooks, step, adapter) {
   const h = hooks || {};
+  if (Array.isArray(agent.messages)) {
+    const saved = require('./context-report').deduplicateResults(agent.messages);
+    agent.savedContextChars = (agent.savedContextChars || 0) + saved;
+  }
   const ctx = adapter.prepare(agent, h, step);
   const { requestOptions, reqSig } = ctx;
   let raw;
@@ -415,14 +426,21 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
     const callCtx = Object.assign({}, toolCtx, { _diffs: [] });
     let result;
     const correction = familyCorrectionEnabled(agent.config);
-    if (info.parseError && correction) {
+    if (info.parseError) {
       // 失败自纠偏：工具参数不是合法 JSON 时不执行（避免用空参数误调用），按模型家族习惯给出纠偏提示
       const errMsg = String(info.parseError && info.parseError.message || info.parseError || '解析失败');
       result = '❌ ' + familyNudge('malformedArgs', agent.model, agent.type, { name: info.name, error: errMsg });
       if (endSpan) endSpan({ status: 'error', error: 'invalid tool arguments JSON' });
     } else {
       try {
-        result = await executeTool(info.name, args, callCtx);
+        const last = agent._toolCallRepeat;
+        const family = require('./model-family');
+        // Stop repeating the same failed call. A different operation resets the streak.
+        const stalled = correction && last && last.count >= family.getFamilyProfile(agent.model, agent.type).loopLimit
+          && last.key === info.name + '|' + family.stableArgsKey(args) && /^(❌|⛔)/.test(String(last.result));
+        result = stalled ? last.result : await executeTool(info.name, args, callCtx);
+        if (stalled && hooks.onNotice) hooks.onNotice('跳过重复失败调用 ' + info.name + '，请先检查原因或调整参数。');
+        callCtx.skipped = stalled;
         if (endSpan) endSpan({ status: String(result).startsWith('❌') || String(result).startsWith('⛔') ? 'error' : 'ok' });
       } catch (e) {
         if (endSpan) endSpan({ status: 'error', error: String(e && e.message || e) });
@@ -432,7 +450,8 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
     // 失败自纠偏：相同参数的同一工具调用连续重复时，附带针对模型家族的提醒（防止 DeepSeek 等陷入无效循环）
     if (correction && !(info.parseError)) {
       try {
-        const rep = trackToolRepeat(agent, info.name, args);
+        const rep = trackToolRepeat(agent, info.name, args, result);
+        if (callCtx.skipped) result = '⛔ 未重新执行，前次结果：' + result;
         if (rep.repeated) {
           result = String(result) + '\n\n' + familyNudge('toolLoop', agent.model, agent.type, { name: info.name, count: rep.count });
         }

@@ -34,6 +34,7 @@ function createTaskState(goal) {
     todos: [],
     notes: [],
     lastEditAt: 0,
+    revision: 0,
     lastPassAt: 0
   };
 }
@@ -87,6 +88,8 @@ function recordEdit(state, files) {
     if (!rel) continue;
     if (!state.changedFiles.includes(rel)) { state.changedFiles.push(rel); changed = true; }
   }
+  if (!list.some(Boolean)) return;
+  state.revision = (state.revision || 0) + 1;
   // 保证编辑时间严格晚于上一次测试通过时间（同一毫秒内先测试通过再编辑也能被闸门识别）
   state.lastEditAt = Math.max(Date.now(), (Number(state.lastPassAt) || 0) + 1);
   if (changed) state.changedFiles = state.changedFiles.slice(-200);
@@ -101,15 +104,22 @@ function recordTestResult(state, r) {
   if (!state || !r) return;
   const bucket = r.kind === 'build' ? state.builds : state.tests;
   const at = Number(r.at) || Date.now();
-  const entry = { cmd: String(r.cmd || '').slice(0, 300), summary: String(r.summary || '').slice(0, 500), at };
+  // Only the same check in the same directory can clear an outstanding failure.
+  const entry = {
+    cmd: String(r.cmd || ''), cwd: String(r.cwd || ''), at,
+    revision: r.revision ?? state.revision, automatic: !!r.automatic,
+    summary: String(r.summary || '').slice(0, 500)
+  };
+  const other = item => item.cmd !== entry.cmd || (item.cwd || '') !== entry.cwd;
+  if (entry.revision !== state.revision) return;
+  bucket.passed = bucket.passed.filter(other);
+  bucket.failed = bucket.failed.filter(other);
   if (r.ok) {
     bucket.passed.push(entry);
-    bucket.passed = bucket.passed.slice(-10);
-    bucket.failed = [];
+    bucket.passed = bucket.passed.slice(-20);
     if (r.kind !== 'build') state.lastPassAt = Math.max(at, Number(state.lastEditAt) || 0);
   } else {
     bucket.failed.push(entry);
-    bucket.failed = bucket.failed.slice(-10);
   }
 }
 
@@ -160,6 +170,15 @@ function formatStateBlock(state, lang) {
  */
 const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kts?|c|cc|cpp|cxx|h|hh|hpp|cs|rb|php|swift|scala|dart|ex|exs|erl|hs|lua|r|jl|sh|bash|ps1|sql|html?|css|scss|sass|less)$/i;
 
+// Recognize only simple test/build invocations. Compound commands are not evidence.
+function shellCheckKind(command) {
+  const s = String(command || '').trim();
+  if (!s || /[^\w ./@:\\-]/.test(s) || /(?:--help|--version|--listTests|--collect-only)\b/.test(s)) return null;
+  if (/^(?:(?:npm|pnpm|yarn) (?:run )?test|node --test|pytest|python -m pytest|go test|cargo test)(?: |$)/.test(s)) return 'test';
+  if (/^(?:(?:npm|pnpm|yarn) (?:run )?(?:build|typecheck)|cargo build|go build|tsc --noEmit)(?: |$)/.test(s)) return 'build';
+  return null;
+}
+
 function isCodeFile(f) {
   return CODE_EXT_RE.test(String(f || '').replace(/[?#].*$/, ''));
 }
@@ -172,13 +191,19 @@ function evaluateAcceptance(state, opts = {}) {
   const failed = [...state.tests.failed, ...state.builds.failed];
   const lastEditAt = Number(state.lastEditAt) || 0;
   const lastPassAt = Number(state.lastPassAt) || 0;
-  if (failed.length) {
-    const lastFail = failed[failed.length - 1];
-    if ((Number(lastFail.at) || 0) >= lastPassAt) {
-      reasons.push(`最近一次${lastFail.cmd ? ' `' + lastFail.cmd + '`' : '测试 / 构建'} 失败，尚未通过`);
-    }
+  for (const item of failed) {
+    reasons.push('验证失败，需重跑 ' + (item.cmd || '测试 / 构建').slice(0, 300)
+      + (item.cwd ? ' (' + item.cwd + ')' : '') + (item.summary ? '：' + item.summary : ''));
   }
-  if (state.changedFiles.length && lastEditAt > lastPassAt) {
+  for (const item of state.tests.passed) {
+    if (!item.automatic && item.revision != null && item.revision < state.revision)
+      reasons.push('又修改了文件，请重新测试：' + item.cmd.slice(0, 300));
+  }
+  for (const item of state.builds.passed) {
+    if (item.revision != null && item.revision < state.revision && item.cmd !== 'frontend-check')
+      reasons.push('又修改了文件，请重新构建：' + item.cmd.slice(0, 300));
+  }
+  if (state.changedFiles.length && lastEditAt > lastPassAt && !state.builds.passed.some(x => x.revision === state.revision && x.cmd !== 'frontend-check')) {
     if (lastPassAt > 0) {
       reasons.push('最近一次测试通过之后又修改了文件，改动尚未经过测试 / 构建验证');
     } else if (state.changedFiles.some(isCodeFile)) {
@@ -186,17 +211,22 @@ function evaluateAcceptance(state, opts = {}) {
       reasons.push('本次会话修改了文件，但还没有运行过 run_tests / run_build 验证');
     }
   }
+  if (opts.pendingReviews?.length)
+    reasons.push('子任务改动待审查，请用 worktree 查看并处理：' + opts.pendingReviews.join(', '));
+  const pending = state.todos.filter(t => ['pending', 'in_progress'].includes(t.status));
+  if (pending.length) reasons.push('未完成待办：' + pending.slice(0, 6).map(t => t.content.slice(0, 100)).join('、'));
   if (!reasons.length) return { ok: true, reasons: [] };
   if (attempts < maxNudges) {
     return {
       ok: false, reasons,
-      nudge: `【验收闸门】还不能宣布完成：${reasons.join('；')}。请先修复问题并重新运行相关测试 / 构建（run_tests / run_build），确认通过后再给出最终结论；如果确实无法运行测试，请如实说明原因和未验证的风险。`
+      nudge: `【验收闸门】${attempts ? '上次验证未解决，请先检查失败日志和相关改动，换一种修复策略，禁止原样重复无效操作。' : ''}还不能宣布完成：${reasons.join('；')}。请先修复问题并重新运行相关测试 / 构建（run_tests / run_build），确认通过后再给出最终结论；如果确实无法运行测试，请如实说明原因和未验证的风险。`
     };
   }
   return { ok: false, reasons, warning: `⚠️ 验收闸门：以下客观验收条件仍未满足——${reasons.join('；')}。以上结论未经测试 / 构建验证，请谨慎采信。` };
 }
 
 module.exports = {
+  shellCheckKind,
   rootKey, createTaskState, normalizeState, loadTaskState, saveTaskState, clearTaskState,
   recordEdit, recordTestResult, syncTodos, formatStateBlock, evaluateAcceptance, isCodeFile
 };

@@ -201,7 +201,9 @@ async function resolvePrintConfig(opts = {}) {
     maxOutputTokens: opts.maxTokens > 0 ? opts.maxTokens : undefined,
     // v1.13：沙箱 / 权限模式 / 协议 / 预算 / 重试 / LSP / 定价
     permissionMode: opts.permissionMode || undefined,
-    routing: saved.routing !== undefined ? saved.routing : saved.modelRouter,
+    subagentWorktree: saved.subagentWorktree, acceptanceGate: saved.acceptanceGate, acceptanceGateMaxNudges: saved.acceptanceGateMaxNudges,
+    affectedTests: saved.affectedTests, frontendCheck: saved.frontendCheck, frontendUrl: saved.frontendUrl,
+    familyCorrection: saved.familyCorrection, familyTuning: saved.familyTuning,
     autoMemory: saved.autoMemory,
     inlineImages: false,
     audio: saved.audio,
@@ -404,8 +406,10 @@ async function runPrint(opts = {}) {
       } catch (e) { /* 保存会话失败不影响结果 */ }
     }
     const todos = typeof engine.getTodos === 'function' ? engine.getTodos() : [];
+    const verified = res.verification?.ok !== false;
     const summary = {
-      ok: true,
+      ok: verified,
+      verification: res.verification,
       result: content,
       model: config.model,
       api: resolved.api ? resolved.api.name : undefined,
@@ -413,7 +417,7 @@ async function runPrint(opts = {}) {
       sessionStats: res.sessionStats || null,
       todos,
       durationMs,
-      exitCode: EXIT_OK,
+      exitCode: verified ? EXIT_OK : EXIT_ERROR,
       sessionId: sessionId || undefined,
       structured: structured || undefined
     };
@@ -423,7 +427,7 @@ async function runPrint(opts = {}) {
       if (!streamed && content) writeOut(content);
       if (content && !content.endsWith('\n')) writeOut('\n');
     }
-    return { code: EXIT_OK, result: summary };
+    return { code: summary.exitCode, result: summary };
   } finally {
     if (opts.cwd || resolved.cwd) { try { process.chdir(prevCwd); } catch (e) { /* ignore */ } }
     try {

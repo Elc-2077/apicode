@@ -94,8 +94,8 @@ function buildSystemPrompt(modelName, skills, styleId, opts = {}) {
   if (editParts.length) guide.push(`- ${editParts.join('；')}。`);
   guide.push('- 每一步只做必要的操作，危险操作会由用户确认，被拒绝时换方案或询问。');
   const taskParts = [];
-  if (has('todo_write')) taskParts.push('多步骤任务可用 todo_write 维护任务清单');
-  if (has('task')) taskParts.push('需要并行调研互不干扰的子任务时可用 task 工具启动子 Agent（上下文隔离）');
+  if (has('todo_write')) taskParts.push('多步骤任务用 todo_write 按用户需求逐项跟踪，验证后才标记完成');
+  if (has('task')) taskParts.push('独立子任务可用 task 同模型协作，验收合并后再复测');
   if (taskParts.length) guide.push(`- ${taskParts.join('；')}。`);
   const extraParts = [];
   if (has('remember')) extraParts.push('长期有效的用户偏好、约定或结论用 remember 保存');

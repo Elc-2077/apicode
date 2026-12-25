@@ -126,15 +126,22 @@ async function runPluginCli(argv) {
 async function runBenchCli(argv) {
   const bench = require('./bench');
   const asJson = argv.includes('--json');
+  const repo = argv.includes('--repo');
+  const limit = Number(flagValue(argv, '--limit') || 50);
+  if (repo && !argv.includes('--live')) {
+    const r = await require('./repo-bench').runRepoBench({ limit });
+    console.log(asJson ? JSON.stringify(r, null, 2) : bench.formatBenchReport(r));
+    return r.ok ? 0 : 1;
+  }
   if (argv.includes('--live')) {
     const { loadConfig, listApis } = require('./config');
     const saved = loadConfig() || {};
     const apis = listApis();
     const apiName = flagValue(argv, '--api') || saved.lastApi;
-    const api = apis.find(a => a.name === apiName) || apis[0];
+    const api = apiName ? apis.find(a => a.name === apiName) : apis[0];
     const model = flagValue(argv, '--model') || saved.lastModel || (api && api.model) || '';
-    const config = api ? Object.assign({}, api, { model, hooksEnabled: false, memoryEnabled: false }) : { model };
-    const r = await bench.runLiveBench({ config, tasksFile: flagValue(argv, '--tasks') || '' });
+    const config = api ? Object.assign({}, api, { model, protocol: api.protocol || saved.protocol, hooksEnabled: false, memoryEnabled: false }) : { model };
+    const r = repo ? await require('./repo-bench').runRepoBench({ live: true, config, limit }) : await bench.runLiveBench({ config, tasksFile: flagValue(argv, '--tasks') || '' });
     if (asJson) console.log(JSON.stringify(r, null, 2)); else console.log(bench.formatBenchReport(r));
     return r.ok ? 0 : 1;
   }

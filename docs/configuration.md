@@ -43,7 +43,7 @@
 | `budgetUSD` / `maxCostUSD` | 费用预算上限（美元） |
 | `vim` | 启动时是否启用 vim 模式 |
 | `lsp` | LSP 语言服务器配置（`lsp.servers` 显式指定；缺省按项目语言自动探测已安装的默认服务器；`lsp.autoInstall: true` 自动安装，`lsp.auto: false` 关闭自动探测） |
-| `routing` | 自动模型路由：`{ enabled, simple, default, complex, rules: [{ pattern, model }], longChars }` |
+| `routing` / `modelRouter` | 旧配置保留但不生效。主任务与子任务使用当前选定的模型，通过 /model 手动切换。 |
 | `promptCaching` / `forcePromptCacheKey` | 提示缓存开关；`forcePromptCacheKey: true` 对非官方兼容网关也发送 `prompt_cache_key` |
 | `autoMemory` | 是否自动从用户消息提取并写入记忆（默认开启，`false` 关闭） |
 | `inlineImages` | 设为 `true` 时 `read_image` 在支持的终端（iTerm2 / Kitty / Sixel）内联显示图片 |

@@ -28,6 +28,13 @@ function readOne(file) {
   }
 }
 
+// Explicit opt-in only. Unmarked rules, including inherited ones, always stay in the prompt.
+function inlineReferences(text) {
+  return text.replace(/^<!-- apicode:reference ([^\r\n]+?) -->\r?\n([\s\S]*?)^<!-- \/apicode:reference -->[ \t]*$/gm,
+    (match, title, body) => body.includes('<!-- apicode:reference ') ? match :
+      '【按需参考】' + title + '（涉及此主题时先用 read_file 读取本文件对应段落）');
+}
+
 /** 查找 rootDir 及其父目录里的 AGENTS.md / AGENT.md，由近到远返回 */
 function findAgentsFiles(rootDir) {
   const out = [];
@@ -61,7 +68,7 @@ function loadAgentsMd(rootDir) {
   let total = 0;
   for (const f of files) {
     const header = `【项目规范 ${f.name}（${f.path}）】`;
-    let body = f.content.trim();
+    let body = inlineReferences(f.content).trim();
     if (!body) continue;
     if (total + body.length > MAX_TOTAL_CHARS) {
       body = body.slice(0, Math.max(0, MAX_TOTAL_CHARS - total)) + '\n... [AGENTS.md 总长超限，已截断]';
@@ -82,7 +89,7 @@ function buildAgentsPrompt(agentsMd) {
 }
 
 module.exports = {
-  AGENTS_FILE_NAMES,
+  inlineReferences, AGENTS_FILE_NAMES,
   MAX_FILE_BYTES,
   MAX_TOTAL_CHARS,
   findAgentsFiles,

@@ -1,3 +1,7 @@
+## v1.25.0
+
+Track checks independently, report incomplete tasks to CI, and inspect context usage with `/context`. All five agent roles share the chosen model. Added Qwen, GLM and Kimi profiles, API parameter compatibility retries and a 50-case repository benchmark.
+
 ## v1.22.2 Keep timeout timers referenced for Node 22
 
 - **Timeout timers are no longer `unref()`'d**: the `withTimeout` used by `doctor --ping`, the stream idle timeout and sub-agent timeouts were unreferenced, so when nothing else kept the event loop alive while awaiting them (Node 22 `node:test`, embedded SDK usage, hung promises without handles) the loop exited early and the timeout never fired, leaving awaited promises unsettled (tests cancelled). They are now ref'd and cleaned up via `dispose()` / `clearTimeout`; the Node 22 / 24 CI matrix passes

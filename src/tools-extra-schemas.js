@@ -96,7 +96,7 @@ const EXTRA_SCHEMAS = [
       properties: {
         description: { type: 'string', description: '子任务的一句话描述' },
         prompt: { type: 'string', description: '交给子 Agent 的完整任务说明' },
-        subagent_type: { type: 'string', description: '类型化子 Agent 名称（对应 .apicode/agents/<name>.md，可选）' },
+        subagent_type: { type: 'string', description: '同模型角色 planner/explorer/implementer/reviewer/tester 或自定义名称' },
         background: { type: 'boolean', description: '是否后台运行（默认 false，同步等待结果）' },
         cwd: { type: 'string', description: '子 Agent 的工作目录（可选，如独立 worktree 路径）' },
         timeout_sec: { type: 'number', description: '超时秒数（可选，超时自动中止该子 Agent）' },

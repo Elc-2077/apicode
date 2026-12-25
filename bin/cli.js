@@ -53,7 +53,7 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode workflow <list|run <名称>> [--var k=v] [--json] [--cwd 目录]  运行 .apicode/workflows/*.json|js 定义的确定性工作流（扇出审查 → 去重 → 修复 → 测试闸门）
   apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds N] [--wait-seconds N] [--dry-run] [--json] [--reply] [--no-reviews]  自动 PR 修复闭环：CI 失败 / 评审意见 → Agent 修复 → 推送 → 复查
   apicode visual <test|approve|list> [名称] [url] [--threshold 0.001] [--full-page] [--update]  视觉回归验证：截图与基线逐像素对比
-  apicode bench [--live] [--json]              离线自检 / 在线模型评测
+  apicode bench [--repo] [--live] [--limit N] [--json]              离线自检 / 在线模型评测
   apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
   apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）
   apicode update              检查并更新
@@ -253,7 +253,10 @@ async function startREPL() {
   config.allowOutsideProject = savedCfg.allowOutsideProject === true;
   config.requireReadBeforeWrite = savedCfg.requireReadBeforeWrite !== false;
   // v1.16：模型路由 / 提示缓存 / 自动记忆 / 内联图片 / 音频 / LSP 自动安装 / 沙箱与预算等
-  config.routing = savedCfg.routing !== undefined ? savedCfg.routing : savedCfg.modelRouter;
+  for (const key of ['acceptanceGate', 'acceptanceGateMaxNudges', 'affectedTests', 'frontendCheck',
+    'frontendUrl', 'familyTuning', 'familyCorrection', 'subagentWorktree']) {
+    if (savedCfg[key] !== undefined) config[key] = savedCfg[key];
+  }
   config.promptCaching = savedCfg.promptCaching;
   config.forcePromptCacheKey = savedCfg.forcePromptCacheKey === true;
   config.autoMemory = savedCfg.autoMemory;

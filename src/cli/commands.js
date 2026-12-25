@@ -211,6 +211,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       break;
     }
 
+    case '/context': {
+      if (!engine.agent) ui.showInfo('请先选择模型');
+      else ui.print(require('../context-report').formatContext(engine.agent, engine.config?.compactThreshold));
+      break;
+    }
+
     case '/doctor': {
       // 透明诊断：模型是否被换 / 思考量有没有掉 / 缓存命中 / 首轮固定开销 / 沙箱·MCP·浏览器就绪
       //   /doctor        查看最近 50 轮快照与就绪状态
@@ -243,11 +249,11 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
     }
 
     case '/agents': {
-      const { listSubagents } = require('../subagents');
-      const defs = listSubagents(process.cwd());
+      const { availableRoles } = require('../subagents');
+      const defs = availableRoles(process.cwd());
       ui.print(chalk.cyan('\n子 Agent 类型（.apicode/agents/*.md）:'));
       if (!defs.length) ui.print(chalk.gray('  （无）在 .apicode/agents/<名称>.md 定义，模型可用 task 工具指定 subagent_type'));
-      for (const d of defs) ui.print(chalk.white('  ' + d.name + ' — ' + d.description) + chalk.gray((d.model ? ' · model=' + d.model : '') + (d.tools ? ' · tools=' + d.tools.join(',') : '')));
+      for (const d of defs) ui.print(chalk.white('  ' + d.name + ' — ' + d.description) + chalk.gray((d.scope === 'builtin' ? ' · 内置' : ' · 自定义') + (d.tools ? ' · tools=' + d.tools.join(',') : '')));
       const jobs = engine.agent && engine.agent.subagentJobs ? Array.from(engine.agent.subagentJobs.values()) : [];
       if (jobs.length) {
         ui.print(chalk.cyan('后台子 Agent 任务:'));
@@ -834,6 +840,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/trace', desc: '查看最近一次运行的耗时 trace' },
   { cmd: '/log', desc: '日志级别（/log silent|error|warn|info|debug）' },
   { cmd: '/cost', desc: '费用统计（按模型 / 工具拆分）' },
+  { cmd: '/context', desc: '查看上下文、工具定义与项目规范的 Token 占用' },
   { cmd: '/doctor', desc: '透明诊断：模型是否被换 / 思考量 / 缓存 / 首轮开销 / 就绪检查' },
   { cmd: '/agents', desc: '子 Agent 类型与后台任务' },
   { cmd: '/checkpoints', desc: '步骤 checkpoint（/rollback step-N 回退）' },

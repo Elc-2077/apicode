@@ -816,12 +816,18 @@ async function executeTool(name, args, ctx = {}) {
         const cwd = args.cwd ? resolve(args.cwd) : rootDir;
         const sbBlock = checkSandboxCommand(args.command, ctx);
         if (sbBlock) return sbBlock;
+        const revision = ctx.currentRevision?.();
         const res = await runShellAsync(args.command, cwd, {
           timeoutMs: 120000,
           maxBuffer: 10 * 1024 * 1024,
           signal: ctx.signal,
           sandbox: ctx.sandbox,
           env: ctx.shellEnv
+        });
+        const kind = require('./task-state').shellCheckKind(args.command);
+        if (kind && ctx.recordTestResult) ctx.recordTestResult({
+          kind, revision, cwd, cmd: args.command.trim(),
+          ok: res.code === 0 && !res.timedOut && !res.aborted, summary: summarizeRunSummary(res)
         });
         if (ctx.checkpoints && typeof ctx.checkpoints.recordCommand === 'function') { try { ctx.checkpoints.recordCommand(args.command, cwd, res.code); } catch (e) { /* ignore */ } }
         if (res.aborted) return '❌ 命令已被用户中断。';
@@ -842,9 +848,10 @@ async function executeTool(name, args, ctx = {}) {
         if (!cmd) return `❌ 未在 ${cwd} 的 package.json 中识别到 build / compile / typecheck 脚本，也未传入 command。请用 run_shell 执行具体构建命令，或传入 command 参数。`;
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
+        const revision = ctx.currentRevision?.();
         const res = await runShellAsync(cmd, cwd, { timeoutMs: 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
         const outText = maskSecrets(formatRunResult('编译/构建', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ kind: 'build', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'run_tests': {
@@ -855,9 +862,10 @@ async function executeTool(name, args, ctx = {}) {
         if (!cmd) return `❌ 未在 ${cwd} 的 package.json 中识别到测试脚本，也未传入 command。请用 run_shell 执行测试命令，或传入 command 参数。`;
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
+        const revision = ctx.currentRevision?.();
         const res = await runShellAsync(cmd, cwd, { timeoutMs: 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
         const outText = maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ kind: 'test', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'read_image': {

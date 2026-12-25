@@ -1,11 +1,20 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.22.2** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.0** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![apicode 演示](docs/demo.gif)
+
+## v1.25.0 使用指南
+
+- 主任务、子任务和重试使用同一个模型。用 `/model` 手动切换，`/agents` 查看五种协作角色。
+- `/context` 查看上下文分项估算。只有显式标注的参考章节按需读取。
+- 失败的构建、测试和未完成待办会触发纠错。`-p` 在验收未通过时以非零状态退出。
+- `apicode bench --repo` 离线回放 50 个源码修复任务。加 `--live` 才调用选定模型并产生 API 费用。
+
+[验收、上下文与评测说明](docs/v1.25.md)
 
 ## 核心卖点
 

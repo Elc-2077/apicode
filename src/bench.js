@@ -47,14 +47,11 @@ async function runOfflineBench(opts = {}) {
       const names = syms.map(s => s.name);
       return names.includes('foo') && names.includes('Bar');
     });
-    await add('model-router: 四档路由与缓存 key', () => {
+    await add('prompt-cache: 同一前缀使用稳定 key', () => {
       const mr = require('./model-router');
-      const cfg = { routing: { enabled: true, simple: 's', default: 'd', complex: 'c' } };
-      const a = mr.routeModel({ prompt: '重构整个模块并做性能优化', config: cfg, currentModel: 'd' });
-      const b = mr.routeModel({ prompt: '你好', config: cfg, currentModel: 'd' });
       const k1 = mr.promptCacheKey({ systemPrompt: 'x', tools: [], rootDir: tmp });
       const k2 = mr.promptCacheKey({ systemPrompt: 'x', tools: [], rootDir: tmp });
-      return a.tier === 'complex' && a.model === 'c' && b.model === 's' && k1 === k2;
+      return !!k1 && k1 === k2;
     });
     await add('model-limits: 不限覆盖 + 服务商拒绝自动调低判定', () => {
       const ml = require('./model-limits');
@@ -145,7 +142,7 @@ async function runOfflineBench(opts = {}) {
       const args = sb.winAppContainerArgs('echo hi', { rootDir: 'C:/p', cwd: 'C:/p', nodeDir: 'C:/node', timeoutSec: 10 });
       return args.includes('-ProjectRoot') && args.includes('-Name') && !args.includes('-AllowNetwork') && sb.appContainerName('C:/p') === sb.appContainerName('C:/p');
     });
-    await add('marketplace: 仓库内置目录校验', () => {
+    if (fs.existsSync(path.join(__dirname, '..', 'scripts', 'validate-marketplace.js'))) await add('marketplace: 仓库内置目录校验', () => {
       const { spawnSync } = require('child_process');
       const r = spawnSync(process.execPath, [require('path').join(__dirname, '..', 'scripts', 'validate-marketplace.js')], { encoding: 'utf8' });
       return r.status === 0;
@@ -211,7 +208,7 @@ function formatBenchReport(r) {
   if (!r) return '';
   if (r.error) return `基准测试失败：${r.error}`;
   const lines = [];
-  lines.push(`apicode bench（${r.mode === 'live' ? '在线评测' : '离线自检'}）：${r.passed}/${r.total} 通过${r.ok ? ' ✅' : ' ❌'}`);
+  lines.push(`apicode bench（${r.mode === 'live' ? '在线评测' : r.mode === 'replay' ? '离线工具回放，无模型' : '离线自检'}）：${r.passed}/${r.total} 通过${r.ok ? ' ✅' : ' ❌'}`);
   for (const x of r.results || []) {
     const mark = x.ok ? '✔' : '✘';
     const extra = r.mode === 'live'

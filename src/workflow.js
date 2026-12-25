@@ -239,6 +239,7 @@ async function runWorkflow(spec, deps = {}) {
           allowedTools: Array.isArray(step.allowedTools) ? step.allowedTools : undefined,
           isolation: step.isolation
         });
+        if (/^❌/.test(String(output))) throw new Error(String(output));
         setStep(step.id, { id: step.id, type: step.type, status: 'ok', output: output == null ? '' : String(output), durationMs: Date.now() - t0 });
       } else if (step.type === 'fanout' || step.type === 'foreach') {
         if (typeof runSubagent !== 'function') throw new Error('当前环境不支持子 Agent（runSubagent 不可用）');
@@ -262,6 +263,7 @@ async function runWorkflow(spec, deps = {}) {
               allowedTools: Array.isArray(step.allowedTools) ? step.allowedTools : undefined,
               isolation: step.isolation
             });
+            if (/^❌/.test(String(out))) throw new Error(String(out));
             return { ok: true, item, index, output: out == null ? '' : String(out) };
           } catch (e) {
             return { ok: false, item, index, output: '', error: String(e && e.message || e) };

@@ -10,7 +10,7 @@
  * （纠偏提示仍生效，可用 config.familyCorrection = false 关闭）。
  */
 
-const FAMILY_IDS = /** @type {const} */ (['claude', 'gpt', 'deepseek', 'generic']);
+const FAMILY_IDS = /** @type {const} */ (['claude', 'gpt', 'deepseek', 'qwen', 'glm', 'kimi', 'generic']);
 
 /**
  * 从模型名 / 协议判断模型家族。
@@ -23,6 +23,9 @@ function classifyFamily(model, type) {
   const t = String(type || '').toLowerCase();
   if (/claude|anthropic|opus|sonnet|haiku/.test(name)) return 'claude';
   if (/deepseek/.test(name)) return 'deepseek';
+  if (/qwen|tongyi/.test(name)) return 'qwen';
+  if (/glm|zhipu/.test(name)) return 'glm';
+  if (/kimi|moonshot/.test(name)) return 'kimi';
   if (/gpt|chatgpt|codex|openai/.test(name)) return 'gpt';
   if (/(^|[/\-_])o[134](?=[\-_.]|$)/.test(name)) return 'gpt';
   // 模型名看不出家族时，按协议兜底：Anthropic 协议基本就是 Claude
@@ -70,6 +73,18 @@ const PROFILES = {
       toolLoop: '【自纠偏】相同参数调用 {name} 已连续重复 {count} 次，结果不会再变。请立即停止重复：检查参数是否正确，换一种做法或说明遇到的问题。',
       truncatedTools: '上一条回复因长度限制被截断，工具调用参数不完整已被丢弃。请重新发起该工具调用并精简参数；大文件请拆成多次较小的 edit_file / write_file 调用。'
     }
+  },
+  qwen: {
+    id: 'qwen', label: 'Qwen', loopLimit: 2,
+    prompt: '【模型调优 · Qwen】使用原生工具调用，不在正文中模拟调用。参数使用单个 JSON 对象，严格按类型传值。'
+  },
+  glm: {
+    id: 'glm', label: 'GLM', loopLimit: 2,
+    prompt: '【模型调优 · GLM】只使用已提供的工具。按依赖顺序执行写入和检查，每步核对返回状态再继续。'
+  },
+  kimi: {
+    id: 'kimi', label: 'Kimi', loopLimit: 3,
+    prompt: '【模型调优 · Kimi】长任务先索引相关文件，再按范围读取。保留原始需求并逐项核对改动与测试证据。'
   },
   generic: {
     id: 'generic',
@@ -150,11 +165,11 @@ function stableArgsKey(args) {
  * @param {any} args
  * @returns {{ count: number, repeated: boolean }}
  */
-function trackToolRepeat(agent, name, args) {
+function trackToolRepeat(agent, name, args, result = '') {
   const key = String(name || '') + '|' + stableArgsKey(args);
   const prev = agent && agent._toolCallRepeat;
-  if (prev && prev.key === key) prev.count = (Number(prev.count) || 0) + 1;
-  else if (agent) agent._toolCallRepeat = { key, count: 1 };
+  if (prev && prev.key === key && prev.result === result) prev.count = (Number(prev.count) || 0) + 1;
+  else if (agent) agent._toolCallRepeat = { key, result, count: 1 };
   const count = agent && agent._toolCallRepeat ? Number(agent._toolCallRepeat.count) || 1 : 1;
   const limit = getFamilyProfile(agent && agent.model, agent && agent.type).loopLimit || 3;
   return { count, repeated: count >= limit };

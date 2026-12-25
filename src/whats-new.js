@@ -36,6 +36,15 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.0',
+    title: '同模型协作与任务验收',
+    items: [
+      { tag: '验收', text: '分别跟踪构建和测试，未通过时 CLI 返回非零状态' },
+      { tag: '上下文', text: '/context 查看工具、项目规范和对话开销，自动去重长工具结果' },
+      { tag: '协作', text: '/agents 查看五种角色，按当前模型分工，bench --repo 离线回放 50 个任务' }
+    ]
+  },
+  {
     version: '1.22.2',
     title: '修复 Node 22 下的超时定时器提前退出',
     items: [

@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify package contents and versions
+        run: npm run release:check
+
       - name: Syntax check
         run: node --check bin/cli.js && node -e "const fs=require('fs');for(const d of ['src','src/tui']){for(const f of fs.readdirSync(d)){if(f.endsWith('.js'))require('child_process').execFileSync(process.execPath,['--check',d+'/'+f],{stdio:'inherit'})}}"
 
@@ -44,6 +47,11 @@ jobs:
         run: node bin/cli.js bench
         env:
           APICODE_NO_AUTO_UPDATE: '1'
+
+      - name: Repository tool replay
+        run: node bin/cli.js bench --repo
+        env:
+          APICODE_NO_AUTO_UPDATE: "1"
 
       - name: Run tests
         # 等价于 npm test；失败时额外输出 ::error:: annotation（失败用例名/位置/错误），便于定位
