@@ -7,7 +7,7 @@ const { newSessionId, makeTitle, saveSession, loadSession, listSessions, history
 const { listStyles, styleTag, DEFAULT_STYLE } = require('../styles');
 const { normalizeReasoningEffort, listReasoningLevels } = require('../reasoning');
 const { MODES, MODES_META, normalizeMode, listModes } = require('../modes');
-const { startAutoUpdate } = require('../updater');
+const { createUpdateMenu } = require('./update');
 const { fetchModelsForConfig } = require('../api');
 const { handleFixedCommand, DOCK_SLASH_COMMANDS, buildDockChoiceItems, reportDockSkillQueue } = require('./commands');
 const { applyStyleChoice, applyReasoningChoice, applyModeChoice, notifyStartupContext, bootMcpAsync } = require('./actions');
@@ -63,6 +63,7 @@ async function startDockREPL(config, engine) {
   let customCommands = [];
   try { customCommands = require('../commands').loadCustomCommands(process.cwd()).map(c => ({ cmd: c.command, desc: c.description })); } catch (e) { customCommands = []; }
   const ui = new REPLDockUI(config, {
+    onCleanup: () => updates.close(),
     commands: DOCK_SLASH_COMMANDS.concat(customCommands),
     fileCompletions: (q) => require('../tui/file-completion').listFiles(process.cwd(), q),
     todos: () => (typeof engine.getTodos === 'function' ? engine.getTodos() : []),
@@ -97,6 +98,8 @@ async function startDockREPL(config, engine) {
     }
   });
 
+  const updates = createUpdateMenu(ui, config, () => !!abortController || !!ui.busy);
+
   // 危险操作确认：浮层卡片（可点击按钮 / y n a s 键 / ←→ + Enter）
   const makeConfirm = (state) => async ({ name, preview }) => {
     if (state.allowAll) return true;
@@ -130,6 +133,7 @@ async function startDockREPL(config, engine) {
       applyStyleChoice(it.id, engine, ui, config);
       return true;
     },
+    pickUpdate: updates.open,
     pickThink: async () => {
       const cur = normalizeReasoningEffort(engine.getReasoningEffort ? engine.getReasoningEffort() : config.reasoningEffort);
       const levels = listReasoningLevels();
@@ -407,7 +411,7 @@ async function startDockREPL(config, engine) {
           else { ui.drawInputLine(); return; }
         }
       } catch (e) {
-        if (/^\/(history|resume)(?:\s|$)/i.test(userMessage)) { ui.showError(e.message); return; }
+        if (/^\/(history|resume|update)(?:\s|$)/i.test(userMessage)) { ui.showError(e.message); return; }
         const follow = await handleFixedCommand(userMessage, engine, ui, config, null, skillUi);
         if (typeof follow === 'string' && follow) userMessage = follow;
         else { ui.drawInputLine(); return; }
@@ -529,12 +533,6 @@ async function startDockREPL(config, engine) {
   notifyStartupContext(engine, ui);
   bootMcpAsync(engine, ui);
 
-  // 启动后异步检查更新，发现新版本只提示用户手动更新（不静默下载/安装）
-  startAutoUpdate({
-    currentVersion: require('../../package.json').version,
-    enabled: config.autoUpdate !== false,
-    autoInstall: config.autoUpdateInstall === true,
-    notify: (msg) => { try { ui.showInfo(msg); } catch (e) { /* ignore */ } }
-  });
+  updates.start();
 }
 module.exports = { startDockREPL };

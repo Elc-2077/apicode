@@ -1,13 +1,7 @@
 /**
- * 检查更新（默认只提示，不静默安装）
- *
- * 流程：
- *  1. 启动后异步读取 npm registry 上 api-code-cli 的最新版本（不阻塞界面）；
- *  2. 比较版本号，发现更高版本时只提示「运行 apicode update 手动更新」，绝不后台下载或安装；
- *  3. 显式传入 autoInstall: true（例如 `apicode update`）时才下载 tarball、校验 SRI / provenance 后安装；
- *  4. 检查结果写入 ~/.api-usage-tracker/update-state.json，默认 24 小时内不重复检查；
- *  5. 可用环境变量 APICODE_NO_AUTO_UPDATE=1 或 config.json 的 autoUpdate=false 关闭检查；
- *     可用 APICODE_UPDATE_REGISTRY 指定 registry。
+ * 默认只提示。交互会话复用本地缓存并定期检查 npm latest。
+ * 手动执行 apicode update 或显式开启自动安装时才下载、校验和安装。
+ * APICODE_NO_AUTO_UPDATE=1 或 autoUpdate=false 关闭后台检查。
  */
 
 const fs = require('fs');
@@ -19,7 +13,9 @@ const axios = require('axios');
 
 const PACKAGE_NAME = 'api-code-cli';
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
-const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const CHECK_INTERVAL_MS = 15 * 60 * 1000;
+const UPDATE_POLL_MS = 60 * 1000;
+const RELEASE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const INSTALL_TIMEOUT_MS = 180000;
 const INSTALL_LOCK_MS = 10 * 60 * 1000;
 
@@ -74,7 +70,7 @@ function saveUpdateState(state, file) {
 function shouldCheck(state, now, intervalMs) {
   const last = Number(state && state.lastCheckedAt) || 0;
   const interval = Number(intervalMs) > 0 ? Number(intervalMs) : CHECK_INTERVAL_MS;
-  if (!last) return true;
+  if (!last || last > now) return true;
   return (now - last) >= interval;
 }
 
@@ -86,6 +82,7 @@ async function fetchLatestVersion(opts = {}) {
   const url = `${registry}/${PACKAGE_NAME}/latest`;
   const res = await axiosImpl.get(url, {
     timeout,
+    signal: opts.signal,
     headers: { 'Cache-Control': 'no-cache' }
   });
   const version = res && res.data && res.data.version;
@@ -250,11 +247,12 @@ function installLatest(opts = {}) {
   });
 }
 
-/**
- * 检查更新。默认只提示用户手动更新（notify），不下载、不安装；
- * 仅当 opts.autoInstall === true 时才在后台下载校验并安装。
- * 所有外部依赖（fetchLatest/install/notify/now/stateFile）都可注入，方便测试。
- */
+function activeInstall(state, now) {
+  const age = now - Number(state.installingAt || 0);
+  return !!state.installing && age >= 0 && age < INSTALL_LOCK_MS;
+}
+
+// 手动更新和会话检查共用下载、校验和安装流程。
 async function checkAndAutoUpdate(opts = {}) {
   const currentVersion = opts.currentVersion || require('../package.json').version;
   const stateFile = opts.stateFile || defaultStatePath();
@@ -265,10 +263,15 @@ async function checkAndAutoUpdate(opts = {}) {
   if (disabled && !opts.force) return { skipped: true, reason: 'disabled' };
 
   const state = loadUpdateState(stateFile);
-  if (!opts.force && !shouldCheck(state, now, opts.intervalMs)) {
+  // 从手动提示切换为自动安装，或上次等待空闲时，重新核对最新版本再安装。
+  const retryDeferred = opts.autoInstall === true && state.latestVersion &&
+    compareVersions(state.latestVersion, currentVersion) > 0 && state.installedVersion !== state.latestVersion &&
+    (state.deferredVersion === state.latestVersion || state.notifiedVersion === state.latestVersion) &&
+    !state.lastError && !opts.isBusy?.();
+  if (!opts.force && !retryDeferred && !shouldCheck(state, now, opts.intervalMs)) {
     return { skipped: true, reason: 'throttled', state };
   }
-  if (!opts.force && state.installing && (now - Number(state.installingAt || 0)) < INSTALL_LOCK_MS) {
+  if (activeInstall(state, now)) {
     return { skipped: true, reason: 'installing', state };
   }
 
@@ -276,8 +279,14 @@ async function checkAndAutoUpdate(opts = {}) {
   try {
     latest = opts.fetchLatest
       ? await opts.fetchLatest()
-      : await fetchLatestVersion({ registry: opts.registry, timeout: opts.timeout });
+      : await fetchLatestVersion({ registry: opts.registry, timeout: opts.timeout, signal: opts.signal });
+    if (typeof latest !== 'string' || !RELEASE_VERSION.test(latest)) throw new Error('npm 版本号无效');
   } catch (e) {
+    if (opts.signal?.aborted) return { skipped: true, reason: 'closed' };
+    const recent = loadUpdateState(stateFile);
+    if (activeInstall(recent, typeof opts.now === 'number' ? now : Date.now()) || recent.lastCheckedAt !== state.lastCheckedAt)
+      return { skipped: true, reason: 'concurrent', state: recent };
+    delete state.deferredVersion;
     state.lastCheckedAt = now;
     state.lastError = String((e && e.message) || e);
     saveUpdateState(state, stateFile);
@@ -285,6 +294,17 @@ async function checkAndAutoUpdate(opts = {}) {
     return { ok: false, error: state.lastError, state };
   }
 
+  if (opts.signal?.aborted) return { skipped: true, reason: 'closed' };
+  // 网络请求期间另一个窗口可能已经开始或完成了安装。
+  {
+    const recent = loadUpdateState(stateFile);
+    if (activeInstall(recent, typeof opts.now === 'number' ? now : Date.now()) ||
+        recent.lastCheckedAt !== state.lastCheckedAt)
+      return { skipped: true, reason: 'concurrent', state: recent };
+    Object.assign(state, recent);
+  }
+  delete state.deferredVersion;
+  delete state.failedInstallVersion;
   state.lastCheckedAt = now;
   state.latestVersion = latest;
   state.lastError = null;
@@ -294,9 +314,22 @@ async function checkAndAutoUpdate(opts = {}) {
     return { ok: true, latestVersion: latest, currentVersion, updateAvailable: false, updated: false, state };
   }
 
+  if ((!opts.force || opts.session) && state.installedVersion === latest) {
+    saveUpdateState(state, stateFile);
+    return { ok: true, latestVersion: latest, currentVersion, updateAvailable: true, updated: true, state };
+  }
+  const deferInstall = () => {
+    state.installing = false;
+    state.deferredVersion = latest;
+    saveUpdateState(state, stateFile);
+    return { ok: true, latestVersion: latest, currentVersion, updateAvailable: true, deferred: true, state };
+  };
+  if (opts.autoInstall === true && opts.isBusy?.()) return deferInstall();
+
   // 默认：只提示，不静默下载/安装（用户可运行 apicode update 手动更新）
   if (opts.autoInstall !== true) {
-    state.notifiedVersion = latest;
+    if (opts.session) delete state.notifiedVersion;
+    else state.notifiedVersion = latest;
     state.notifiedAt = now;
     saveUpdateState(state, stateFile);
     notify(`发现新版本 v${latest}（当前 v${currentVersion}），请运行 apicode update 手动更新`);
@@ -304,9 +337,11 @@ async function checkAndAutoUpdate(opts = {}) {
   }
 
   notify(`发现新版本 v${latest}（当前 v${currentVersion}），正在后台下载并校验更新…`);
+  delete state.notifiedVersion;
   state.installing = true;
   state.installingAt = now;
   saveUpdateState(state, stateFile);
+  opts.onInstalling?.(state);
 
   let res;
   try {
@@ -323,6 +358,7 @@ async function checkAndAutoUpdate(opts = {}) {
         state.provenanceReason = prov.reason || '';
         if (opts.requireProvenance && !prov.verified) throw new Error(`provenance 校验失败：${prov.reason}`);
       }
+      if (opts.signal?.aborted || opts.isBusy?.()) return deferInstall();
       res = opts.install ? await opts.install(latest) : await installLatest({ verifiedFile: dl.file, npmCommand: opts.npmCommand });
     }
   } catch (e) {
@@ -341,6 +377,7 @@ async function checkAndAutoUpdate(opts = {}) {
 
   const err = (res && res.error) || 'npm install 失败';
   state.lastError = err;
+  state.failedInstallVersion = latest;
   saveUpdateState(state, stateFile);
   notify(`自动更新到 v${latest} 失败：${err}；可手动运行 apicode update`);
   return { ok: false, latestVersion: latest, currentVersion, updateAvailable: true, updated: false, error: err, state };
@@ -358,7 +395,49 @@ function startAutoUpdate(opts = {}) {
   }
 }
 
+// 会话统计条直接读缓存。网络暂不可用时保留已知的新版本。
+function sessionUpdate(state, currentVersion, now = Date.now()) {
+  const version = state?.latestVersion;
+  if (typeof version !== 'string' || !RELEASE_VERSION.test(version) || compareVersions(version, currentVersion) <= 0) return null;
+  const status = state.installedVersion === version ? 'installed'
+    : activeInstall(state, now) ? 'installing'
+    : state.failedInstallVersion === version ? 'failed'
+    : state.deferredVersion === version ? 'deferred' : 'available';
+  return { version, status };
+}
+
+// 每分钟读取共享缓存，只有检查到期时才请求 npm。检查串行，关闭后不再刷新界面。
+function watchUpdates(opts = {}) {
+  if (opts.enabled === false || process.env.APICODE_NO_AUTO_UPDATE === '1') return () => {};
+  const currentVersion = opts.currentVersion || require('../package.json').version;
+  const controller = new AbortController();
+  let timer;
+  let previous = '';
+  const show = state => {
+    if (controller.signal.aborted) return;
+    const update = sessionUpdate(state, currentVersion);
+    if (opts.autoInstall !== true && ['deferred', 'failed'].includes(update?.status)) update.status = 'available';
+    const key = update ? update.version + ':' + update.status : '';
+    if (key === previous) return;
+    previous = key;
+    try { opts.onChange?.(update); } catch (_) { /* 界面关闭不影响安装状态 */ }
+  };
+  async function check() {
+    if (controller.signal.aborted) return;
+    const result = await startAutoUpdate({ ...opts, currentVersion, signal: controller.signal, onInstalling: show });
+    if (controller.signal.aborted) return;
+    if (result.state) show(result.state);
+    timer = setTimeout(check, UPDATE_POLL_MS);
+    timer.unref?.();
+  }
+  show(loadUpdateState(opts.stateFile));
+  void check();
+  return () => { controller.abort(); clearTimeout(timer); };
+}
+
 module.exports = {
+  sessionUpdate,
+  watchUpdates,
   verifyProvenance,
   PACKAGE_NAME,
   DEFAULT_REGISTRY,

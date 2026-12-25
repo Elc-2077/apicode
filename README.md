@@ -1,13 +1,13 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.2** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.3** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![apicode 演示](docs/demo.gif)
 
-## v1.25.2 使用指南
+## v1.25.3 使用指南
 
 - 任务执行时用 `/progress` 看计划，用 `/steer 保留原有接口` 追加约束。普通输入排到下一轮，`/queue` 查看队列。
 - 在原项目目录用 `/history` 查看任务状态。中断后可继续执行、仅恢复会话或查看进度。恢复的队列默认暂停，用 `/queue run` 继续。
@@ -37,7 +37,7 @@ apicode -p "解释这个仓库的结构"    # 非交互模式，适合脚本 / C
 git diff | apicode -p "审查这些改动" --output-format json
 ```
 
-更新：`apicode update`（启动时只检查并提示新版本，不会静默安装；`APICODE_NO_AUTO_UPDATE=1` 可关闭检查）。
+交互会话启动时读取更新缓存，之后约每 15 分钟检查 npm 最新版本。有更新时，输入框下方的会话统计旁会显示橙色版本号。默认只提示。会话内输入 `/update`，用方向键选择检查版本、立即更新、仅提醒或自动更新，再按 Enter 确认。也可在终端执行 `apicode update` 手动更新，或用 `apicode autoupdate on` 开启空闲时自动安装。`apicode autoupdate off` 会恢复为只提示。`APICODE_NO_AUTO_UPDATE=1` 可关闭后台检查。
 
 配置与数据目录：`~/.apicode/`（`config.json` 等）。老用户已有 `~/.api-usage-tracker/` 时自动兼容继续读取，不会丢配置；运行 `apicode migrate-home` 可一键安全迁移（先复制校验，再把旧目录改名备份；`--dry-run` 预览）。也可用环境变量 `APICODE_HOME` 指定其他目录。
 
@@ -59,7 +59,8 @@ git diff | apicode -p "审查这些改动" --output-format json
 apicode doctor [--ping]      # 透明诊断：模型是否被换 / 思考量 / 缓存 / 首轮开销 / 沙箱·MCP·浏览器就绪
 apicode migrate-home         # 把旧数据目录安全迁移到 ~/.apicode（--dry-run 预览）
 apicode workflow run <name>  # 运行 .apicode/workflows 下的确定性工作流（list 查看）
-apicode update               # 更新到最新版本（校验 SRI / provenance 后安装）
+apicode update               # 手动更新，重启生效
+apicode autoupdate status    # 查看设置，使用 on 或 off 开关自动安装
 apicode -hub                 # 插件市场 Hub
 apicode pr-fix [PR编号]      # 自动修复失败的 CI 检查与 PR 评审意见
 apicode mcp-serve            # 作为 MCP Server 供其他客户端调用

@@ -317,7 +317,7 @@ function drawStatusRow(W, st, hits, t) {
 // ─────────────────────────── 会话统计条（固定在输入框下方） ───────────────────────────
 
 /**
- * 固定底部统计条：只显示本次会话累计的 token 与费用（灰色字体，无底色高亮）。
+ * 固定底部统计条：灰色显示本次会话的 token 与费用，橙色显示新版本。
  * 不再写入对话正文，也不会随对话滚动；切换会话 / /clear 后归零。
  */
 function drawStatsRow(W, st) {
@@ -329,6 +329,22 @@ function drawStatsRow(W, st) {
     ` 会话: ${tok} tokens `,
     ` tok ${tok} ($${cost}) `
   ];
+  if (s.update) {
+    const { version, status } = s.update;
+    const label = status === 'installed' ? `v${version} 已安装 · 重启生效`
+      : status === 'installing' ? `正在更新至 v${version}`
+      : status === 'failed' ? `v${version} 自动安装失败 · /update`
+      : status === 'deferred' ? `新版本 v${version} · 空闲时自动更新`
+      : `新版本 v${version} · /update`;
+    const short = status === 'installed' ? `v${version} 待重启`
+      : status === 'failed' ? `v${version} 安装失败`
+      : status === 'installing' ? `更新中 v${version}` : `新版本 v${version}`;
+    const compact = ` 会话: ${tok} `;
+    const formats = [[variants[0], label], [variants[0], short], [variants[1], label], [variants[1], short],
+      [compact, short], [compact, 'v' + version], ['', short], ['', 'v' + version]];
+    const [stats, notice] = formats.find(([left, right]) => visWidth(left + right) <= W) || ['', '新版本'];
+    return paint([{ t: stats, fg: PAL.dim }, { t: notice, fg: PAL.accent, bold: true }], W, PAL.bar);
+  }
   let text = variants[variants.length - 1];
   for (const v of variants) { if (visWidth(v) <= W) { text = v; break; } }
   if (visWidth(text) > W) text = clipPlain(text, W).text;
@@ -574,7 +590,8 @@ function drawEffort(W, st, hits, t) {
   // 档位轨道几何：每档一个等宽单元格，整体在框内居中
   const cellW = Math.max(4, Math.min(11, Math.floor(innerW / n)));
   const railW = cellW * n;
-  const railLeft = 3 + Math.max(0, Math.floor((innerW - railW) / 2)); // 1-based 起始列
+  const railPad = Math.max(0, Math.floor((innerW - railW) / 2));
+  const railLeft = 3 + railPad; // 1-based 起始列
 
   for (let r = stackStart; r < TOTAL; r++) {
     const row = topRow + r;
@@ -596,9 +613,11 @@ function drawEffort(W, st, hits, t) {
     if (r === 1) {
       // 档位轨道：选中档实心高亮（带呼吸），posAbs 缓动让光晕滑过相邻档位
       const segs = [{ t: '│', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
+      segs.push({ t: ' '.repeat(railPad), bg: base });
       for (let i = 0; i < n; i++) {
         const it = items[i] || {};
-        const label = String(it.name || it.label || it.id || '');
+        const label = e.kind === 'update' && cellW < 8
+          ? ['检查', '安装', '提醒', '自动'][i] : String(it.name || it.label || it.id || '');
         const dist = Math.abs(i - posAbs);
         const glow = st.animate ? easeOutCubic(Math.max(0, 1 - dist / 1.25)) : (i === sel ? 1 : 0);
         const isSel = i === sel;
@@ -618,8 +637,9 @@ function drawEffort(W, st, hits, t) {
           bg = mixHex(PAL.panel, PAL.cyan, 0.22);
           fg = PAL.cyan;
         }
-        const text = isSel ? centerLabel(label, cellW - 2) : centerLabel(label, cellW);
-        if (isSel) {
+        const padSelected = isSel && cellW >= visWidth(label) + 2;
+        const text = centerLabel(label, cellW - (padSelected ? 2 : 0));
+        if (padSelected) {
           segs.push({ t: ' ', bg, fg });
           segs.push({ t: text, bg, fg, bold });
           segs.push({ t: ' ', bg, fg });
@@ -635,7 +655,7 @@ function drawEffort(W, st, hits, t) {
           payload: i
         });
       }
-      segs.push({ t: ' ', bg: base }, { t: '│', fg: PAL.border, bg: base });
+      segs.push({ t: ' '.repeat(1 + Math.max(0, innerW - railW - railPad)), bg: base }, { t: '│', fg: PAL.border, bg: base });
       st.rows[row] = paint(segs, W, base);
       continue;
     }
@@ -643,8 +663,8 @@ function drawEffort(W, st, hits, t) {
     if (r === 2) {
       // 强度仪表：渐变填充条 + 当前档位 / 百分比
       const it = items[sel] || {};
-      const pct = Math.round(frac * 100);
-      const rightTxt = ` ${it.name || it.id || ''} ${pct}%`;
+      const value = e.kind === 'update' ? `${sel + 1}/${n}` : Math.round(frac * 100) + '%';
+      const rightTxt = `${it.name || it.id || ''} ${value}`;
       const rightW = visWidth(rightTxt);
       const barW = Math.max(4, Math.min(innerW - rightW - 2, Math.max(12, Math.floor(innerW * 0.56))));
       const filledF = gaugePos * barW;
@@ -662,33 +682,33 @@ function drawEffort(W, st, hits, t) {
       }
       segs.push({ t: '  ', bg: base });
       segs.push({ t: (it.name || it.id || '') + ' ', fg: hotColor, bg: base, bold: true });
-      segs.push({ t: pct + '%', fg: PAL.dim, bg: base });
-      segs.push({ t: ' ', bg: base }, { t: '│', fg: PAL.border, bg: base });
+      segs.push({ t: value, fg: PAL.dim, bg: base });
+      segs.push({ t: ' '.repeat(Math.max(1, innerW - barW - rightW - 1)), bg: base }, { t: '│', fg: PAL.border, bg: base });
       st.rows[row] = paint(segs, W, base);
       continue;
     }
 
     if (r === 3) {
       const it = items[sel] || {};
-      const desc = String(it.desc || '');
+      const desc = clipPlain(String(it.desc || ''), innerW - 2).text;
       st.rows[row] = paint([
         { t: '│', fg: PAL.border, bg: base },
         { t: ' ', bg: base },
         { t: '◆ ', fg: hotColor, bg: base, bold: true },
         { t: desc, fg: PAL.text, bg: base },
-        { t: ' ', bg: base },
+        { t: ' '.repeat(Math.max(1, innerW - visWidth(desc) - 1)), bg: base },
         { t: '│', fg: PAL.border, bg: base }
       ], W, base);
       continue;
     }
 
     if (r === 4) {
-      const hint = `←/→ 或 ↑/↓ 调节 · Enter 确认 · 1-${n} 直选 · Esc 取消 · 可点击`;
+      const hint = innerW < 58 ? `←/→ · Enter 确认 · 1-${n} · Esc 取消` : `←/→ 或 ↑/↓ ${e.kind === 'update' ? '选择' : '调节'} · Enter 确认 · 1-${n} 直选 · Esc 取消 · 可点击`;
       st.rows[row] = paint([
         { t: '│', fg: PAL.border, bg: base },
         { t: ' ', bg: base },
-        { t: hint, fg: PAL.faint, bg: base, dim: true },
-        { t: ' ', bg: base },
+        { t: clipPlain(hint, innerW).text, fg: PAL.faint, bg: base, dim: true },
+        { t: ' '.repeat(1 + Math.max(0, innerW - visWidth(hint))), bg: base },
         { t: '│', fg: PAL.border, bg: base }
       ], W, base);
       continue;

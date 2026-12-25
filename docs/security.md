@@ -23,4 +23,4 @@
 - **内联 diff 评审**：AI 修改文件后，会话界面直接显示彩色 diff 与每个 hunk 的 `[接受]` `[拒绝]` 按钮——拒绝立即从文件回退该块并保留其余已接受改动，再点接受可恢复；所有写文件工具仍会先备份原文件，可用 `/rollback` 整体回滚。
 - **密钥保护**：配置文件中的 API Key 以 AES-256-GCM（`enc:v1:`）加密存储；日志、trace、工具输出自动对 API Key / Token / Bearer 等做脱敏。
 - **自定义工具限制**：子 Agent 可用 frontmatter `tools` 限定可用工具集；`apply_patch` / `notebook_edit` / `browser_click` / `browser_type` / `browser_eval` / `computer_*` 均需确认。
-- **更新校验与静默更新开关**：启动时只检查版本并提示，不会后台静默下载 / 安装；手动执行 `apicode update` 时先下载 tarball 并做 SRI（sha512/sha256/sha1）完整性校验，校验失败绝不安装；`APICODE_NO_AUTO_UPDATE=1` 或 `autoUpdate: false` 可关闭启动检查。
+- **更新校验与静默更新开关**：交互期间默认只提示，在 `/update` 选择“自动更新”或显式开启 `apicode autoupdate on` 后才会在空闲时安装；手动执行 `apicode update` 时先下载 tarball 并做 SRI（sha512/sha256/sha1）完整性校验，校验失败绝不安装；`APICODE_NO_AUTO_UPDATE=1` 或 `autoUpdate: false` 可关闭后台检查。

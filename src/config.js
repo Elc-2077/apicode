@@ -50,6 +50,20 @@ function saveConfig(config) {
   }
 }
 
+// 更新设置只修改对应字段，保留已有密文。读取失败时拒绝覆盖原配置。
+function updatePreferences(action = 'status') {
+  const file = configPath();
+  const cfg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { apis: [] };
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('配置格式错误');
+  if (action !== 'status') {
+    if (!['on', 'off', 'notify'].includes(action)) throw new Error('无效的更新选项');
+    cfg.autoUpdateInstall = action === 'on';
+    if (action !== 'off') cfg.autoUpdate = true;
+    saveConfig(cfg);
+  }
+  return { autoUpdate: cfg.autoUpdate !== false, autoUpdateInstall: cfg.autoUpdateInstall === true };
+}
+
 // 添加API配置
 function addApi({ name, baseUrl, apiKey, type = 'openai', group }) {
   const config = loadConfig();
@@ -127,6 +141,7 @@ module.exports = {
   configPath,
   loadConfig,
   saveConfig,
+  updatePreferences,
   addApi,
   listApis,
   getApi,

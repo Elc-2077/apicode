@@ -1,6 +1,6 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.2** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.3** · [中文](README.md)
 
 In the default interactive terminal, use `/map login` to trace dependencies and `/progress` to inspect a plan. Enter queues a new turn. `/steer keep the public API` updates the active task. Use `/history` to inspect progress, restore a conversation or continue interrupted work. Resume queued turns separately with `/queue run`. Responsive checks report layout issues at three widths. Screenshots are opt-in and require a vision-capable model.
 
@@ -21,7 +21,7 @@ apicode -p "explain this repo"   # non-interactive mode for scripts / CI / pipes
 git diff | apicode -p "review these changes" --output-format json
 ```
 
-Update: `apicode update` (startup only checks and notifies — it never installs silently; set `APICODE_NO_AUTO_UPDATE=1` to disable the check). Config lives in `~/.api-usage-tracker/config.json`.
+Interactive sessions check npm about every 15 minutes. An orange version appears beside the session totals. In a session, type `/update` to check for updates, install now, or choose between notifications and automatic installation. In a terminal, run `apicode update` manually or opt into idle installation with `apicode autoupdate on`. Use `apicode autoupdate off` for notifications only, or `APICODE_NO_AUTO_UPDATE=1` to disable background checks. Config defaults to `~/.apicode/config.json`.
 
 ## Highlights
 

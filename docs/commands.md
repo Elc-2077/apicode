@@ -4,6 +4,7 @@
 
 | 命令 | 用途 |
 |---|---|
+| `/update` | 打开版本更新面板。方向键选择，Enter 确认，数字 1–4 或鼠标直接选择，Esc 取消 |
 | `/progress` | 查看任务阶段、计划调整、文件和待验证项 |
 | `/history [编号或会话 ID]` | 查看历史和任务状态。选中中断任务后可继续执行、仅恢复会话或查看进度 |
 | `/map [查询]` | 查看项目入口、模块、接口候选和测试，例如 `/map 登录` |
@@ -18,8 +19,11 @@
 # 启动交互式编程助手
 apicode
 
-# 更新到最新版本
-apicode update
+# 在系统终端执行，安装完成后重新启动 apicode
+apicode update               # 手动更新到 npm 最新版
+apicode autoupdate status    # 查看后台检查和自动安装设置
+apicode autoupdate on        # 开启后台检查和空闲时自动安装
+apicode autoupdate off       # 关闭自动安装，保留原有检查设置
 
 # 启动代理服务器（可选）
 apicode serve

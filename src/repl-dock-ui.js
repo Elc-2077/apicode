@@ -254,6 +254,7 @@ class REPLDockUI {
   cleanup() {
     if (this._cleaned) return;
     this._cleaned = true;
+    this.opts.onCleanup?.();
     this._suspended = false;
     if (this._timer) { clearInterval(this._timer); this._timer = null; }
     try { this.term.removeListener('key', this._onKey); } catch (e) { /* ignore */ }
@@ -814,10 +815,15 @@ class REPLDockUI {
   }
 
   /**
-   * 统计条已固定在输入框下方（dock-renderer.drawStatsRow），只显示本次会话累计的 token / 费用；
+   * 统计条已固定在输入框下方（dock-renderer.drawStatsRow），显示会话 token / 费用和可用更新；
    * 不再写入对话正文（不会随对话滚动），这里只触发重绘。
    */
   printStats() {
+    this._dirty = true;
+  }
+
+  setSessionUpdate(update) {
+    this.sessionUpdate = update;
     this._dirty = true;
   }
 
@@ -962,7 +968,7 @@ class REPLDockUI {
   /**
    * 思考强度 / 运行模式专用选择器（Claude Code CLI 风格浮层：档位轨道 + 仪表 + 说明）。
    * items: [{ id, name?, label?, desc? }]；currentId 为当前档位 id。
-   * meta 可选：{ kind:'mode', title:'运行模式', subtitle:'Agent Mode', icon:'◈' }，用于复用同一套动效渲染模式选择。
+   * meta 可选：{ kind:'mode' 或 'update', title:'运行模式', subtitle:'Agent Mode', icon:'◈' }，用于复用同一套动效渲染模式选择。
    * 键盘 ←/→/↑/↓/Home/End/Tab 调节、1-9 直选确认、Enter 确认、Esc 取消；鼠标悬停/点击/滚轮。
    * @returns {Promise<object|null>} 选中的 item；取消返回 null
    */
@@ -1346,6 +1352,7 @@ class REPLDockUI {
         mode: this.mode,
         sessionTokens: (s.totalTokens || 0).toLocaleString(),
         sessionCost: (s.cost || 0).toFixed(4),
+        update: this.sessionUpdate,
         scroll: this.scroll
       }
     };

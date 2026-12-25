@@ -38,8 +38,8 @@
 | `permissionMode` | 权限分级：`default` / `acceptEdits` / `plan` / `bypassPermissions` |
 | `toolProfile` | 工具配置档：`core`（默认，仅 9 个核心工具：read_file / list_dir / glob / grep / write_file / edit_file / run_shell / task / todo_write）或 `full`（全部内置工具）；也可用环境变量 `APICODE_TOOL_PROFILE` |
 | `enabledTools` | 在 core 档基础上按需启用的工具组或工具名，如 `["git", "web", "browser", "computer", "media", "code", "quality", "batch", "subagents", "memory"]`；MCP / 自定义插件工具始终可用 |
-| `autoUpdate` | 启动时检查更新并提示（默认 `true`，只提示不安装）；`false` 关闭检查 |
-| `autoUpdateInstall` | 设为 `true` 才允许后台自动下载并安装更新（默认 `false`，推荐用 `apicode update` 手动更新） |
+| `autoUpdate` | 交互会话约每 15 分钟检查 npm latest，默认 `true`。设为 `false` 或 `APICODE_NO_AUTO_UPDATE=1` 关闭后台检查和提示 |
+| `autoUpdateInstall` | 默认 `false`，仅提示。在 `/update` 面板选择“仅提醒”或“自动更新”会立即应用并保存。终端执行 `apicode autoupdate on` 开启空闲时自动安装，`off` 关闭，`status` 查看。新会话读取设置，安装后重启生效 |
 | `sandbox` | shell 沙箱：`off` / `soft` / `on` / `auto`（Linux bubblewrap、macOS seatbelt、Windows AppContainer 文件系统级隔离） |
 | `sandboxNetwork` | 沙箱是否允许网络（默认 `false`）：Linux bwrap 默认加 `--unshare-net`、macOS seatbelt 默认 `(deny network*)`、Windows AppContainer 不授予 internetClient；设为 `true` 放开 |
 | `sandboxFsIsolation` | 设为 `false` 时 Windows 退回仅 Job Object 沙箱（`win-job`，不做文件系统隔离）；默认 `true` |

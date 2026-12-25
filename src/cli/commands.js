@@ -33,6 +33,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.cyan('\n可用命令:'));
       ui.print(chalk.gray('  /map [查询] · /progress · /queue [run|clear] · /steer 追加要求'));
       ui.print(chalk.gray('  /help   - 显示帮助'));
+      ui.print(chalk.gray('  /update - 检查版本、立即更新或选择仅提醒和自动更新'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
       ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / xhigh；直接回车弹选择面板）'));
@@ -115,6 +116,11 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       }
       break;
     }
+
+    case '/update':
+      if (typeof skillUi.pickUpdate === 'function') await skillUi.pickUpdate();
+      else ui.showInfo('请在系统终端执行 apicode update，或用 apicode autoupdate on|off|status 管理自动安装');
+      break;
 
     case '/think':
     case '/reasoning': {
@@ -833,6 +839,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/help', desc: '显示帮助' },
   { cmd: '/clear', desc: '清空会话' },
   { cmd: '/model', desc: '查看/切换模型' },
+  { cmd: '/update', desc: '检查版本、立即更新、仅提醒或自动更新' },
   { cmd: '/think', desc: '调整思考强度（off/low/medium/high/xhigh）' },
   { cmd: '/mod', desc: '运行模式（default/auto/plan）' },
   { cmd: '/compact', desc: '压缩上下文为摘要（超过 726K 自动压缩）' },

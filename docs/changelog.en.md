@@ -1,3 +1,7 @@
+## v1.25.3
+
+Use `/update` in the interactive terminal to check, install or change update preferences. An orange version notice appears beside session totals. Automatic installation is opt-in.
+
 ## v1.25.2
 
 Use `/history` to inspect, restore or continue interrupted tasks. Removed the separate task recovery shortcut.

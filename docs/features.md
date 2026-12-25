@@ -67,7 +67,7 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 - **输出截断自动续写**：`finish_reason=length` / `stop_reason=max_tokens` 时自动续写（最多 3 次）并拼接正文；截断发生在工具调用参数上会丢弃不完整调用并继续。
 - **流式超时**：模型流式响应 120 秒无数据会自动中止并报错，不会永远卡在「思考中」。
 - **run_shell 异步执行**：命令运行期间界面不冻结，Esc 可中断并结束整个进程树；超时会返回明确原因。
-- **只提示、不静默安装的更新检查**：启动后异步检查最新版本，发现新版本只提示「运行 `apicode update` 手动更新」，不会在后台下载或安装任何东西；默认 24 小时检查一次，`config.json` 的 `autoUpdate: false` 或 `APICODE_NO_AUTO_UPDATE=1` 可关闭检查。`apicode update` 会下载 tarball、校验 SRI / provenance 后再安装；只有显式设置 `autoUpdateInstall: true` 才允许后台自动安装。
+- **会话更新提示** 进入交互会话时先显示缓存中的可用版本，约每 15 分钟查询 npm latest。新版本以橙色显示在会话统计旁，断网时保留已知提示。输入 `/update` 即可检查版本、立即安装或调整后台更新策略。也可用 `apicode update` 手动安装，`apicode autoupdate on` 启用空闲时自动安装，`apicode autoupdate off` 关闭自动安装。新设置在下次启动生效。`autoUpdate: false` 或 `APICODE_NO_AUTO_UPDATE=1` 可关闭后台检查。
 
 ## 开屏动画与对话衔接（参考 lusion.co）
 

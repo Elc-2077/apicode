@@ -57,6 +57,7 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
   apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）
   apicode update              检查并更新
+  apicode autoupdate [on|off|status]  开关或查看后台自动安装（默认关闭）
   apicode serve [--port N]    启动代理服务器
   apicode monitor             监控模式
   apicode --version           显示版本号
@@ -114,8 +115,27 @@ if (args[0] === '-hub' || args[0] === '--hub' || args[0] === 'hub') {
   }
 }
 
-// 缓存上一次 /model 拉取到的模型列表，供按编号切换
-
+// 在系统终端查看或切换自动安装，会话内使用 /update。
+if (args[0] === 'autoupdate') {
+  const action = args[1] || 'status';
+  if (args.length > 2 || !['on', 'off', 'status'].includes(action)) {
+    console.error('用法：apicode autoupdate [on|off|status]');
+    process.exitCode = 1;
+    return;
+  }
+  try {
+    const cfg = require('../src/config').updatePreferences(action);
+    if (action !== 'status') console.log('设置已保存，重新启动 apicode 后生效。');
+    const check = cfg.autoUpdate !== false && process.env.APICODE_NO_AUTO_UPDATE !== '1';
+    console.log('后台检查：' + (check ? '开启' : '关闭') +
+      ' · 自动安装：' + (cfg.autoUpdateInstall === true ? (check ? '开启' : '暂停') : '关闭') +
+      ' · 手动更新：apicode update');
+  } catch (e) {
+    console.error('更新设置失败：' + e.message);
+    process.exitCode = 1;
+  }
+  return;
+}
 
 // 如果是 update 命令，执行手动更新（下载 tarball → 校验 SRI / provenance → 安装）
 if (args[0] === 'update') {
@@ -128,7 +148,7 @@ if (args[0] === 'update') {
     notify: (msg) => console.log(chalk.gray(msg))
   }).then((r) => {
     if (r && r.skipped) {
-      console.log(chalk.green('✓ 已是最新版本！\n'));
+      console.log(chalk.yellow('另一个窗口正在更新，请稍后再试。\n'));
       process.exit(0);
     }
     if (r && r.ok && r.updated) {
@@ -242,7 +262,7 @@ async function startREPL() {
   config.mode = normalizeMode(savedCfg.mode);
   // 上下文自动压缩阈值（默认 726K，可在 config.json 用 compactThreshold 覆盖）
   if (savedCfg.compactThreshold) config.compactThreshold = savedCfg.compactThreshold;
-  // 启动时检查更新并提示（config.json 的 autoUpdate 字段，默认开启；只提示，不静默安装）
+  // 交互会话持续检查更新，默认只提示。
   // 显式设置 autoUpdateInstall=true 才允许后台自动下载安装（默认关闭）
   config.autoUpdate = savedCfg.autoUpdate !== false;
   config.autoUpdateInstall = savedCfg.autoUpdateInstall === true;
@@ -316,7 +336,7 @@ async function startREPL() {
   notifyStartupContext(engine, ui);
   bootMcpAsync(engine, ui);
 
-  // 启动后异步检查更新，发现新版本只提示用户手动更新（不静默下载/安装）
+  // 非 TTY 模式仅在启动时检查一次。
   startAutoUpdate({
     currentVersion: require('../package.json').version,
     enabled: config.autoUpdate !== false,

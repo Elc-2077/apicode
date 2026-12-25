@@ -36,6 +36,14 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.3',
+    title: '会话内更新',
+    items: [
+      { tag: '更新', text: '/update 打开版本面板，方向键选择，Enter 确认' },
+      { tag: '提醒', text: '会话统计旁用橙色显示新版，默认仅提醒，可选择空闲时自动安装' }
+    ]
+  },
+  {
     version: '1.25.2',
     title: '统一会话恢复入口',
     items: [
