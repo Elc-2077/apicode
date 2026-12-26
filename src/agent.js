@@ -951,31 +951,36 @@ class Agent {
       if (check.ok) res.verification={ok:true,reasons:[],requirements:check.requirements};
     }
     if (res.stopped || res.budgetExceeded || hooks.signal?.aborted) {
-      res.verification = { ok: false, reasons: [res.budgetExceeded ? '已达到费用上限' : this._recovery?.stopped ? '工具循环没有进展，已暂停' : '任务提前停止'] };
+      res.verification = { ok: false, status: 'stopped', reasons: [res.budgetExceeded ? '已达到费用上限' : this._recovery?.stopped ? '工具循环没有进展，已暂停' : '任务提前停止'] };
     }
     if (check && !check.ok) {
-      res.verification = { ok: false, reasons: [...(res.verification?.reasons || []), ...check.reasons] };
+      const status = check.status === 'unverified' && res.verification?.status === 'stopped' ? 'stopped' : check.status || 'failed';
+      res.verification = { ok: false, status, reasons: [...(res.verification?.reasons || []), ...check.reasons] };
       if (check.requirements) res.verification.requirements = check.requirements;
       if (check.unsupported) {
         res.verification.unsupported=true;
         res.content = check.warning;
       }
-      else if (check.warning && !res.content.includes(check.warning) && !this.taskState?.declined)
+      else if (check.warning && !res.content.includes(check.warning))
         res.content += '\n\n' + check.warning;
-      if (hooks.onNotice) hooks.onNotice('\n' + check.warning + '\n');
+      if (check.warning) hooks.onNotice?.('\n' + check.warning + '\n', { verification: true });
     }
-    if (check && this.taskState?.changedFiles.some(require('./task-state').isCodeFile) &&
+    if (check?.ok && this.taskState?.changedFiles.some(require('./task-state').isCodeFile) &&
         !this.taskState.tests.passed.some(x=>x.revision===this.taskState.revision && x.evidence!==false) &&
         !this.taskState.tests.failed.length && !/未(?:能|运行|执行|进行|做|跑).{0,8}测试|无法(?:运行|执行|测试)|tests? (?:were )?not run/i.test(res.content||'')) {
       const why=this.taskState.evidence?.omitTests ? '按要求跳过' :
         this.taskState.declined ? '操作被拒绝或取消' : '本轮没有可核实的测试结果';
-      const note='⚠️ '+why+'，当前改动未通过测试验证，功能和回归风险仍需确认。';
+      const note='测试提示 · '+why+'，当前改动的回归风险仍需确认。';
       res.content=(res.content||'')+'\n\n'+note;
-      hooks.onNotice?.('\n'+note+'\n');
+      hooks.onNotice?.('\n'+note+'\n', { verification: true });
     }
-    if (this.taskState) this.taskState.closed = res.verification?.ok !== false;
+    if (this.taskState) {
+      this.taskState.closed = res.verification?.ok !== false && !this.taskState.uncertain?.length;
+      if (res.verification?.status === 'pending') this.taskState.phase = '待核实';
+    }
     if (this.taskState?.plan) {
-      this.taskState.plan.phase = this.taskState.phase = res.verification?.ok === false ? '待恢复' : '完成';
+      this.taskState.plan.phase = this.taskState.phase = this.taskState.closed ? '完成' :
+        res.verification?.status === 'pending' ? '待核实' : res.verification?.status === 'unverified' ? '待验证' : '待恢复';
       if (this.taskState.closed && this.taskState.plan.nodes) {
         const review = this.taskState.plan.nodes.find(n => n.id === 'review');
         if (review) review.status = 'done';
@@ -1287,7 +1292,12 @@ class Agent {
 
   /** 验收闸门：返回 { nudge } / { warning } / null / { ok:true } */
   _checkAcceptanceGate(attempts, answer) {
-    if (!this.acceptanceGate || !this.taskState) return null;
+    if (!this.taskState) return null;
+    if (!this.acceptanceGate) {
+      if (!this.taskState.uncertain?.length) return null;
+      const reliability = require('./task-reliability');
+      return { ok: false, status: 'pending', reasons: [reliability.describe(this.taskState)], warning: reliability.pendingNotice(this.taskState) };
+    }
     try {
       return require('./task-state').evaluateAcceptance(this.taskState, {
         answer, attempts, maxNudges: this.acceptanceGateMaxNudges, pendingReviews: [...this.pendingReviews]

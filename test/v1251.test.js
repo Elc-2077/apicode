@@ -270,6 +270,7 @@ test('history resumes a stopped turn and leaves queued messages paused',async t 
       hooks.checkpoint();
       if (calls.length === 1) {
         hooks.onToolStart({name:'run_tests',args:{}});
+        hooks.onOperationStart(require('../src/task-reliability').operation('run_tests',{}));
         await ui.onSubmit('second');
         await ui.onSubmit('/queue /clear');
         ui.onAbort();
@@ -287,9 +288,9 @@ test('history resumes a stopped turn and leaves queued messages paused',async t 
   a.messages = [{role:'user',content:'other'}];
   picks.push(id,'inspect');
   await ui.onSubmit('/history');
-  assert.match(menus[0].find(item=>item.id === id).label,/已中断/);
+  assert.match(menus[0].find(item=>item.id === id).label,/待核实/);
   assert.deepEqual(menus[1].map(item=>item.id),['continue','restore','inspect']);
-  assert.match(output.join('\n'),/结果待确认.*run_tests/);
+  assert.match(output.join('\n'),/结果未知[\s\S]*run_tests #[0-9a-f]{8}/);
   assert.equal(a.messages[0].content,'other');
   picks.push('restore');
   await ui.onSubmit('/history '+id);
@@ -300,7 +301,7 @@ test('history resumes a stopped turn and leaves queued messages paused',async t 
   picks.push('continue');
   await ui.onSubmit('/history '+id);
   assert.equal(calls.length,2);
-  assert.match(calls[1],/状态未知.*run_tests/);
+  assert.match(calls[1],/结果未知[\s\S]*run_tests #[0-9a-f]{8}/);
   await ui.onSubmit('/queue run');
   assert.deepEqual(calls.slice(2),['second','/clear']);
 });

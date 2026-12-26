@@ -1,0 +1,282 @@
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { randomBytes } = require('node:crypto');
+const { ChatSession } = require('./chat-session');
+const { resolveCli } = require('./cli');
+
+const historyKey = 'apicode.chat.history.v1';
+function registerChat(context, vscode, showDiff) {
+  const {workspace,window,commands,Uri} = vscode;
+  const use = value => { context.subscriptions.push(value); return value; };
+  const folders = () => (workspace.workspaceFolders || []).filter(f=>f.uri.scheme==='file');
+  const config = () => workspace.getConfiguration('apicode');
+  const setting = () => config().inspect('cliPath')?.globalValue || '';
+  const remember = () => config().get('rememberChats',true) && !!context.storageUri;
+  const rootOf = editor => editor && workspace.getWorkspaceFolder(editor.document.uri)?.uri.fsPath;
+  const sameFile = (a,b) => {
+    const norm = file => {
+      try { file=fs.realpathSync.native(file); } catch {}
+      return process.platform==='win32' ? file.toLowerCase() : file;
+    };
+    return norm(a)===norm(b);
+  };
+  const dirty = file => workspace.textDocuments.some(doc=>doc.isDirty && doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,file));
+  const history = () => (context.workspaceState.get(historyKey,[]) || []).filter(item =>
+    item.root && folders().some(f=>f.uri.fsPath===item.root));
+  let view, session, timer, online=false, pendingFocus=false, choosing=false;
+  let shownSession, completed=0;
+  const post = data => {
+    if (online && view) void view.webview.postMessage(data).then(undefined,()=>{});
+  };
+  function update() {
+    if (timer) return;
+    timer=setTimeout(()=>{
+      timer=undefined;
+      if (!session || !online || !view?.visible) return;
+      const data=session.state();
+      // 流式更新时只发送新增或尚未完成的轮次，避免反复传输历史记录和工具输出。
+      const offset=shownSession===data.id ? completed : 0;
+      shownSession=data.id;
+      completed=data.turns.length-Number(data.busy);
+      if (offset) data.turns=data.turns.slice(offset);
+      post({type:'state',data,offset});
+      if (pendingFocus) { pendingFocus=false; post({type:'focus'}); }
+    },32);
+  }
+  async function save(item) {
+    if (!item || !remember() || !item.root) return;
+    try {
+      await context.workspaceState.update(historyKey,[item,...history().filter(x=>x.id!==item.id)].slice(0,12));
+    } catch { void window.showWarningMessage('Apicode 无法保存本次对话记录。'); }
+  }
+  function ensure() {
+    if (!workspace.isTrusted) throw Error('请先信任工作区。');
+    if (!session) {
+      const root = rootOf(window.activeTextEditor);
+      const empty = path.join(context.globalStorageUri.fsPath,'empty');
+      fs.mkdirSync(empty,{recursive:true});
+      session = new ChatSession({
+        root:folders().find(f=>f.uri.fsPath===root)?.uri.fsPath || folders()[0]?.uri.fsPath || '',
+        empty,setting,dirty,change:update,store:save
+      });
+    }
+    return session;
+  }
+  async function show() {
+    ensure();
+    pendingFocus=true;
+    await commands.executeCommand('apicode.chat.focus');
+    update();
+  }
+  function rejectBusy() {
+    if (!session?.active) return false;
+    void window.showInformationMessage('请先停止当前回复，或等它结束。');
+    return true;
+  }
+  function error(e) {
+    const message = e?.message || '当前操作未完成。';
+    if (session && online) { session.error=message; update(); }
+    else void window.showWarningMessage(message);
+  }
+  function attachment(editor,selected) {
+    if (!editor || (selected && editor.selection.isEmpty)) throw Error(selected ? '请先在编辑器中选中代码。' : '请先打开一个文本文件。');
+    const doc=editor.document;
+    if (!['file','untitled'].includes(doc.uri.scheme)) throw Error('请选择本地文件或未保存的文本。');
+    const selection=selected ? editor.selection : undefined;
+    const shown=doc.uri.scheme==='untitled' ? doc.fileName : workspace.asRelativePath(doc.uri,false);
+    const fname=path.isAbsolute(shown) ? path.basename(shown) : shown;
+    const last=selected ? selection.end.line+(selection.end.character===0 ? 0 : 1) : 0;
+    const suffix=selected ? ':'+(selection.start.line+1)+(last>selection.start.line+1 ? '-'+last : '') : '';
+    const length=selected ? doc.offsetAt(selection.end)-doc.offsetAt(selection.start) : doc.getText().length;
+    if (length>48000) throw Error('文本超过 48000 个字符，请只附加相关选区。');
+    return {key:doc.uri.toString()+suffix,label:fname+suffix,language:doc.languageId,content:doc.getText(selection)};
+  }
+  async function attach(kind) {
+    const s=ensure(), editor=window.activeTextEditor;
+    const id=s.id;
+    if (kind==='choose') {
+      const choices=[];
+      if (editor && !editor.selection.isEmpty) choices.push({label:'$(selection) 附加当前选区',kind:'selection'});
+      if (editor) choices.push({label:'$(file) 附加当前文件',description:path.basename(editor.document.fileName),kind:'file'});
+      choices.push({label:'$(folder-opened) 选择文本文件…',kind:'browse'});
+      kind=(await window.showQuickPick(choices,{placeHolder:'添加到下一条消息'}))?.kind;
+    }
+    if (!kind || id!==s.id) return false;
+    if (kind==='browse') {
+      const uris=await window.showOpenDialog({canSelectFolders:false,canSelectMany:false,openLabel:'添加到对话',
+        defaultUri:s.root ? Uri.file(s.root) : undefined,filters:undefined});
+      if (!uris?.[0] || id!==s.id) return false;
+      if (uris[0].scheme!=='file' || (await workspace.fs.stat(uris[0])).size>200000) throw Error('请选择较小的本地文本文件。');
+      const doc=await workspace.openTextDocument(uris[0]);
+      if (s.id!==id) return false;
+      if (doc.getText().includes('\u0000')) throw Error('这个文件不是纯文本。');
+      s.attach(attachment({document:doc},false));
+    } else s.attach(attachment(editor,kind==='selection'));
+    pendingFocus=true;
+    update();
+    return true;
+  }
+  async function pickModel() {
+    const s=ensure();
+    if (rejectBusy() || choosing) return;
+    if (!s.ready) { s.shutdown(); s.connect(); return; }
+    const id=s.id;
+    choosing=true;
+    try {
+      const selected=s.profiles.length===1 ? s.profiles[0] : await window.showQuickPick(
+        s.profiles.map(p=>({label:p.name,description:p.name===s.api?'当前 API':'',...p})),{placeHolder:'选择已配置的 API'});
+      if (!selected || s.active || s.id!==id) return;
+      const names=await window.withProgress({location:vscode.ProgressLocation.Window,title:'Apicode 正在获取模型'},
+        ()=>s.listModels(selected.name));
+      if (s.id!==id || s.active) return;
+      const list=[...new Set([s.api===selected.name?s.model:'',selected.model,...names].filter(Boolean))];
+      const choice=await window.showQuickPick([
+        ...list.map(n=>({label:n,description:selected.name===s.api && n===s.model?'当前模型':''})),
+        {label:'$(edit) 手动输入模型名称…',custom:true}
+      ],{placeHolder:selected.name+' · 仅对侧栏生效',matchOnDescription:true});
+      if (!choice) return;
+      const next=choice.custom ? (await window.showInputBox({title:'Apicode · 模型名称',prompt:'填写该 API 支持的模型 ID'}))?.trim() : choice.label;
+      if (!next || s.id!==id || s.active) return;
+      if (selected.name!==s.api && s.turns.length) {
+        const ok=await window.showWarningMessage('切换 API 将新建对话，不会把当前对话发送给新服务。',{modal:true},'切换并新建');
+        if (!ok || s.active || s.id!==id) return;
+        s.api=selected.name; s.model=next;
+        s.reset(s.root);
+      } else s.select(selected.name,next);
+      update();
+    } finally { choosing=false; }
+  }
+  async function pickRoot() {
+    if (rejectBusy()) return;
+    const s=ensure();
+    if (!folders().length) { await commands.executeCommand('vscode.openFolder');return; }
+    const choice=await window.showQuickPick(folders().map(f=>({label:f.name,description:f.uri.fsPath,root:f.uri.fsPath})),
+      {placeHolder:'选择工作目录，切换后新建对话'});
+    if (choice && choice.root!==s.root && !s.active) s.reset(choice.root);
+  }
+  async function pickHistory() {
+    if (rejectBusy()) return;
+    const s=ensure();
+    const list=history();
+    if (!list.length) {
+      void window.showInformationMessage(remember() ? '这个工作区还没有历史对话。' : '历史记录已关闭，或尚未打开工作区。');
+      return;
+    }
+    const choice=await window.showQuickPick([
+      ...list.map(item=>({label:item.title,description:path.basename(item.root)+' · '+new Date(item.when).toLocaleString(),item})),
+      {label:'$(trash) 清除本工作区历史记录',clear:true}
+    ],{placeHolder:'恢复文字对话，不会重新执行工具'});
+    if (!choice || s.active) return;
+    if (choice.clear) {
+      if (await window.showWarningMessage('清除本工作区保存的全部历史对话？',{modal:true},'清除历史')) {
+        await context.workspaceState.update(historyKey,undefined);
+        if (!s.active) s.reset(s.root);
+      }
+      return;
+    }
+    s.reset(choice.item.root,choice.item);
+    await show();
+  }
+  function reconnect() {
+    if (rejectBusy()) return;
+    const s=ensure();
+    if (!s.turns.length) { s.api=''; s.model=''; }
+    s.error='';
+    s.shutdown(); s.connect();
+  }
+  async function handle(m) {
+    if (!m || !workspace.isTrusted) return;
+    const s=ensure();
+    if (m.type==='ready') { online=true;shownSession=undefined;update();return; }
+    if (m.session!==s.id || !online) return;
+    switch (m.type) {
+      case 'send':
+        if (s.send(m.text)) post({type:'sent',session:s.id,text:m.text});
+        break;
+      case 'stop': s.stop();break;
+      case 'answer': s.answer(m.qid,m.answer);break;
+      case 'preview': {
+        const p=s.prompt;
+        if (!p?.change || p.qid!==m.qid || !p.target) return;
+        const file=path.basename(p.target);
+        return showDiff(p.qid,file,p.change.before,p.change.after,'Apicode · 待确认 · '+file);
+      }
+      case 'openChange': {
+        const turn=s.turns.find(t=>t.id===m.turn);
+        const changed=turn?.tools.flatMap(t=>t.files || []);
+        if (!s.root || !changed?.includes(m.file) || typeof m.file!=='string') return;
+        const file=path.resolve(s.root,m.file);
+        const relative=path.relative(fs.realpathSync(s.root),fs.realpathSync(file));
+        if (!relative || path.isAbsolute(relative) || relative==='..' || relative.startsWith('..'+path.sep)) return;
+        await window.showTextDocument(Uri.file(file),{preview:true});
+        break;
+      }
+      case 'mode':
+        if (!s.active && s.root && ['agent','read'].includes(m.value)) { s.mode=m.value; update(); }
+        break;
+      case 'model': return pickModel();
+      case 'folder': return pickRoot();
+      case 'history': return pickHistory();
+      case 'new': if (!rejectBusy()) { s.reset(s.root); pendingFocus=true; }break;
+      case 'attach': return attach('choose');
+      case 'suggest':
+        if (['selection','file'].includes(m.kind) && !await attach(m.kind)) return;
+        post({type:'draft',text:({selection:'解释这段代码的关键逻辑和边界条件。',file:'审阅这个文件，按影响列出具体问题和修改建议。',
+          project:'请先阅读项目结构，说明它的入口、核心模块和本地启动方式。'})[m.kind] || ''});
+        break;
+      case 'remove':
+        s.attachments=s.attachments.filter(a=>a.id!==m.id); update();break;
+      case 'dismiss':s.error=''; update();break;
+      case 'retry':reconnect();break;
+      case 'settings':await commands.executeCommand('workbench.action.openSettings','apicode.cliPath');break;
+      case 'terminal': {
+        const cli=resolveCli(setting());
+        const terminal=window.createTerminal({name:'Apicode · 配置模型',shellPath:process.execPath,
+          shellArgs:[cli],cwd:s.root || s.options.empty,env:{ELECTRON_RUN_AS_NODE:'1',NODE_OPTIONS:null,NODE_PATH:null,APICODE_NO_AUTO_UPDATE:'1'}});
+        terminal.show();
+        break;
+      }
+      case 'copy': if (typeof m.text==='string') await vscode.env.clipboard.writeText(m.text.slice(0,500000));break;
+    }
+  }
+  const media=Uri.joinPath(context.extensionUri,'media');
+  use(window.registerWebviewViewProvider('apicode.chat',{
+    resolveWebviewView(next) {
+      view=next; online=false;
+      ensure();
+      const web=next.webview;
+      web.options={enableScripts:true,localResourceRoots:[media],enableCommandUris:false};
+      const nonce=randomBytes(20).toString('hex');
+      const resource=name=>web.asWebviewUri(Uri.joinPath(media,name)).toString();
+      const listener=web.onDidReceiveMessage(m=>{if(view===next) void handle(m).catch(error);});
+      next.onDidDispose(()=>{
+        listener.dispose();
+        if (view===next) { view=undefined;online=false; }
+      });
+      next.onDidChangeVisibility(()=>{if (next.visible) { shownSession=undefined; update(); }});
+      web.html=fs.readFileSync(path.join(context.extensionPath,'media','chat.html'),'utf8')
+        .replaceAll('{{nonce}}',nonce).replaceAll('{{source}}',web.cspSource)
+        .replace('{{css}}',resource('chat.css')).replace('{{js}}',resource('chat.js'));
+    }
+  },{webviewOptions:{retainContextWhenHidden:true}}));
+  const command=(name,fn)=>use(commands.registerCommand('apicode.'+name,async()=>{
+    try { await fn(); } catch(e) { error(e); }
+  }));
+  command('openChat',show);
+  command('newChat',async()=>{if (!rejectBusy()) {const s=ensure(); s.reset(s.root);await show();}});
+  command('history',pickHistory);
+  command('addSelection',async()=>{await attach('selection');await show();});
+  command('selectModel',async()=>{await show();await pickModel();});
+  use(workspace.onDidChangeWorkspaceFolders(()=>{
+    if (!session) return;
+    if (!folders().some(f=>f.uri.fsPath===session.root)) session.reset(folders()[0]?.uri.fsPath || '');
+  }));
+  use(workspace.onDidChangeConfiguration(e=>{
+    if (e.affectsConfiguration('apicode.rememberChats') && !remember()) void context.workspaceState.update(historyKey,undefined);
+    if (e.affectsConfiguration('apicode.cliPath') && session) { session.stop(false); reconnect(); }
+  }));
+  use({dispose(){clearTimeout(timer);session?.dispose();}});
+  return {state:()=>session?.state(),handle,history,isReady:()=>online};
+}
+module.exports={registerChat};

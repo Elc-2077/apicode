@@ -13,10 +13,15 @@ const code=process.argv[2] || (process.platform==='win32'
   ? path.join(process.env.LOCALAPPDATA,'Programs','Microsoft VS Code','Code.exe') : 'code');
 const output=path.join(base,'result.json');
 const settings=path.join(base,'data','User');
+const workspace=path.join(base,'workspace');
+fs.mkdirSync(workspace);
 fs.mkdirSync(settings,{recursive:true});
 fs.writeFileSync(path.join(settings,'settings.json'),JSON.stringify({
   'apicode.cliPath':path.join(root,'bin','cli.js'),
   'update.mode':'none','telemetry.telemetryLevel':'off','extensions.autoUpdate':false,
+  'extensions.ignoreRecommendations':true,'extensions.autoCheckUpdates':false,
+  'files.autoSave':'off','files.hotExit':'off','editor.detectIndentation':false,
+  'workbench.editor.enablePreview':false,'workbench.editor.languageDetection':false,
   'workbench.startupEditor':'none','security.workspace.trust.enabled':false
 }));
 console.log('VS Code · '+base);
@@ -25,7 +30,8 @@ const child=spawn(code,[
   '--disable-gpu','--disable-extensions','--disable-workspace-trust','--disable-updates',
   '--skip-release-notes','--skip-welcome','--disable-telemetry','--new-window',
   '--extensionDevelopmentPath='+path.join(root,'extensions','vscode'),
-  '--extensionTestsPath='+path.join(root,'extensions','vscode','test','integration.js')
+  '--extensionTestsPath='+path.join(root,'extensions','vscode','test','integration.js'),
+  workspace
 ],{env,stdio:'inherit',windowsHide:true,cwd:base});
 const timer=setTimeout(()=>{child.kill();console.error('VS Code 宿主测试超时');process.exitCode=1;},100000);
 child.once('error',err=>{console.error(err.message);process.exitCode=1;clearTimeout(timer);});

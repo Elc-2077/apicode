@@ -430,6 +430,15 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
     if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: info.name, args });
     const endSpan = agent.logger && agent.trace ? agent.logger.startSpan(agent.trace, 'tool.' + info.name, { tool: info.name }) : null;
     const callCtx = Object.assign({}, toolCtx, { _diffs: [] });
+    // 操作指纹对象按调用区分，并发的同名工具不会互相清除。
+    let operation;
+    callCtx.onOperationStart = () => {
+      if (operation) return;
+      const op = reliability.operation(info.name,args);
+      if (!op) return;
+      hooks.onOperationStart?.(op);
+      operation = op;
+    };
     let result;
     const correction = familyCorrectionEnabled(agent.config);
     if (info.parseError) {
@@ -453,6 +462,11 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
       } catch (e) {
         if (endSpan) endSpan({ status: 'error', error: String(e && e.message || e) });
         throw e;
+      } finally {
+        if (operation) {
+          reliability.settle(agent.taskState,operation,callCtx,result);
+          hooks.onOperationEnd?.(operation);
+        }
       }
     }
     // 用原始返回值识别循环，动态变化的次数和纠错提示不算新进展。
@@ -497,9 +511,9 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
       plan.adjustments = plan.adjustments.slice(-8);
       result += '\n请对照上面的错误定位组件并修复，编辑后将自动复测。';
     }
-    const diagnosis = reliability.observe(agent,info.name,args,rawResult,callCtx.skipped || callCtx.blocked);
+    const diagnosis = reliability.observe(agent,info.name,args,rawResult,callCtx.skipped || callCtx.blocked,callCtx.shellOutcome);
     if (diagnosis && typeof result === 'string') result += diagnosis;
-    const adjustment = require('./task-progress').observe(agent, info.name, result, args);
+    const adjustment = require('./task-progress').observe(agent, info.name, result, args, callCtx.shellOutcome);
     if (adjustment && typeof result === 'string') result += adjustment;
     if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: info.name, result, diffs: callCtx._diffs.length ? callCtx._diffs : undefined });
     return { call, info, result, reviewImages: callCtx.reviewImages || [] };

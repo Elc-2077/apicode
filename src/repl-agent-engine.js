@@ -375,6 +375,8 @@ class REPLAgentEngine {
         onReasoning: hooks.onReasoning,
         onNotice: hooks.onNotice,
         onToolStart: hooks.onToolStart,
+        onOperationStart: hooks.onOperationStart,
+        onOperationEnd: hooks.onOperationEnd,
         onToolResult: hooks.onToolResult,
         userGoal: userMessage, askUser: hooks.askUser, checkpoint: hooks.checkpoint, takeSteering: hooks.takeSteering, hasSteering: hooks.hasSteering,
         confirm: hooks.confirm,

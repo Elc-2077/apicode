@@ -106,6 +106,8 @@ function historyStatus(progress) {
   if (!progress) return '历史对话';
   const state = progress.state;
   if (state?.tests?.failed?.length || state?.builds?.failed?.length) return '验证失败';
+  if (state?.uncertain?.length || progress.operations?.length) return '待核实';
+  if (state?.phase === '待验证' || state?.phase === '待继续') return state.phase;
   if (progress.interrupted) return '已中断';
   return state?.plan?.phase === '完成' ? '已完成' : '对话';
 }

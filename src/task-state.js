@@ -198,7 +198,7 @@ function evaluateAcceptance(state, opts = {}) {
   const attempts = Math.max(0, Number(opts.attempts) || 0);
   const review = require('./task-evidence').assess(state, opts.answer);
   const reasons = [...review.reasons];
-  if (state.uncertain?.length) reasons.push(require('./task-reliability').describe(state));
+  const pendingNotice = require('./task-reliability').pendingNotice(state);
   const failed = [...state.tests.failed, ...state.builds.failed];
   const lastEditAt = Number(state.lastEditAt) || 0;
   const lastPassAt = Number(state.lastPassAt) || 0;
@@ -230,7 +230,7 @@ function evaluateAcceptance(state, opts = {}) {
   const pending = state.todos.filter(t => ['pending', 'in_progress'].includes(t.status));
   if (pending.length) reasons.push('未完成待办：' + pending.slice(0, 6).map(t => t.content.slice(0, 100)).join('、'));
   const report = review.rows.length ? { requirements: review.rows } : {};
-  if (!reasons.length) return { ok: true, reasons: [], ...report };
+  if (!reasons.length && !pendingNotice) return { ok: true, reasons: [], ...report };
   const cannotRetry = state.declined || state.uncertain?.length || /未(?:能|运行|执行|进行|做|跑).{0,8}测试|无法(?:运行|执行|测试)|(?:tests? (?:were )?not run|could not (?:run|test)|unable to (?:run|test))/i.test(opts.answer || '');
   if (attempts < maxNudges && !cannotRetry) {
     return {
@@ -238,7 +238,23 @@ function evaluateAcceptance(state, opts = {}) {
       nudge: `【验收闸门】${attempts ? '上次验证未解决，请先检查失败日志和相关改动，换一种修复策略，禁止原样重复无效操作。' : ''}还不能宣布完成：${reasons.join('；')}。请先核对每条需求，完成缺少的操作，重新验证。若确实无需修改，请解释原因。未运行测试须说明原因和风险。不得重复被拒绝的操作。`
     };
   }
-  return { ok: false, reasons, ...report, unsupported: review.unsupported, warning: `⚠️ 验收闸门：以下客观验收条件仍未满足——${reasons.join('；')}。本次任务未通过验收，缺少证据的结论不成立。` };
+  // 保留完整的机器可读原因和重放保护，终端只显示与本次状态有关的提示。
+  const status = failed.length || review.unsupported ? 'failed' : pendingNotice ? 'pending' : 'unverified';
+  const messages = [];
+  if (review.unsupported) messages.push('⚠️ 未通过验收 · ' + review.reasons.filter(r => r.startsWith('声称')).join('；') + '。');
+  if (failed.length) {
+    const kind = state.tests.failed.length ? (state.builds.failed.length ? '测试和构建' : '测试') : '构建';
+    messages.push('⚠️ ' + kind + '失败 · ' + failed.length + ' 项检查未通过。' + (pendingNotice ? '' : '输入 /progress 查看详情。'));
+  }
+  if (pendingNotice) {
+    reasons.push(require('./task-reliability').describe(state));
+    messages.push(pendingNotice);
+  }
+  if (status === 'unverified' && !(state.declined && /拒绝|取消|denied|declined|cancelled/i.test(opts.answer || ''))) {
+    const detail = reasons[0].replace(/。+$/, '');
+    messages.push('待验证 · ' + detail + '。' + (reasons.length > 1 ? '输入 /progress 查看详情。' : ''));
+  }
+  return { ok: false, status, reasons, ...report, unsupported: review.unsupported, warning: messages.join('\n') };
 }
 
 module.exports = {

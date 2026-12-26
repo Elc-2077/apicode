@@ -1,6 +1,10 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.6** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.7** · [English](README.en.md)
+
+## v1.25.7
+
+[VS Code 侧栏对话](extensions/vscode/README.md)支持引用选区、追问和逐项确认。Windows 沙箱避免向用户主目录递归授权。命令结果待核实时，用 `/progress` 查看详情。
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

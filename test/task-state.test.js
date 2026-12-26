@@ -60,7 +60,9 @@ test('task-state: 验收闸门 —— 失败 / 改动后未验证先提醒，多
   // 达到提醒上限 → 附加警告而不是继续循环
   const w = ts.evaluateAcceptance(s, { attempts: 2, maxNudges: 2 });
   assert.equal(w.nudge, undefined);
-  assert.ok(w.warning.includes('验收闸门'));
+  assert.equal(w.status, 'failed');
+  assert.match(w.warning, /测试失败/);
+  assert.doesNotMatch(w.warning, /待核实/);
   // 测试通过且之后没有新改动 → 放行
   ts.recordTestResult(s, { kind: 'test', ok: true, cmd: 'npm test', summary: '通过' });
   assert.equal(ts.evaluateAcceptance(s, { attempts: 0 }).ok, true);
@@ -110,9 +112,11 @@ test('task-state: runOpenAI 结束前触发验收闸门（先提醒继续，超�
   const notices = [];
   const res = await a.run('改文件并验证', { onNotice: n => notices.push(n) });
   assert.equal(calls, 3, '两次提醒 + 第三次带警告结束');
-  assert.ok(notices.some(n => n.includes('验收闸门')));
+  assert.equal(notices.filter(n => n.includes('待验证')).length, 1);
+  assert.ok(notices.every(n => !n.includes('验收闸门')));
   assert.ok(res.content.includes('已经全部完成。'));
-  assert.ok(res.content.includes('⚠️ 验收闸门'), '最终回答附带未验证警告');
+  assert.equal(res.verification.status, 'unverified');
+  assert.equal(res.content.split('待验证 · ').length, 2, '最终回答只附带一次未验证提示');
   // 历史里注入了两次提醒消息
   const gateMsgs = a.messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('验收闸门'));
   assert.equal(gateMsgs.length, 2);

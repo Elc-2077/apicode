@@ -32,6 +32,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
     case '/help':
       ui.print(chalk.cyan('\n可用命令:'));
       ui.print(chalk.gray('  /map [查询] · /progress · /queue [run|clear] · /steer 追加要求'));
+      ui.print(chalk.gray('  /resolve 序号 done|retry  - 核实操作是否生效，序号见 /progress'));
       ui.print(chalk.gray('  /help   - 显示帮助'));
       ui.print(chalk.gray('  /update - 检查版本、立即更新或选择仅提醒和自动更新'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
@@ -222,6 +223,12 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       const map = require('../repo-map').buildRepoMap(root);
       ui.print('项目地图 · ' + map.files.length + ' 个文件 · ' + map.edges.length + ' 条内部依赖');
       ui.print(require('../architecture').describe(map, parts.slice(1).join(' ')));
+      break;
+    }
+    case '/resolve': {
+      const [, number, decision] = command.trim().split(/\s+/);
+      try { ui.showInfo(require('../task-reliability').reconcile(engine.agent?.taskState, number, decision)); }
+      catch (e) { ui.showError(e.message); }
       break;
     }
     case '/progress': {

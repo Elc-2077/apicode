@@ -34,7 +34,9 @@ function describe(s) {
     lines.push((row.ok ? '已核对' : '待核对') + ' · ' + row.requirement + ' · ' +
       [...row.evidence, ...row.missing].slice(0,5).join('、'));
   }
-  if (!gate.ok && !s.closed) lines.push(...gate.reasons.map(r => '待处理 · ' + r));
+  const detail = require('./task-reliability').describe(s);
+  if (!gate.ok && !s.closed) lines.push(...gate.reasons.filter(r => r !== detail).map(r => '待处理 · ' + r));
+  if (detail) lines.push(detail);
   return lines.join('\n');
 }
 
@@ -67,16 +69,16 @@ function start(agent, text, hooks) {
   }
 }
 
-function observe(agent, name, result, args) {
+function observe(agent, name, result, args, shell) {
   const s = agent.taskState, p = s?.plan;
   if (s) {
     evidence.observe(s, name, result, args);
-    if (/^⛔.*(?:拒绝|取消|禁止)/.test(String(result))) s.declined = true;
+    if ((!shell && /^(?:⛔.*(?:拒绝|取消|禁止)|❌ 用户拒绝)/.test(String(result))) || shell?.aborted) s.declined = true;
   }
   if (!p) return '';
   p.steps++;
   let note = '';
-  const failed = /^(❌|⛔|⏱|命令退出码)/.test(String(result)) ||
+  const failed = shell ? (!shell.complete || shell.code !== 0) : /^(❌|⛔|⏱|命令退出码)/.test(String(result)) ||
     (checks.has(name) && /❌/.test(String(result)));
   if (name === 'todo_write' && !failed && s.todos.length) {
     const pending = s.todos.find(t => t.status === 'in_progress') || s.todos.find(t => t.status === 'pending');
@@ -88,7 +90,8 @@ function observe(agent, name, result, args) {
     if (name === 'browser_review' || name === 'browser_flow') note = '检查反馈的视口与元素，针对根因修改样式，再复查三个视口。';
     if (name === 'edit_file') note = '编辑未命中，重新读取目标文件并核对匹配范围，再做最小修改。';
     if (name === 'run_tests' || name === 'run_build') note = '定位第一处失败及相关调用方，修复后重跑原命令。';
-    if (/⛔|用户拒绝/.test(String(result))) note = '操作已被拒绝或暂停，遵守权限范围，不重复被拒绝的操作。';
+    if (shell && !shell.complete) note = shell.started ? '先核实命令的实际结果，避免重复执行。' : '命令尚未启动，请检查工作目录和沙箱环境。';
+    if (shell?.aborted || (!shell && /⛔|用户拒绝/.test(String(result)))) note = '操作已被拒绝或暂停，遵守权限范围，不重复被拒绝的操作。';
     if (p.adjustments.at(-1) !== note) p.adjustments.push(note);
     p.adjustments = p.adjustments.slice(-8);
   } else if (edit.has(name)) {

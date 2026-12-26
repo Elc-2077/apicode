@@ -19,8 +19,7 @@ async function startDockREPL(config, engine) {
   let abortController = null;
   const inFlight = new Set();
   const reliability = require('../task-reliability');
-  const operations = [];
-  function clearBatch() { inFlight.clear(); operations.length = 0; }
+  function clearBatch() { inFlight.clear(); }
   let savedMessages = null;
   let checkpointFailed = false;
   let interrupted = false;
@@ -47,12 +46,16 @@ async function startDockREPL(config, engine) {
     if (stable) savedMessages = engine.getMessages().slice();
     if (savedMessages) s.messages = savedMessages;
     const pending = {
-      queue: inbox.queue.slice(), steering: inbox.steering.slice(), inFlight: [...inFlight], operations: operations.slice(),
+      queue: inbox.queue.slice(), steering: inbox.steering.slice(),
+      inFlight: [...inFlight].map(op => op.name), operations: [...inFlight],
       interrupted: !!abortController || interrupted
     };
     // Reuse the latest stable fingerprints while a command is running. Results may still be changing.
-    if (!stable && s.progress) Object.assign(s.progress, pending);
-    else s.progress = progress.snapshot(engine.agent, pending);
+    if (!stable && s.progress) {
+      Object.assign(s.progress, pending);
+      // 操作结束时与在途表一起保存待核实记录，避免下一次请求之前退出时丢失保护。
+      if (s.progress.state) s.progress.state.uncertain = [...(engine.agent.taskState?.uncertain || [])];
+    } else s.progress = progress.snapshot(engine.agent, pending);
     if (!s.title) {
       const firstUser = s.display.find(d => d.role === 'user');
       s.title = makeTitle(firstUser ? firstUser.text : '');
@@ -248,8 +251,9 @@ async function startDockREPL(config, engine) {
         if (!choice) return;
         if (choice.id === 'inspect') {
           const ts = require('../task-state');
-          ui.print([full.title, progress.describe(ts.normalizeState(saved.state)),
-            saved.inFlight?.length ? '中断时结果待确认 · ' + saved.inFlight.join(', ') : '',
+          const state = ts.normalizeState(structuredClone(saved.state));
+          reliability.restore(state, saved);
+          ui.print([full.title, progress.describe(state),
             saved.queue?.length ? '待执行消息 · ' + saved.queue.length + ' 条' : '',
             ...(saved.steering || []).map(v => '用户追加 · ' + v)
           ].filter(Boolean).join('\n'));
@@ -434,6 +438,8 @@ async function startDockREPL(config, engine) {
     ui.setBusy(true, '思考中');
     const taskStartedAt = Date.now();
     let taskFailed = false;
+    let verificationStatus;
+    let unfinishedTools = 0;
     abortController = new AbortController();
     const myAbort = abortController;
     const sess = ensureSession();
@@ -446,7 +452,7 @@ async function startDockREPL(config, engine) {
     try {
       const res = await engine.sendMessage(userMessage, {
         signal: myAbort.signal,
-        checkpoint: () => { clearBatch(); persistSession(); },
+        checkpoint: () => { unfinishedTools = 0; persistSession(); },
         hasSteering: () => inbox.steering.length > 0,
         takeSteering: () => {
           const extra = inbox.take();
@@ -460,15 +466,24 @@ async function startDockREPL(config, engine) {
         }).finally(() => ui.setBusyLabel('思考中')),
         onText: (text) => { streamedAny = true; ui.stream(chalk.cyan(text)); },
         onReasoning: (text) => ui.streamReasoning(text),
-        onNotice: (text) => ui.stream(chalk.yellow(text)),
+        onNotice: (text, meta) => {
+          if (!meta?.verification || streamedAny) ui.stream(chalk.yellow(text));
+        },
         onToolStart: ({ id, name, args }) => {
-          inFlight.add(name);
-          const op = reliability.operation(name,args);
-          if (op) operations.push(op);
-          persistSession(false);
+          unfinishedTools++;
           ui.startTool({ id, name, args });
         },
-        onToolResult: ({ id, name, result, diffs }) => ui.endTool({ id, name, result, diffs }),
+        onOperationStart: op => {
+          inFlight.add(op);
+          persistSession(false);
+        },
+        onOperationEnd: op => {
+          if (inFlight.delete(op)) persistSession(false);
+        },
+        onToolResult: ({ id, name, result, diffs }) => {
+          unfinishedTools = Math.max(0, unfinishedTools - 1);
+          ui.endTool({ id, name, result, diffs });
+        },
         confirm: makeConfirm(confirmState),
         onComplete: (content, usage, sessionStats) => {
           if (!myAbort.signal.aborted) {
@@ -480,7 +495,7 @@ async function startDockREPL(config, engine) {
         }
       });
       taskFailed = res.verification?.ok === false;
-      if (taskFailed && !myAbort.signal.aborted) ui.showError('任务尚未完成。用 /history 查看进度或继续执行。');
+      verificationStatus = res.verification?.status;
       if (typeof res.content === 'string' && !assistantText) assistantText = res.content;
       // 兜底：模型没有流式输出任何正文就直接返回了结果（如步数上限/空响应），也要显示出来
       if (!streamedAny && typeof res.content === 'string' && res.content.trim() && !myAbort.signal.aborted) {
@@ -502,22 +517,29 @@ async function startDockREPL(config, engine) {
         inbox.queue.unshift(...inbox.take());
       }
       if (interrupted) inbox.paused = inbox.queue.length > 0;
-      if (!taskFailed && !myAbort.signal.aborted) clearBatch();
-      if (interrupted && engine.agent.taskState?.plan) engine.agent.taskState.phase = engine.agent.taskState.plan.phase = '待恢复';
-      if (interrupted && operations.length) {
-        for (const op of operations) reliability.remember(engine.agent.taskState,op);
-        const advice = reliability.describe(engine.agent.taskState);
-        if (advice) ui.showInfo(advice);
+      if (interrupted) {
+        for (const op of inFlight) reliability.remember(engine.agent.taskState,op);
+        const state = engine.agent.taskState;
+        if (state?.uncertain?.length && !verificationStatus) {
+          verificationStatus = 'pending';
+          ui.showInfo(reliability.pendingNotice(state));
+        }
+        if (state) {
+          state.closed = false;
+          state.phase = verificationStatus === 'pending' ? '待核实' : verificationStatus === 'unverified' ? '待验证' : '待恢复';
+          if (state.plan) state.plan.phase = state.phase;
+        }
       }
-      persistSession(!inFlight.size);
-      if (interrupted && inFlight.size && savedMessages) engine.loadMessages(savedMessages);
+      clearBatch();
+      if (interrupted && unfinishedTools && savedMessages) engine.loadMessages(savedMessages);
+      persistSession();
       confirmState.allowAll = false;
       ui.setBusy(false);
       const elapsedMs = Date.now() - taskStartedAt;
       if (myAbort.signal.aborted) {
         if (typeof ui.notifyDone === 'function') ui.notifyDone({ aborted: true });
       } else if (taskFailed) {
-        if (typeof ui.notifyDone === 'function') ui.notifyDone({ ok: false, elapsedMs });
+        if (typeof ui.notifyDone === 'function') ui.notifyDone({ ok: false, status: verificationStatus, elapsedMs });
       } else {
         // 类似 Claude Code 的完成行：✻ 完成 · 用时 Xs
         const secs = elapsedMs / 1000;

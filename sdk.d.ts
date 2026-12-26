@@ -20,7 +20,7 @@ export interface RequirementEvidence {
   evidence: string[];
   missing: string[];
 }
-export interface Verification { ok: boolean; reasons: string[]; requirements?: RequirementEvidence[]; unsupported?: boolean }
+export interface Verification { ok: boolean; status?: 'pending' | 'unverified' | 'failed' | 'stopped'; reasons: string[]; requirements?: RequirementEvidence[]; unsupported?: boolean }
 export interface RunResult { verification?: Verification; content: string; usage: Usage; sessionStats?: unknown; budgetExceeded?: boolean; [key: string]: unknown }
 export type StreamEvent =
   | { type: 'text'; text: string }

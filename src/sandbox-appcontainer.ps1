@@ -8,6 +8,9 @@
   [int]$MemoryMB = 0,
   [int]$ProcessLimit = 0,
   [int]$TimeoutSec = 0,
+  [int]$TimeoutMs = 0,
+  [switch]$WaitForStart,
+  [switch]$NoProjectGrant,
   [string]$NodeDir = ''
 )
 
@@ -24,11 +27,6 @@
 $ErrorActionPreference = 'Stop'
 
 if (-not $ProjectRoot) { $ProjectRoot = $WorkingDirectory }
-if (-not $TempDir) {
-  $safe = ($Name -replace '[^A-Za-z0-9._-]', '_')
-  $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("apicode-ac-" + $safe)
-}
-New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
 
 $typeCode = @"
 using System;
@@ -88,6 +86,25 @@ public static class ApicodeAppContainer {
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateJobObject(IntPtr job, uint code);
 
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process, uint code);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern uint GetFinalPathNameByHandleW(IntPtr file, StringBuilder path, uint length, uint flags);
+
+  // 授权前解析目录联接和短文件名。
+  public static string DirectoryPath(string path) {
+    SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
+    sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+    IntPtr h = CreateFileW(path, 0, 7, ref sa, 3, 0x02000000, IntPtr.Zero);
+    if (h == new IntPtr(-1)) throw new Exception("Cannot open directory: " + Marshal.GetLastWin32Error());
+    try {
+      StringBuilder buf = new StringBuilder(32768);
+      uint n = GetFinalPathNameByHandleW(h, buf, (uint)buf.Capacity, 0);
+      if (n == 0 || n >= buf.Capacity) throw new Exception("Cannot resolve directory");
+      string p = buf.ToString();
+      if (!p.StartsWith(@"\\?\") || p.StartsWith(@"\\?\UNC\")) throw new Exception("Expected a local path");
+      return p.Substring(4);
+    } finally { CloseHandle(h); }
+  }
+
   // 创建（或复用）AppContainer 配置文件，返回 SID 字符串
   public static string EnsureProfile(string name) {
     IntPtr sid;
@@ -109,7 +126,6 @@ public static class ApicodeAppContainer {
   }
 
   static IntPtr MakeJob(int memoryMB, int processLimit) {
-    if (memoryMB <= 0 && processLimit <= 0) return IntPtr.Zero;
     IntPtr job = CreateJobObject(IntPtr.Zero, null);
     if (job == IntPtr.Zero) throw new Exception("CreateJobObject failed");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
@@ -144,7 +160,7 @@ public static class ApicodeAppContainer {
     s.Flush();
   }
 
-  public static int Run(string app, string commandText, string cwd, string sidString, bool allowNetwork, int memoryMB, int processLimit, int timeoutSec) {
+  public static int Run(string app, string commandText, string cwd, string sidString, bool allowNetwork, int memoryMB, int processLimit, int timeoutMs, bool waitForStart) {
     // 1) SID
     IntPtr sid;
     if (!ConvertStringSidToSidW(sidString, out sid)) throw new Exception("ConvertStringSidToSidW failed: " + Marshal.GetLastWin32Error());
@@ -208,15 +224,27 @@ public static class ApicodeAppContainer {
       if (job != IntPtr.Zero) CloseHandle(job);
       throw new Exception("CreateProcessW(AppContainer) failed: " + lastErr);
     }
-    if (job != IntPtr.Zero) AssignProcessToJobObject(job, pi.hProcess);
-    ResumeThread(pi.hThread);
+    // 父进程完成运行记录后才放行。未收到 go 就退出时，挂起的命令不会执行。
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+      int error = Marshal.GetLastWin32Error();
+      TerminateProcess(pi.hProcess, 1);
+      throw new Exception("AssignProcessToJobObject failed: " + error);
+    }
+    if (waitForStart) {
+      WriteBytes(Console.OpenStandardError(), "APICODE_READY\n");
+      if (Console.ReadLine() != "go") { TerminateJobObject(job, 1); return 125; }
+    }
+    if (ResumeThread(pi.hThread) == 0xFFFFFFFF) {
+      TerminateJobObject(job, 1);
+      throw new Exception("ResumeThread failed");
+    }
     CloseHandle(pi.hThread);
     CloseHandle(inW);
 
     Task<string> outTask = Task.Run(delegate { return ReadAll(outR); });
     Task<string> errTask = Task.Run(delegate { return ReadAll(errR); });
 
-    uint waitMs = (timeoutSec > 0) ? (uint)(timeoutSec * 1000) : 0xFFFFFFFF;
+    uint waitMs = (timeoutMs > 0) ? (uint)timeoutMs : 0xFFFFFFFF;
     uint w = WaitForSingleObject(pi.hProcess, waitMs);
     bool timedOut = (w == 0x00000102); // WAIT_TIMEOUT
     if (timedOut) {
@@ -224,7 +252,8 @@ public static class ApicodeAppContainer {
       try { WaitForSingleObject(pi.hProcess, 2000); } catch {}
     }
     uint code = 0;
-    GetExitCodeProcess(pi.hProcess, out code);
+    if (!timedOut && (w != 0 || !GetExitCodeProcess(pi.hProcess, out code)))
+      throw new Exception("Cannot read command exit status");
     CloseHandle(pi.hProcess);
     if (job != IntPtr.Zero) { TerminateJobObject(job, 1); CloseHandle(job); }
 
@@ -235,9 +264,10 @@ public static class ApicodeAppContainer {
 
     Stream so = Console.OpenStandardOutput();
     Stream se = Console.OpenStandardError();
+    if (waitForStart) WriteBytes(se, timedOut ? "APICODE_TIMEOUT\n" : "APICODE_EXIT\n");
     WriteBytes(so, outText);
-    if (timedOut) WriteBytes(se, errText + "\napicode 沙箱：命令超时（" + timeoutSec + "s），已终止整个进程树\n");
-    else WriteBytes(se, errText);
+    WriteBytes(se, errText);
+    if (!waitForStart && timedOut) WriteBytes(se, "\napicode 沙箱：命令超时，已终止整个进程树\n");
 
     // 清理
     DeleteProcThreadAttributeList(attrList);
@@ -254,46 +284,78 @@ public static class ApicodeAppContainer {
 
 Add-Type -TypeDefinition $typeCode -Language CSharp
 
-# ── 跨进程互斥：多个沙箱同时初始化时，icacls /grant 是读-改-写，并发会互相覆盖 ACE，
-#    导致某个 AppContainer SID 丢失授权（沙箱内启动 node 报“拒绝访问”）。用命名 Mutex 串行化。
+# 不向用户主目录、系统目录、运行时和编辑器安装目录传播权限。
+function Test-ProtectedRoot([string]$dir) {
+  if ($dir -eq [IO.Path]::GetPathRoot($dir)) { return $true }
+  $prefix = $dir.TrimEnd('\') + '\'
+  $profileDir = [Environment]::GetFolderPath('UserProfile')
+  foreach ($path in @($profileDir, $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA, $env:PUBLIC,
+      $env:ProgramData, [IO.Path]::GetTempPath(), $NodeDir, (Join-Path $env:LOCALAPPDATA 'Programs'))) {
+    if ($path -and [IO.Directory]::Exists($path)) {
+      $p = [ApicodeAppContainer]::DirectoryPath($path)
+      if ($p -eq $dir -or $p.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+  }
+  foreach ($path in @($env:SystemRoot, $env:ProgramFiles, $env:ProgramW6432, ${env:ProgramFiles(x86)})) {
+    if ($path -and ($dir -eq $path -or $dir.StartsWith(($path + '\'), [StringComparison]::OrdinalIgnoreCase))) { return $true }
+  }
+  for ($p = [IO.DirectoryInfo]::new($dir); $p; $p = $p.Parent) {
+    if ([IO.File]::Exists((Join-Path $p.FullName 'Code.exe'))) { return $true }
+  }
+  return $false
+}
+
+$root = [ApicodeAppContainer]::DirectoryPath($ProjectRoot)
+$limited = $NoProjectGrant -or (Test-ProtectedRoot $root)
+# 老 SID 可能已被授予主目录或编辑器的权限，不能复用。
+if ($limited) { $Name += '.limited' } else { $Name += '.project' }
+if (-not $TempDir) {
+  $safe = ($Name -replace '[^A-Za-z0-9._-]', '_')
+  $TempDir = Join-Path ([IO.Path]::GetTempPath()) ("apicode-ac-" + $safe)
+}
+[void][IO.Directory]::CreateDirectory($TempDir)
+$resolvedTemp = [ApicodeAppContainer]::DirectoryPath($TempDir)
+if ($resolvedTemp -ne [IO.Path]::GetFullPath($TempDir).TrimEnd('\') -or (Test-ProtectedRoot $resolvedTemp)) {
+  throw 'Unsafe AppContainer temporary directory'
+}
+$TempDir = $resolvedTemp
+
+# 用实际 ACL 判断是否需要授权，避免重复触发子树权限传播。
+function Grant-Access([string]$path, [bool]$directory) {
+  $rights = [Security.AccessControl.FileSystemRights]::ReadAndExecute
+  if ($directory) { $rights = [Security.AccessControl.FileSystemRights]::Modify }
+  $item = if ($directory) { [IO.DirectoryInfo]::new($path) } else { [IO.FileInfo]::new($path) }
+  $acl = if ($PSVersionTable.PSVersion.Major -ge 6) { [IO.FileSystemAclExtensions]::GetAccessControl($item) } else { $item.GetAccessControl() }
+  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -ne 'Allow' -or ($rule.FileSystemRights -band $rights) -ne $rights) { continue }
+    if (([int]$rule.PropagationFlags -band 2) -ne 0) { continue }
+    if ($directory) {
+      if ($rule.IdentityReference.Value -eq $sid -and [int]$rule.InheritanceFlags -eq 3 -and [int]$rule.PropagationFlags -eq 0) { return }
+    } elseif ($rule.IdentityReference.Value -in @($sid, 'S-1-15-2-1')) { return }
+  }
+  $perm = if ($directory) { '(OI)(CI)M' } else { 'RX' }
+  $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+  & $icacls $path /grant ('*' + $sid + ':' + $perm) /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'AppContainer permission setup failed' }
+}
+
 $aclMutex = New-Object System.Threading.Mutex -ArgumentList $false, 'apicode-appcontainer-acl-setup'
 $aclLocked = $false
 try {
-  try { $aclLocked = $aclMutex.WaitOne(120000) } catch [System.Threading.AbandonedMutexException] { $aclLocked = $true }
-
+  try { $aclLocked = $aclMutex.WaitOne(8000) } catch [System.Threading.AbandonedMutexException] { $aclLocked = $true }
+  if (-not $aclLocked) { throw 'AppContainer setup busy' }
   $sid = [ApicodeAppContainer]::EnsureProfile($Name)
-
-  # ── ACL：只把项目根 + 专用临时目录授予该 AppContainer SID ──
-  $root = (Resolve-Path -LiteralPath $ProjectRoot).Path
-  $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
-
-  function Grant-Icacls([string]$path, [string]$perm) {
-    for ($attempt = 0; $attempt -lt 2; $attempt++) {
-      try {
-        & $icacls $path /grant "*${sid}:${perm}" /Q /C *> $null
-        if ($LASTEXITCODE -eq 0) { return $true }
-      } catch { }
+  if (-not $limited) { Grant-Access $root $true }
+  Grant-Access $TempDir $true
+  if ($NodeDir) {
+    $nodeExe = Join-Path $NodeDir 'node.exe'
+    if ([IO.File]::Exists($nodeExe) -and -not ([IO.File]::GetAttributes($nodeExe) -band [IO.FileAttributes]::ReparsePoint)) {
+      Grant-Access $nodeExe $false
+      if (($env:PATH -split ';') -notcontains $NodeDir) { $env:PATH = "$NodeDir;$env:PATH" }
     }
-    return $false
-  }
-
-  # 1) 项目根（含子目录 / 文件继承）：读 + 写
-  Grant-Icacls $root '(OI)(CI)M' | Out-Null
-  # 2) 临时目录：读 + 写
-  Grant-Icacls $TempDir '(OI)(CI)M' | Out-Null
-  # 3) 祖先目录不授予任何权限：AppContainer 令牌带 SeChangeNotifyPrivilege（绕过遍历检查），
-  #    只要目标目录本身授权即可；这样不会触碰用户主目录等大目录的 ACL（否则一次授权要几十秒）。
-
-  # 4) 系统目录（System32 / Program Files）默认已对 ALL APPLICATION PACKAGES 可读可执行，无需授权。
-  #    若 node 安装在用户目录下（如 nvm），由上层 Node 进程通过 -NodeDir 传入，补授予只读 + 执行。
-  if ($NodeDir -and (Test-Path -LiteralPath $NodeDir)) {
-    $nd = (Resolve-Path -LiteralPath $NodeDir).Path
-    Grant-Icacls $nd '(OI)(CI)RX' | Out-Null
-    # 确保 node 目录在 PATH 中，沙箱内直接调用 node 也能找到（CI runner 的 PATH 可能未包含）
-    if ($env:PATH -notlike "*$nd*") { $env:PATH = "$nd;$env:PATH" }
   }
 } finally {
-  if ($aclLocked) { try { $aclMutex.ReleaseMutex() } catch { } }
+  if ($aclLocked) { $aclMutex.ReleaseMutex() }
   $aclMutex.Dispose()
 }
 
@@ -306,5 +368,6 @@ $allowNet = $false
 if ($AllowNetwork) { $allowNet = $true }
 
 # 统一输出为 UTF-8，避免中文 Windows 下 GBK 输出在 Node 端乱码
-$code = [ApicodeAppContainer]::Run($app, $CommandText, (Resolve-Path -LiteralPath $WorkingDirectory).Path, $sid, $allowNet, $MemoryMB, $ProcessLimit, $TimeoutSec)
+if ($TimeoutSec -gt 0 -and ($TimeoutMs -le 0 -or $TimeoutSec * 1000 -lt $TimeoutMs)) { $TimeoutMs = $TimeoutSec * 1000 }
+$code = [ApicodeAppContainer]::Run($app, $CommandText, (Resolve-Path -LiteralPath $WorkingDirectory).Path, $sid, $allowNet, $MemoryMB, $ProcessLimit, $TimeoutMs, [bool]$WaitForStart)
 exit $code

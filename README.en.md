@@ -1,6 +1,10 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.6** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.7** · [中文](README.md)
+
+## New in 1.25.7
+
+[VS Code sidebar chat](extensions/vscode/README.md) supports selections, follow-ups and approvals. The Windows sandbox avoids recursive grants on the user profile. Use `/progress` to inspect commands with unknown outcomes.
 
 In the default interactive terminal, use `/map login` to trace dependencies and `/progress` to inspect a plan. Enter queues a new turn. `/steer keep the public API` updates the active task. Use `/history` to inspect progress, restore a conversation or continue interrupted work. Resume queued turns separately with `/queue run`. Responsive checks report layout issues at three widths. Screenshots are opt-in and require a vision-capable model.
 

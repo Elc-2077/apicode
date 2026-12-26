@@ -7,7 +7,7 @@ function key(name, args) {
   return crypto.createHash('sha256').update(name + '\n' + stableArgsKey(args)).digest('hex');
 }
 function external(name) {
-  return /^(?:run_shell|run_workflow|git_(?:commit|push|pull|merge|reset|checkout)|browser_(?:click|click_text|type|eval|flow|network)|computer_(?:click|key|type)|notebook_execute|worktree|task|parallel_tasks)$|^(?:mcp__|custom_)/.test(name);
+  return /^(?:run_shell|run_tests|run_build|run_workflow|git_(?:commit|push|pull|merge|reset|checkout)|browser_(?:click|click_text|type|eval|flow|network)|computer_(?:click|key|type)|notebook_execute|worktree|task|parallel_tasks)$|^(?:mcp__|custom_)/.test(name);
 }
 function operation(name,args) {
   if (!external(name)) return null;
@@ -25,29 +25,40 @@ function restore(s,saved) {
     if (!saved.operations?.some(op => op.name === name)) remember(s,operation(name));
   }
 }
+function pendingNotice(s) {
+  const list = s?.uncertain || [];
+  if (!list.length) return '';
+  const noun = list.every(op => /^run_(shell|tests|build)$/.test(op.name)) ? '条命令' : '项操作';
+  return '待核实 · ' + list.length + ' ' + noun + '的结果未知，未自动重试。输入 /progress 查看详情。';
+}
 function describe(s) {
   const list = (s?.uncertain || []).map((op,i) =>
     (i+1) + '. ' + op.name + (op.key ? ' #' + op.key.slice(0,8) : '') + ' · ' + new Date(op.at).toLocaleString());
   if (!list.length) return '';
-  return '以下外部操作结果未知，先核实。核实前不重新执行。\n' + list.join('\n') +
-    '\n核实后在终端输入 /resolve 序号 done（已生效）或 /resolve 序号 retry（确认未生效）。';
+  return '以下操作结果未知，核实前不会自动重试。\n' + list.join('\n') +
+    '\n确认已生效后输入 /resolve 1 done，确认未生效后输入 /resolve 1 retry。' +
+    (list.length > 1 ? '请将 1 换成对应序号。' : '') + 'retry 只解除限制，不会立即执行。';
 }
 function reconcile(s,number,decision) {
   const i = Number(number)-1;
   if (!Number.isInteger(i) || !s?.uncertain?.[i] || !['done','retry'].includes(decision))
     throw new Error('请先用 /progress 查看待核实操作，再输入 /resolve 序号 done 或 retry');
   const [op] = s.uncertain.splice(i,1);
+  if (!s.uncertain.length && (s.phase === '待核实' || s.phase === '恢复核对')) {
+    s.phase = '待继续';
+    if (s.plan) s.plan.phase = s.phase;
+  }
   if (decision === 'done') {
     s.confirmedOperations ||= [];
     s.confirmedOperations.push(op);
   }
-  const msg = op.name + (decision === 'done' ? ' 已核实生效，禁止重放。' : ' 已确认未生效，下次执行仍遵守原有授权。');
+  const msg = op.name + (decision === 'done' ? ' 已核实生效，禁止重放。' : ' 已确认未生效，未重新执行。下次执行仍遵守原有授权。');
   s.notes = [...(s.notes || []),msg].slice(-12);
   return msg;
 }
 function guard(s,name,args) {
   if (!s || !external(name)) return '';
-  if (s.uncertain?.length) return '⛔ 中断时的外部操作尚未核实，未重新执行。' + describe(s);
+  if (s.uncertain?.length) return '⛔ 已有操作尚未核实，未重新执行。请用 /progress 查看详情。';
   if (s.confirmedOperations?.some(op => op.name === name && (!op.key || op.key === key(name,args))))
     return '⛔ 相同操作已经核实生效，禁止重复执行。请检查现有结果。';
   return '';
@@ -69,12 +80,17 @@ const categories = [
   ['编译',/SyntaxError|TypeError|TS\d{4}|编译|构建失败/i,
     '读取第一条编译诊断附近的代码和调用方，修复类型或语法后重跑原命令。']
 ];
-function diagnose(name,output) {
+function diagnose(name,output,shell) {
+  if (shell?.complete && shell.code === 0) return null;
+  if (shell && !shell.started) return {
+    category:'未启动', detail:maskSecrets(String(output).split('\n')[0].slice(0,240)),
+    strategy:shell.aborted ? '遵守取消请求。' : '检查工作目录和沙箱环境，命令尚未执行。'
+  };
   const raw = String(output || '');
   if (!/^(❌|⛔|⏱|命令退出码|未执行)/.test(raw) &&
       !(/^(run_tests|run_build|browser_flow|browser_review)$/.test(name) && /❌/.test(raw))) return null;
   const body = raw.slice(0,12000);
-  const [category,pattern,strategy] = categories.find(x=>x[1].test(body)) ||
+  const [category,pattern,strategy] = categories.find(x=>(x[0] !== '超时' || !shell || shell.timedOut) && x[1].test(body)) ||
     ['执行失败', /error|失败|异常/i,'只读核对日志与前置条件，换用更小的可复现步骤，重跑原检查。'];
   const brief = body.split(/\n/).find(l=>pattern.test(l)) || body.split(/\n/)[0];
   const detail = maskSecrets(brief.trim().slice(0,240));
@@ -95,11 +111,19 @@ function blocked(agent,name,args) {
     return '⛔ 未重新执行，连续失败。请先更换方案。' + prior.strategy;
   return '';
 }
-function observe(agent,name,args,result,skipped) {
+// 只有通过权限检查且真正到达执行边界的操作才有 op。已返回退出码的命令不靠输出文本猜测状态。
+function settle(s,op,ctx,result) {
+  if (!op) return;
+  const shell = ctx.shellOutcome;
+  const unknown = shell ? shell.started && !shell.complete :
+    result === undefined || ctx.cancelled || ctx.timedOut || diagnose(op.name,result)?.category === '超时';
+  if (unknown) remember(s,op);
+}
+function observe(agent,name,args,result,skipped,shell) {
   const s = agent.taskState, state = agent._recovery;
   if (!state || !s) return '';
   const id = key(name,args);
-  const issue = diagnose(name,result);
+  const issue = diagnose(name,result,shell);
   const signature = id + ':' + s.revision + ':' + (issue ? issue.category : key('',String(result).slice(0,2400)));
   state.recent = [...state.recent.slice(-11),signature];
   let note = '';
@@ -111,7 +135,6 @@ function observe(agent,name,args,result,skipped) {
     s.failures = [...(s.failures || []).slice(-7),entry];
     note = '\n【' + issue.category + '】' + issue.detail + '\n' +
       (count>1 ? '相同操作已失败 ' + count + ' 次，切换策略。' : '') + issue.strategy;
-    if (issue.category === '超时') remember(s,operation(name,args));
   } else if (!issue) state.failures.delete(id);
   state.blocked = skipped ? state.blocked+1 : 0;
   const recent = state.recent;
@@ -137,11 +160,12 @@ async function invoke(agent,name,args,ctx,execute) {
   const limit = timeout || 180000;
   let timer, release;
   const stop = new Promise(resolve=>{release=resolve;});
-  const cancel = () => { ctrl.abort(); release('⛔ 已中断 ' + name); };
+  const cancel = () => { ctx.cancelled = true; ctrl.abort(); release('⛔ 已中断 ' + name); };
   if (parent?.aborted) return '⛔ 已中断 ' + name;
   parent?.addEventListener('abort',cancel,{once:true});
   const arm = () => {
     timer = setTimeout(()=>{
+      ctx.timedOut = true;
       ctrl.abort();
       release('⏱ ' + name + ' 超时（' + limit + 'ms），已请求取消，尚未确认结果。');
     },limit);
@@ -157,4 +181,4 @@ async function invoke(agent,name,args,ctx,execute) {
   try { return await Promise.race([execute(name,args,ctx),stop]); }
   finally { clearTimeout(timer); parent?.removeEventListener('abort',cancel); }
 }
-module.exports = { operation, remember, restore, describe, reconcile, guard, diagnose, begin, blocked, observe, invoke };
+module.exports = { pendingNotice, settle, operation, remember, restore, describe, reconcile, guard, diagnose, begin, blocked, observe, invoke };

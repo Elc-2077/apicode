@@ -134,6 +134,16 @@ function detectSandboxTools(opts = {}) {
   return { kind: 'none', path: '', platform, reason: '当前平台没有可用的系统级沙箱' };
 }
 
+// Windows 的沙箱包装器由 runShellAsync 单独控制准备和运行阶段。
+// 直接 wrap() 的调用方不需要写入 stdin，保留旧接口。
+function windowsLimits(args, opts) {
+  if (Number(opts.memoryMB) > 0) args.push('-MemoryMB', String(Math.floor(Number(opts.memoryMB))));
+  if (Number(opts.processLimit) > 0) args.push('-ProcessLimit', String(Math.floor(Number(opts.processLimit))));
+  if (Number(opts.timeoutSec) > 0) args.push('-TimeoutSec', String(Math.floor(Number(opts.timeoutSec))));
+  if (opts.handshake) args.push('-WaitForStart', '-TimeoutMs', String(Math.ceil(opts.timeoutMs)));
+  return args;
+}
+
 /** 构造 Windows Job Object 沙箱的 PowerShell 参数（纯函数，便于测试） */
 function winJobArgs(command, opts = {}) {
   const script = opts.scriptPath || path.join(__dirname, 'sandbox-win.ps1');
@@ -142,10 +152,7 @@ function winJobArgs(command, opts = {}) {
     '-CommandText', String(command),
     '-WorkingDirectory', opts.cwd || opts.rootDir || process.cwd()
   ];
-  if (Number(opts.memoryMB) > 0) args.push('-MemoryMB', String(Math.floor(Number(opts.memoryMB))));
-  if (Number(opts.processLimit) > 0) args.push('-ProcessLimit', String(Math.floor(Number(opts.processLimit))));
-  if (Number(opts.timeoutSec) > 0) args.push('-TimeoutSec', String(Math.floor(Number(opts.timeoutSec))));
-  return args;
+  return windowsLimits(args, opts);
 }
 
 /** AppContainer 名称：按项目根哈希隔离，每个项目一个独立 SID */
@@ -153,6 +160,27 @@ function appContainerName(rootDir) {
   const abs = path.resolve(rootDir || process.cwd());
   const norm = process.platform === 'win32' ? abs.toLowerCase() : abs;
   return 'apicode.sandbox.' + crypto.createHash('sha1').update(norm).digest('hex').slice(0, 10);
+}
+
+// Electron 扩展宿主的 execPath 指向 Code.exe。它不属于命令所需的 Node 运行时。
+function windowsNodeDir(exe = process.execPath, electron = process.versions.electron) {
+  return exe && !electron && /^node\.exe$/i.test(path.win32.basename(exe)) ? path.win32.dirname(exe) : '';
+}
+
+function realDirectory(dir) {
+  try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); }
+}
+
+function protectedWindowsRoot(dir) {
+  const root = realDirectory(dir).toLowerCase();
+  if (root === path.parse(root).root) return true;
+  const ancestors = [os.homedir(), os.tmpdir(), process.env.USERPROFILE, process.env.APPDATA,
+    process.env.LOCALAPPDATA, process.env.ProgramData, process.env.PUBLIC, process.env.SystemRoot,
+    process.env.ProgramFiles, process.env['ProgramFiles(x86)'], path.dirname(process.execPath)];
+  return ancestors.filter(Boolean).some(p => {
+    const target = realDirectory(p).toLowerCase();
+    return target === root || target.startsWith(root + path.sep);
+  });
 }
 
 /** 构造 Windows AppContainer（文件系统级隔离）沙箱的 PowerShell 参数（纯函数，便于测试） */
@@ -167,13 +195,11 @@ function winAppContainerArgs(command, opts = {}) {
     '-Name', opts.name || appContainerName(root)
   ];
   if (opts.allowNetwork === true) args.push('-AllowNetwork');
-  const nodeDir = opts.nodeDir !== undefined ? opts.nodeDir : (process.execPath ? path.dirname(process.execPath) : '');
+  if (protectedWindowsRoot(root)) args.push('-NoProjectGrant');
+  const nodeDir = opts.nodeDir !== undefined ? opts.nodeDir : windowsNodeDir();
   if (nodeDir) args.push('-NodeDir', nodeDir);
   if (opts.tempDir) args.push('-TempDir', opts.tempDir);
-  if (Number(opts.memoryMB) > 0) args.push('-MemoryMB', String(Math.floor(Number(opts.memoryMB))));
-  if (Number(opts.processLimit) > 0) args.push('-ProcessLimit', String(Math.floor(Number(opts.processLimit))));
-  if (Number(opts.timeoutSec) > 0) args.push('-TimeoutSec', String(Math.floor(Number(opts.timeoutSec))));
-  return args;
+  return windowsLimits(args, opts);
 }
 
 /** 生成 macOS seatbelt profile：读不限，写仅限项目根与临时目录；默认禁止网络（allowNetwork=true 放开） */
@@ -233,7 +259,7 @@ function createSandbox(opts = {}) {
     mode,
     kind,
     reason: kind === 'none' ? '沙箱已关闭' : kind === 'soft' ? '使用软沙箱（环境变量清洗 + 危险命令模式检查）' : '使用系统级沙箱 ' + kind + (kind === 'win-job' ? '（Job Object：进程数/内存限制 + 进程树终止）' : kind === 'win-appcontainer' ? '（AppContainer：文件系统白名单' + (opts.allowNetwork === true ? '，允许网络' : '，无网络') + ' + Job Object 限制）' : ''),
-    wrap(command, cwd) {
+    wrap(command, cwd, run = {}) {
       const cmd = String(command);
       const work = cwd || rootDir;
       if (kind === 'bwrap') {
@@ -245,20 +271,23 @@ function createSandbox(opts = {}) {
         const profile = seatbeltProfile(rootDir, { allowNetwork: opts.allowNetwork === true, tmpDir: opts.tmpDir });
         return { command: opts.sandboxExecPath || '/usr/bin/sandbox-exec', args: ['-p', profile, '/bin/sh', '-c', cmd], shell: false, env, sandboxed: true };
       }
+      const handshake = run.handshake === true && Number(run.timeoutMs) > 0;
+      const limits = { memoryMB: opts.memoryMB, processLimit: opts.processLimit,
+        timeoutSec: opts.timeoutSec, handshake, timeoutMs: run.timeoutMs };
       if (kind === 'win-appcontainer') {
         const args = winAppContainerArgs(cmd, {
           cwd: work, rootDir, scriptPath: opts.winAppContainerScript,
           allowNetwork: opts.allowNetwork === true, nodeDir: opts.nodeDir, tempDir: opts.tempDir,
-          memoryMB: opts.memoryMB, processLimit: opts.processLimit, timeoutSec: opts.timeoutSec
+          ...limits
         });
-        return { command: opts.powershellPath || 'powershell.exe', args, shell: false, env, sandboxed: true };
+        return { command: opts.powershellPath || 'powershell.exe', args, shell: false, env, sandboxed: true, handshake };
       }
       if (kind === 'win-job') {
         const args = winJobArgs(cmd, {
           cwd: work, scriptPath: opts.winSandboxScript,
-          memoryMB: opts.memoryMB, processLimit: opts.processLimit, timeoutSec: opts.timeoutSec
+          ...limits
         });
-        return { command: opts.powershellPath || 'powershell.exe', args, shell: false, env, sandboxed: true };
+        return { command: opts.powershellPath || 'powershell.exe', args, shell: false, env, sandboxed: true, handshake };
       }
       // soft / none：仍是 shell 字符串
       return { command: cmd, args: null, shell: true, env, sandboxed: false };
@@ -266,4 +295,4 @@ function createSandbox(opts = {}) {
   };
 }
 
-module.exports = { createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, winAppContainerArgs, appContainerName, sanitizeEnv, isDangerousCommand, detectSandboxTools, probeSandboxTool, SECRET_ENV_RE, DANGEROUS_PATTERNS };
+module.exports = { windowsNodeDir, protectedWindowsRoot, createSandbox, bwrapArgs, seatbeltProfile, winJobArgs, winAppContainerArgs, appContainerName, sanitizeEnv, isDangerousCommand, detectSandboxTools, probeSandboxTool, SECRET_ENV_RE, DANGEROUS_PATTERNS };

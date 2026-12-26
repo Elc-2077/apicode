@@ -118,15 +118,24 @@ function activate(context) {
     provideTextDocumentContent:uri=>previews.get(uri.toString()) || ''
   }));
   use(workspace.onDidCloseTextDocument(d=>previews.delete(d.uri.toString())));
+  async function showDiff(id,file,before,after,title) {
+    const uri=side=>vscode.Uri.from({scheme:'apicode-review',path:'/'+id+'/'+side+'/'+file});
+    const left=uri('before'),right=uri('after');
+    previews.set(left.toString(),before);
+    previews.set(right.toString(),after);
+    try {
+      await commands.executeCommand('vscode.diff',left,right,title,{preview:true,viewColumn:vscode.ViewColumn.Beside});
+    } catch (e) {
+      previews.delete(left.toString());previews.delete(right.toString());
+      throw e;
+    }
+  }
+  const chat = require('./sidebar').registerChat(context,vscode,showDiff);
   command('preview',async (seq,id)=>{
     if (!active || active.serial!==seq) return;
     const h=active.review.items[id];
     if (!h) return;
-    const uri=side=>vscode.Uri.from({scheme:'apicode-review',path:'/'+seq+'/'+id+'/'+side});
-    const left=uri('before'),right=uri('after');
-    previews.set(left.toString(),h.before);
-    previews.set(right.toString(),h.after);
-    await commands.executeCommand('vscode.diff',left,right,'Apicode · 第 '+(id+1)+' 块',{preview:true,viewColumn:vscode.ViewColumn.Beside});
+    await showDiff(seq+'/'+id,'selection',h.before,h.after,'Apicode · 第 '+(id+1)+' 块');
   });
   for (const action of ['accept','reject','undo']) command(action,(seq,id)=>decide(action,seq,id));
   command('reviewEnd',seq=>{ if (typeof seq!=='number' || seq===active?.serial) end(); });
@@ -164,6 +173,6 @@ function activate(context) {
     finally { source.dispose(); request=undefined; }
   });
   use({dispose(){ request?.cancel(); previews.clear(); }});
-  if (context.extensionMode===vscode.ExtensionMode.Test) return {begin, state:()=>active};
+  if (context.extensionMode===vscode.ExtensionMode.Test) return {begin, state:()=>active, chat};
 }
 module.exports={ activate };

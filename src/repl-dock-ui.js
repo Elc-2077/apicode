@@ -906,6 +906,7 @@ class REPLDockUI {
     let text;
     if (mode === 'busy') text = `✳ apicode · ${label || '处理中'}…`;
     else if (mode === 'done') text = '✓ apicode · 任务完成';
+    else if (mode === 'attention') text = 'apicode · ' + label;
     else if (mode === 'error') text = '⚠ apicode · 已中断';
     else text = model ? `✳ apicode · ${model}` : '✳ apicode';
     this._titleText = text;
@@ -916,14 +917,15 @@ class REPLDockUI {
   notifyDone(opts = {}) {
     const ok = opts.ok !== false;
     const aborted = !!opts.aborted;
+    const attention = opts.status === 'pending' ? '结果待核实' : opts.status === 'unverified' ? '待验证' : '';
     if (aborted) { this._setTerminalTitle('error'); return; }
     if (this.config.notifyOnComplete === false || process.env.APICODE_NO_NOTIFY === '1') {
-      this._setTerminalTitle(ok ? 'idle' : 'error');
+      this._setTerminalTitle(attention ? 'attention' : ok ? 'idle' : 'error', attention);
       return;
     }
     const secs = Number(opts.elapsedMs) > 0 ? (Number(opts.elapsedMs) / 1000).toFixed(1) : '';
-    const msg = ok ? `apicode 任务已完成${secs ? ` · 用时 ${secs}s` : ''}` : 'apicode 任务出错，请查看终端';
-    this._setTerminalTitle(ok ? 'done' : 'error');
+    const msg = attention ? 'apicode ' + attention + '，输入 /progress 查看详情' : ok ? `apicode 任务已完成${secs ? ` · 用时 ${secs}s` : ''}` : 'apicode 任务出错，请查看终端';
+    this._setTerminalTitle(attention ? 'attention' : ok ? 'done' : 'error', attention);
     const safe = msg.replace(/[\x00-\x1f\x7f;]/g, ' ').slice(0, 160);
     try {
       this.out.write(`\x07\x1b]9;${safe}\x07\x1b]777;notify;apicode;${safe}\x07`);

@@ -10,7 +10,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { runShellAsync } = require('./shell-runner');
 const { findSkill, readSkillBody, isSkillRecordSafe, posixPath } = require('./skills');
 const { ensureBackup } = require('./backups');
 const { EXTRA_SCHEMAS, EXTRA_DANGEROUS, runExtraTool } = require('./tools-extra');
@@ -401,82 +401,30 @@ function previewFor(name, args, rootDir) {
   return JSON.stringify(args);
 }
 
-/**
- * 异步执行 shell 命令：不阻塞事件循环（界面可继续刷新/响应 Esc），
- * 超时或用户中断时杀掉整个进程树（Windows 用 taskkill /T /F）。
- */
-function runShellAsync(command, cwd, opts = {}) {
-  const timeoutMs = opts.timeoutMs || 120000;
-  const maxBuffer = opts.maxBuffer || 10 * 1024 * 1024;
-  return new Promise((resolve) => {
-    const isWin = process.platform === 'win32';
-    let child;
-    try {
-      let spawnCmd = command;
-      let spawnArgs = undefined;
-      let useShell = true;
-      let env = opts.env || process.env;
-      if (opts.sandbox && typeof opts.sandbox.wrap === 'function') {
-        const w = opts.sandbox.wrap(command, cwd);
-        if (w && w.refused) { resolve({ code: null, stdout: '', stderr: w.reason || '沙箱拒绝执行', error: w.reason || '沙箱拒绝执行' }); return; }
-        if (w) { spawnCmd = w.command; spawnArgs = w.args || undefined; useShell = w.shell !== false; if (w.env) env = w.env; }
-      }
-      child = spawn(spawnCmd, spawnArgs, { cwd, shell: useShell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
-    } catch (e) {
-      resolve({ code: null, stdout: '', stderr: '', error: e.message });
-      return;
-    }
-    let stdout = '';
-    let stderr = '';
-    let truncated = false;
-    let done = false;
-    let timedOut = false;
-    let aborted = false;
-    let timer = null;
-
-    const killTree = () => {
-      if (!child || child.killed || child.exitCode !== null) return;
-      if (isWin && child.pid) {
-        try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch (e) { /* ignore */ }
-      } else {
-        try { child.kill('SIGKILL'); } catch (e) { /* ignore */ }
-      }
-    };
-    const finish = (result) => {
-      if (done) return;
-      done = true;
-      if (timer) clearTimeout(timer);
-      if (opts.signal && typeof opts.signal.removeEventListener === 'function') opts.signal.removeEventListener('abort', onAbort);
-      resolve({ stdout, stderr, timedOut, aborted, timeoutMs, ...result });
-    };
-    const onAbort = () => { aborted = true; killTree(); };
-    const append = (which, chunk) => {
-      if (truncated) return;
-      const text = chunk.toString('utf-8');
-      const cur = which === 'stdout' ? stdout : stderr;
-      if (cur.length + text.length > maxBuffer) {
-        const room = Math.max(0, maxBuffer - cur.length);
-        if (which === 'stdout') stdout += text.slice(0, room); else stderr += text.slice(0, room);
-        truncated = true;
-        killTree();
-        return;
-      }
-      if (which === 'stdout') stdout += text; else stderr += text;
-    };
-    child.stdout.on('data', (c) => append('stdout', c));
-    child.stderr.on('data', (c) => append('stderr', c));
-    child.on('error', (e) => finish({ code: null, error: e.message }));
-    child.on('close', (code, signal) => {
-      if (truncated) { stdout += '\n... [输出过长，已截断]'; }
-      finish({ code, signal });
-    });
-    timer = setTimeout(() => { timedOut = true; killTree(); }, timeoutMs);
-    if (timer && typeof timer.unref === 'function') timer.unref();
-    if (opts.signal) {
-      if (opts.signal.aborted) onAbort();
-      else if (typeof opts.signal.addEventListener === 'function') opts.signal.addEventListener('abort', onAbort, { once: true });
-    }
+// 只传递执行状态。stdout/stderr 可能包含“超时”字样或密钥，不能作为是否启动的依据。
+async function runCommand(ctx, command, cwd, timeoutMs) {
+  const res = await runShellAsync(command, cwd, {
+    timeoutMs: ctx.toolTimeoutMs || timeoutMs,
+    signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv,
+    onStart: ctx.onOperationStart
   });
+  const { started, complete, timedOut, aborted, truncated, code } = res;
+  ctx.shellOutcome = { started, complete, timedOut, aborted, truncated, code };
+  return res;
+}
+
+function incompleteCommand(res) {
+  if (res.complete) return '';
+  if (!res.started) {
+    if (res.aborted) return '⛔ 已取消，命令尚未启动。';
+    if (res.timedOut) return '❌ 沙箱准备超时，命令尚未启动。请在具体项目目录中重试。';
+    return truncate('❌ 命令尚未启动。' + maskSecrets((res.error || res.stderr || '请检查工作目录和沙箱设置。').trim()));
+  }
+  const reason = res.aborted ? '⛔ 命令已中断' :
+    res.timedOut ? '⏱ 命令运行超过 ' + (res.timeoutMs / 1000) + ' 秒' :
+    res.truncated ? '❌ 命令输出过长，已停止收集' : '❌ 未收到命令退出状态';
+  const partial = maskSecrets((res.stdout + res.stderr).trim());
+  return truncate(reason + '，请核实执行结果。' + (partial ? '\n' + partial : ''));
 }
 
 // 显示帮助、空跑、伪造成功文本和零用例不能作为已执行验证的凭据。
@@ -546,6 +494,7 @@ async function executeTool(name, args, ctx = {}) {
     if (ctx.signal?.aborted) return '⛔ 已取消，未执行。';
     if (!ctx.mcp || typeof ctx.mcp.call !== 'function') return `❌ MCP 未初始化，无法调用 ${name}`;
     try {
+      ctx.onOperationStart?.();
       return truncate(String(await ctx.mcp.call(name, args)));
     } catch (e) {
       return `❌ 调用 MCP 工具 ${name} 出错: ${e && e.message ? e.message : e}`;
@@ -663,6 +612,7 @@ async function executeTool(name, args, ctx = {}) {
 
   let resultText;
   try {
+    if (!/^run_(shell|build|tests)$/.test(name)) ctx.onOperationStart?.();
     resultText = await (async () => {
     switch (name) {
       case 'read_file': {
@@ -835,24 +785,16 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(args.command, ctx);
         if (sbBlock) return sbBlock;
         const revision = ctx.currentRevision?.();
-        const res = await runShellAsync(args.command, cwd, {
-          timeoutMs: ctx.toolTimeoutMs || 120000,
-          maxBuffer: 10 * 1024 * 1024,
-          signal: ctx.signal,
-          sandbox: ctx.sandbox,
-          env: ctx.shellEnv
-        });
+        const res = await runCommand(ctx, args.command, cwd, 120000);
+        if (res.started && typeof ctx.checkpoints?.recordCommand === 'function') {
+          try { ctx.checkpoints.recordCommand(args.command, cwd, res.complete ? res.code : null); } catch { /* 忽略 */ }
+        }
+        if (!res.complete) return incompleteCommand(res);
         const kind = require('./task-state').shellCheckKind(args.command);
         if (kind && ctx.recordTestResult) ctx.recordTestResult({
           kind, revision, cwd, cmd: args.command.trim(), evidence: isCheckCommand(args.command, res),
-          ok: res.code === 0 && !res.timedOut && !res.aborted, summary: summarizeRunSummary(res)
+          ok: res.code === 0, summary: summarizeRunSummary(res)
         });
-        if (ctx.checkpoints && typeof ctx.checkpoints.recordCommand === 'function') { try { ctx.checkpoints.recordCommand(args.command, cwd, res.code); } catch (e) { /* ignore */ } }
-        if (res.aborted) return '❌ 命令已被用户中断。';
-        if (res.timedOut) {
-          const partial = maskSecrets((res.stdout || '') + (res.stderr || ''));
-          return truncate(`⏱ 命令执行超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n${partial || '(无输出)'}`);
-        }
         if (res.code !== 0) {
           const so = maskSecrets((res.stdout || '') + (res.stderr || ''));
           return truncate(`命令退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}\n${so || res.error || ''}`);
@@ -867,9 +809,10 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
         const revision = ctx.currentRevision?.();
-        const res = await runShellAsync(cmd, cwd, { timeoutMs: ctx.toolTimeoutMs || 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
+        const res = await runCommand(ctx, cmd, cwd, 300000);
+        if (!res.complete) return incompleteCommand(res);
         const outText = maskSecrets(formatRunResult('编译/构建', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', evidence: isCheckCommand(cmd, res), ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', evidence: isCheckCommand(cmd, res), ok: res.code === 0, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'run_tests': {
@@ -881,9 +824,10 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
         const revision = ctx.currentRevision?.();
-        const res = await runShellAsync(cmd, cwd, { timeoutMs: ctx.toolTimeoutMs || 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
+        const res = await runCommand(ctx, cmd, cwd, 600000);
+        if (!res.complete) return incompleteCommand(res);
         const outText = maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', evidence: isCheckCommand(cmd, res), ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', evidence: isCheckCommand(cmd, res), ok: res.code === 0, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'read_image': {
@@ -972,19 +916,12 @@ function checkSandboxCommand(command, ctx) {
 /** 测试 / 构建结果摘要（写入结构化任务状态，供验收闸门与压缩保留） */
 function summarizeRunSummary(res) {
   if (!res) return '';
-  if (res.aborted) return '已中断';
-  if (res.timedOut) return '超时';
   if (res.code !== 0) return `失败（退出码 ${res.code}）`;
   return '通过';
 }
 
 function formatRunResult(label, cmd, res) {
-  if (res.aborted) return '❌ 命令已被用户中断。';
   const out = truncate(((res.stdout || '') + (res.stderr || '')).trim());
-  if (res.timedOut) {
-    const sum = qualityGate.summarizeTestOutput(out);
-    return `⏱ ${label}超过 ${Math.round(res.timeoutMs / 1000)} 秒，已被终止。\n$ ${cmd}\n${sum ? sum + '\n' : ''}${out || '(无输出)'}`;
-  }
   if (res.code !== 0) {
     const sum = qualityGate.summarizeTestOutput(out);
     return `❌ ${label}失败（退出码 ${res.code ?? '非0'}${res.signal ? ' 信号 ' + res.signal : ''}）\n$ ${cmd}\n` +

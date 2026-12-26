@@ -21,7 +21,7 @@ def package(out):
     <Identity Language="zh-CN" Id="{name}" Version="{version}" Publisher="{publisher}" />
     <DisplayName>{displayName}</DisplayName>
     <Description xml:space="preserve">{description}</Description>
-    <Categories>Other</Categories>
+    <Categories>AI,Other</Categories>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{engine}" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace" />
@@ -43,13 +43,17 @@ def package(out):
   <Default Extension="vsixmanifest" ContentType="text/xml" />
   <Default Extension="json" ContentType="application/json" />
   <Default Extension="js" ContentType="application/javascript" />
+  <Default Extension="css" ContentType="text/css" />
+  <Default Extension="html" ContentType="text/html" />
   <Default Extension="md" ContentType="text/markdown" />
   <Default Extension="txt" ContentType="text/plain" />
 </Types>
 """
     files = {'extension.vsixmanifest': xml.encode(), '[Content_Types].xml': types.encode(),
              'extension/LICENSE.txt': (ROOT / 'LICENSE').read_bytes()}
-    for name in ('package.json', 'extension.js', 'cli.js', 'review-model.js', 'README.md'):
+    for name in ('package.json', 'extension.js', 'cli.js', 'review-model.js', 'README.md',
+                 'sidebar.js', 'chat-session.js', 'chat-worker.js',
+                 'media/chat.html', 'media/chat.css', 'media/chat.js'):
         files['extension/' + name] = (EXT / name).read_bytes()
     out.mkdir(exist_ok=True, parents=True)
     dest = out / ('{name}-{version}.vsix'.format(**data))

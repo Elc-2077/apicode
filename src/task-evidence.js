@@ -129,7 +129,7 @@ function assess(s, answer) {
   const e = s.evidence;
   const reasons = [], rows = [];
   if (!e) return { reasons, rows };
-  const text = String(answer || '').split('⚠️ 验收闸门')[0].replace(/[\x60*]/g,'');
+  const text = String(answer || '').replace(/[\x60*]/g,'');
   const tests = current(s, 'test'), builds = current(s,'build');
   const noChange = /无需(?:任何)?(?:修改|改动|变更|修复)|不需要(?:再)?(?:修改|改动|修复)|无需更改|已满足.{0,8}要求|no (?:changes?|edits?|fix(?:es)?) (?:are |were )?(?:needed|required)|already (?:meets|satisfies)/i.test(text);
   // 只把直接陈述当作通过声明，标题“构建与测试结果”后面的语法检查不是测试。

@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "hello-world",
-      "version": "1.25.6",
+      "version": "1.25.7",
       "description": "示例插件：提供一个 custom_hello 工具和一个 /hello 斜杠命令，演示插件市场的最小结构",
       "author": "apicode",
       "updatedAt": "2026-12-27T00:00:00.000+09:00",
@@ -19,14 +19,14 @@
         "README.md"
       ],
       "integrity": {
-        "apicode-plugin.json": "sha256-krf7IhWMIxiPjnVplCS97VfVts6B3sy3KSZ4J6d7lIw=",
+        "apicode-plugin.json": "sha256-o/G3ce3uJeaIok1Coje9FxS/6c6emUHgAI48L6dRQdA=",
         "index.js": "sha256-CwlDOeLHj/ve5BSEMoHDxgi8ANC5uggBOHPCBn9I4Lo=",
         "README.md": "sha256-szL7H0cYl2Hmpqd8EFSKlC0mSemGQXY6dRt3lLd7zPo="
       }
     },
     {
       "name": "diff-review",
-      "version": "1.25.6",
+      "version": "1.25.7",
       "description": "按文件汇总补丁，标记冲突、调试输出和被跳过的测试。",
       "tags": [
         "git",
@@ -42,14 +42,14 @@
         "README.md"
       ],
       "integrity": {
-        "apicode-plugin.json": "sha256-P2pIwalAaOa4NktvEoUwMXdyH1muGeeNsv2TRRGzY6Y=",
+        "apicode-plugin.json": "sha256-8icgAvG38tavSm76IpTHfmVVnxhCGPSiGrWeMzcNV4E=",
         "index.js": "sha256-xpC1BE/qDAHviD1syZI7y57hCauIMW2aVWsE1TXCaKo=",
         "README.md": "sha256-qg8tPqGySsPxc/+V3mx9oKpfqmqYWP7RBCF2MsNozLw="
       }
     },
     {
       "name": "test-triage",
-      "version": "1.25.6",
+      "version": "1.25.7",
       "description": "定位测试日志首个常见错误，给出分类与复测建议。",
       "tags": [
         "test",
@@ -65,7 +65,7 @@
         "README.md"
       ],
       "integrity": {
-        "apicode-plugin.json": "sha256-aXlAOUJjhrPl+cFUW8eLtV+u8Bp3jE/pYOgvw9anOs8=",
+        "apicode-plugin.json": "sha256-PQ41A7fEBd+K6XwxIP5gWuVq8UoC5tAnnoQRSIIKyy4=",
         "index.js": "sha256-OvVoxGAtFPhk52lIJ9PM0FMaC/NxAkMHNUs3MyoHtDM=",
         "README.md": "sha256-zQaW1wpj6AmzndyRWky1Se3HNaNszGkgGafwklutIKY="
       }
@@ -85,14 +85,14 @@
       "files": [
         "SKILL.md"
       ],
-      "version": "1.25.6",
+      "version": "1.25.7",
       "integrity": {
         "SKILL.md": "sha256-mIYDS/NVW7o3+pl9ekDa23F7YKXYf55Rhioil0LEfcs="
       }
     },
     {
       "name": "regression-check",
-      "version": "1.25.6",
+      "version": "1.25.7",
       "description": "复现缺陷，用最小回归用例验证修复，记录具体改动和复测结果。",
       "author": "apicode",
       "tags": [
@@ -110,7 +110,7 @@
     },
     {
       "name": "form-review",
-      "version": "1.25.6",
+      "version": "1.25.7",
       "description": "在三个视口复测登录和表单提交，定位溢出、遮挡、控制台错误和无效提交。",
       "author": "apicode",
       "tags": [

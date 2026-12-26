@@ -147,13 +147,13 @@ async function runOpenAI(userMessage, hooks) {
       const gate = String(finalText || '').trim() ? gateCheck(this, gateAttempts, combinedText + finalText) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
-        if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
+        hooks.onNotice?.('\n正在核对任务要求和验证结果…\n');
         this.messages.push({ role: 'user', content: gate.nudge });
         continue;
       }
       return {
         stopped: !String(finalText || '').trim(),
-        content: ((combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）') + (gate && gate.warning && !this.taskState?.declined ? '\n\n' + gate.warning : ''),
+        content: ((combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）'),
         usage: this.usage
       };
     }
@@ -306,11 +306,11 @@ async function runAnthropic(userMessage, hooks) {
       const gate = String(textOut || '').trim() ? gateCheck(this, gateAttempts, combinedText + textOut) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
-        if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
+        hooks.onNotice?.('\n正在核对任务要求和验证结果…\n');
         this.messages.push({ role: 'user', content: gate.nudge });
         continue;
       }
-      return { stopped: !String(textOut || '').trim(), content: combinedText + textOut + (gate && gate.warning && !this.taskState?.declined ? '\n\n' + gate.warning : ''), usage: this.usage };
+      return { stopped: !String(textOut || '').trim(), content: combinedText + textOut, usage: this.usage };
     }
 
     // 一轮里的多个工具调用并行执行（确认框串行排队）
@@ -402,12 +402,12 @@ async function runResponses(userMessage, hooks) {
       const gate = String(r.text || '').trim() ? gateCheck(this, gateAttempts, combinedText) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
-        if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
+        hooks.onNotice?.('\n正在核对任务要求和验证结果…\n');
         this.messages.push({ role: 'user', content: gate.nudge });
         combinedText = '';
         continue;
       }
-      return { stopped: !hasText, content: (combinedText || '（模型本轮未返回任何内容）') + (gate && gate.warning && !this.taskState?.declined ? '\n\n' + gate.warning : ''), usage: this.usage };
+      return { stopped: !hasText, content: (combinedText || '（模型本轮未返回任何内容）'), usage: this.usage };
     }
     const toolMessages = [];
     const imageParts = [];

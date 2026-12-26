@@ -344,7 +344,11 @@ async function runPrint(opts = {}) {
           else if (fmt === 'stream-json') emit({ type: 'text', text });
         },
         onReasoning: (text) => { if (fmt === 'stream-json') emit({ type: 'reasoning', text }); },
-        onNotice: (text) => { if (fmt === 'stream-json') emit({ type: 'notice', text }); else writeErr(text.endsWith('\n') ? text : text + '\n'); },
+        onNotice: (text, meta) => {
+          if (meta?.verification && !streamed) return; // 非流式结果中已包含该提示
+          if (fmt === 'stream-json') emit({ type: 'notice', text });
+          else writeErr(text.endsWith('\n') ? text : text + '\n');
+        },
         onToolStart: ({ id, name, args }) => { emit({ type: 'tool_start', id, name, args }); },
         onToolResult: ({ id, name, result }) => { emit({ type: 'tool_result', id, name, result: String(result == null ? '' : result).slice(0, 4000) }); },
         confirm

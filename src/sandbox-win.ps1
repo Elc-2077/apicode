@@ -3,7 +3,9 @@ param(
   [string]$WorkingDirectory = (Get-Location).Path,
   [int]$MemoryMB = 0,
   [int]$ProcessLimit = 0,
-  [int]$TimeoutSec = 0
+  [int]$TimeoutSec = 0,
+  [int]$TimeoutMs = 0,
+  [switch]$WaitForStart
 )
 
 # Windows 系统级沙箱（零依赖）：把子进程放进 Job Object
@@ -118,6 +120,11 @@ try {
   $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
   $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 
+  if ($WaitForStart) {
+    [Console]::Error.WriteLine('APICODE_READY')
+    [Console]::Error.Flush()
+    if ([Console]::ReadLine() -ne 'go') { exit 125 }
+  }
   $p = [System.Diagnostics.Process]::Start($psi)
   [void][ApicodeJob]::Assign($job, $p.Id)
   try { $p.StandardInput.Close() } catch {}
@@ -125,19 +132,22 @@ try {
   $outTask = $p.StandardOutput.ReadToEndAsync()
   $errTask = $p.StandardError.ReadToEndAsync()
   $finished = $true
-  if ($TimeoutSec -gt 0) {
-    $finished = $p.WaitForExit($TimeoutSec * 1000)
+  if ($TimeoutSec -gt 0 -and ($TimeoutMs -le 0 -or $TimeoutSec * 1000 -lt $TimeoutMs)) { $TimeoutMs = $TimeoutSec * 1000 }
+  if ($TimeoutMs -gt 0) {
+    $finished = $p.WaitForExit($TimeoutMs)
   } else {
     $p.WaitForExit()
   }
   if (-not $finished) {
     [ApicodeJob]::Kill($job)
     try { $p.WaitForExit(2000) | Out-Null } catch {}
-    [Console]::Error.WriteLine("apicode 沙箱：命令超时（${TimeoutSec}s），已终止整个进程树")
+    if ($WaitForStart) { [Console]::Error.WriteLine('APICODE_TIMEOUT') }
+    else { [Console]::Error.WriteLine("apicode sandbox: command timed out") }
     exit 124
   }
   $out = $outTask.GetAwaiter().GetResult()
   $err = $errTask.GetAwaiter().GetResult()
+  if ($WaitForStart) { [Console]::Error.WriteLine('APICODE_EXIT') }
   if ($out) { [Console]::Out.Write($out) }
   if ($err) { [Console]::Error.Write($err) }
   exit $p.ExitCode

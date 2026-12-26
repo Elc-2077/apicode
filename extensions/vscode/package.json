@@ -1,24 +1,50 @@
 {
   "name": "apicode-selection",
-  "displayName": "Apicode 选区审阅",
-  "description": "用 Apicode 修改选中代码，行内预览并逐段接受、拒绝或撤销。",
+  "displayName": "Apicode",
+  "description": "在侧边栏与 Apicode 连续对话，引用文件和选区，确认改动与命令，逐块审阅代码。",
   "publisher": "Elc-2077",
-  "version": "1.25.6",
+  "version": "1.25.7",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other"],
+  "categories": ["AI", "Other"],
+  "keywords": ["apicode", "chat", "agent", "code review"],
   "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onView:apicode.chat"],
   "capabilities": {
+    "virtualWorkspaces": { "supported": false },
     "untrustedWorkspaces": { "supported": false }
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "apicode", "title": "Apicode", "icon": "$(comment-discussion)" }
+      ]
+    },
+    "views": {
+      "apicode": [
+        { "id": "apicode.chat", "name": "对话", "type": "webview", "contextualTitle": "Apicode" }
+      ]
+    },
+    "keybindings": [
+      { "command": "apicode.openChat", "key": "ctrl+alt+j", "mac": "cmd+alt+j", "when": "isWorkspaceTrusted" }
+    ],
     "commands": [
+      { "command": "apicode.openChat", "title": "Apicode: 打开对话", "enablement": "isWorkspaceTrusted" },
+      { "command": "apicode.newChat", "title": "Apicode: 新建对话", "icon": "$(add)" },
+      { "command": "apicode.history", "title": "Apicode: 历史对话", "icon": "$(history)" },
+      { "command": "apicode.addSelection", "title": "Apicode: 将选区添加到对话", "enablement": "editorHasSelection && isWorkspaceTrusted" },
+      { "command": "apicode.selectModel", "title": "Apicode: 选择对话模型" },
       { "command": "apicode.reviewSelection", "title": "Apicode: 修改选中代码", "enablement": "editorHasSelection && !editorReadonly && isWorkspaceTrusted" },
       { "command": "apicode.reviewEnd", "title": "Apicode: 结束分块审阅", "enablement": "apicode.reviewActive" },
       { "command": "apicode.reviewChoose", "title": "Apicode: 管理修改分块", "enablement": "apicode.reviewActive" }
     ],
     "menus": {
+      "view/title": [
+        { "command": "apicode.selectModel", "when": "view == apicode.chat" }
+      ],
       "editor/context": [
+        { "command": "apicode.addSelection", "when": "editorHasSelection && isWorkspaceTrusted", "group": "1_modification@39" },
         { "command": "apicode.reviewSelection", "when": "editorHasSelection && !editorReadonly && isWorkspaceTrusted", "group": "1_modification@40" },
         { "command": "apicode.reviewChoose", "when": "apicode.reviewActive", "group": "1_modification@41" }
       ]
@@ -26,6 +52,12 @@
     "configuration": {
       "title": "Apicode",
       "properties": {
+        "apicode.rememberChats": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "在本机按工作区保留最近 12 个对话的文字记录。不会单独保存附件正文或工具输出。关闭时清除本工作区已有记录。"
+        },
         "apicode.cliPath": {
           "type": "string",
           "default": "",
