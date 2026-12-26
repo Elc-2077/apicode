@@ -156,15 +156,18 @@ function steer(agent, hooks) {
 
 function fingerprint(root, rel) {
   const file = path.resolve(root, rel);
-  const within = p => {
-    const r = path.relative(root, p);
+  const within = (base, p) => {
+    const r = path.relative(base, p);
     return !r.startsWith('..') && !path.isAbsolute(r);
   };
   try {
-    if (!within(file) || !within(fs.realpathSync(file))) return 'unknown';
-    const st = fs.statSync(file);
+    if (!within(root, file)) return 'unknown';
+    // 项目目录自身可能经过符号链接（如 macOS 的 /var），真实路径要成对比较。
+    const realFile = fs.realpathSync(file);
+    if (!within(fs.realpathSync(root), realFile)) return 'unknown';
+    const st = fs.statSync(realFile);
     if (!st.isFile() || st.size > 4 * 1024 * 1024) return 'unknown';
-    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return crypto.createHash('sha256').update(fs.readFileSync(realFile)).digest('hex');
   } catch (e) { return e.code === 'ENOENT' ? 'missing' : 'unknown'; }
 }
 function protocol(agent) {

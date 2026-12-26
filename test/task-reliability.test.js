@@ -14,6 +14,38 @@ const agent = (options={}) => new Agent({ rootDir:dir, model:'mock', apiKey:'moc
   sandbox:'soft', hooksEnabled:false, ...options });
 const run = async (a,name,args,hooks={}) => (await executeToolBatch(a,[{name,args}],hooks,c=>c))[0].result;
 
+test('从目录别名恢复时，未变化的文件保留测试证据，外部链接仍不可用', t => {
+  const base = fs.mkdtempSync(path.join(dir, 'alias-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const actual = path.join(base, 'workspace');
+  const alias = path.join(base, 'link');
+  const other = path.join(base, 'outside');
+  fs.mkdirSync(actual);
+  fs.mkdirSync(other);
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(actual, alias, type);
+  fs.symlinkSync(other, path.join(actual, 'out'), type);
+  const task = path.join(actual, 'task.js');
+  fs.writeFileSync(task, 'old');
+  fs.writeFileSync(path.join(other, 'external.js'), 'outside');
+  const a = agent({ rootDir: alias });
+  a.taskState = ts.createTaskState('修复 task.js');
+  ts.recordEdit(a.taskState, ['task.js']);
+  ts.recordTestResult(a.taskState, { cmd: 'npm test', ok: true });
+  const saved = { cwd: alias, progress: progress.snapshot(a) };
+  assert.match(saved.progress.files['task.js'], /^[a-f0-9]{64}$/);
+  const b = agent({ rootDir: alias });
+  progress.restore(b, saved);
+  assert.equal(ts.evaluateAcceptance(b.taskState).ok, true);
+  fs.writeFileSync(task, 'new');
+  assert.match(progress.restore(b, saved), /必须重新验证/);
+  assert.equal(ts.evaluateAcceptance(b.taskState).ok, false);
+  ts.recordEdit(a.taskState, ['out/external.js', '../outside/external.js']);
+  const { files } = progress.snapshot(a);
+  assert.equal(files['out/external.js'], 'unknown');
+  assert.equal(files['../outside/external.js'], 'unknown');
+});
+
 test('退出后从磁盘恢复，不泄露参数、不能自动重放，核实后遵守原权限', async () => {
   const script = [
     "const fs = require('node:fs'),path=require('node:path');",
