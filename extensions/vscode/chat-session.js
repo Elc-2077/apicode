@@ -21,7 +21,7 @@ function launch(setting, cwd, project) {
 function historyOf(turns) {
   let budget = 72000;
   const messages = [];
-  for (const t of turns.slice(-24).reverse()) {
+  for (const t of turns.filter(t=>!t.command && !t.replaced).slice(-24).reverse()) {
     if (t.status !== 'done' || !t.answer) continue;
     budget -= t.question.length+t.answer.length;
     if (budget<0) break;
@@ -55,6 +55,10 @@ class ChatSession {
     // 历史记录可以反复打开，每次都分配新的消息通道，丢弃旧视图里迟到的操作。
     this.id = makeId();
     this.recordId = record?.id || this.id;
+    this.queue=[];this.steering=[];this.paused=false;
+    this.operations=[];this.recovery=[];
+    this.preferences={};
+    if (this.mode==='auto') this.mode='agent';
     this.root = root;
     this.turns = record?.turns.slice() || [];
     this.attachments = [];
@@ -97,6 +101,7 @@ class ChatSession {
     clearTimeout(this.startTimer);
     this.pendingList?.([]);
     this.pendingList = null;
+    this.pendingMatch?.([]);
     this.ready = false;
     this.replay = true;
     const w = this.worker;
@@ -132,7 +137,11 @@ class ChatSession {
       api:this.api || '',model:this.model || '',mode:this.root ? this.mode : 'read',
       folder:this.root ? path.basename(this.root) || this.root : '',
       attachments:this.attachments.map(({id,label})=>({id,label})), turns:this.turns,
-      prompt:this.prompt && {...this.prompt,target:undefined,change:!!this.prompt.change}};
+      commands:this.commands || [],vim:this.vim,preferences:this.preferences,
+      command:this.active?.command?this.active.question.split(/\s/)[0]:'',
+      queue:this.queue.map(q=>({text:clipped(q.text,150),count:q.files.length})),paused:this.paused,
+      prompt:this.prompt && {...this.prompt,target:undefined,targets:undefined,key:undefined,
+        canRemember:!!this.prompt.key,change:!!this.prompt.change}};
   }
   listModels(api) {
     const id = makeId();
@@ -167,56 +176,169 @@ class ChatSession {
     this.error = '';
     this.notify();
   }
-  send(raw) {
-    if (this.active || this.disposed || typeof raw!=='string' || !raw.trim()) return false;
-    if (!this.ready || !this.worker?.connected || !this.model || !this.api) {
-      this.error = '请先连接 Apicode 并选择模型。'; this.notify(); return false;
-    }
-    if (raw.length>32000) { this.error='每条消息最多 32000 个字符。';this.notify();return false; }
-    const id = makeId();
-    const data = {type:'run',id,mode:this.root ? this.mode : 'read',api:this.api,model:this.model,
-      text:raw.trim(),files:this.attachments.map(({label,language,content})=>({file:label,language,content})),
-      history:this.replay ? historyOf(this.turns) : []};
-    if (!this.post(data)) { this.error='连接已中断，请重新连接。';this.notify();return false; }
-    this.replay = false;
-    this.error = '';
-    this.active = {id, question:raw.trim(), files:this.attachments.map(f=>f.label),
-      answer:'',tools:[],notes:[],status:'running'};
-    this.turns.push(this.active);
-    this.attachments = [];
+  matches(kind,query) {
+    this.pendingMatch?.([]);
+    if (!this.ready || !['file','slash'].includes(kind) || typeof query!=='string' || query.length>240) return Promise.resolve([]);
+    const id=this.matchId=makeId();
+    return new Promise(resolve=>{
+      const done=items=>{
+        clearTimeout(timer);
+        if (this.pendingMatch===done) this.pendingMatch=null;
+        resolve(items);
+      };
+      const timer=setTimeout(()=>done([]),4000);
+      this.pendingMatch=done;
+      if (!this.post({type:'complete',id,kind,query})) done([]);
+    });
+  }
+  local(question,answer,error=false) {
+    if (this.active) this.active.notes.push(answer);
+    else this.turns.push({id:makeId(),command:true,question,answer,files:[],tools:[],notes:[],status:error?'error':'done'});
     this.notify();
     return true;
   }
-  answer(qid,value) {
-    if (!this.prompt || this.prompt.qid !== qid || !this.active) return;
-    const question = this.prompt;
-    let answer = question.kind==='confirm' ? value === true : clipped(value,4000);
-    if (answer===true && question.target && this.options.dirty?.(question.target)) {
-      answer=false;
-      this.active.notes.push('文件有未保存的修改，已拒绝写入。请先保存再重试。');
+  send(raw,fromControl=false) {
+    if (this.disposed || typeof raw!=='string' || !raw.trim()) return false;
+    const text=raw.trim();
+    const reject=message=>{this.error=message;this.notify();return false;};
+    if (text.length>32000) return reject('每条消息最多 32000 个字符。');
+    if (this.prompt || this.active?.command) return false;
+    this.error='';
+    const cmd=text.split(/\s+/)[0].toLowerCase(), arg=text.slice(cmd.length).trim();
+    if (cmd==='/clear' && !this.active) { this.reset(this.root); return true; }
+    if (cmd==='/exit') return this.local(text,'已返回对话，当前上下文保留。');
+    if (cmd==='/quit' && !this.active) {
+      this.shutdown();this.setup='已退出 Apicode。重新连接可继续对话。';this.notify();return true;
     }
-    this.prompt = null;
+    if (cmd==='/vim' && !this.active) {
+      this.vim=!this.vim;
+      return this.local(text,this.vim?'Vim 已开启，Esc 进入普通模式，i 返回插入。':'Vim 已关闭。');
+    }
+    if (!this.ready || !this.worker?.connected || !this.model || !this.api)
+      return reject('请先连接 Apicode 并选择模型。');
+    if (cmd==='/queue') {
+      if (arg==='clear') {this.queue=[];this.paused=false;}
+      else if (arg==='run' && this.queue.length && !this.active) {
+        this.paused=false;
+        return this.drain();
+      } else if (arg && arg!=='run') return this.enqueue(arg);
+      return this.local(text,this.queue.map((q,i)=>(i+1)+'. '+q.text.slice(0,100)).join('\n') || '队列为空');
+    }
+    if (cmd==='/steer') {
+      if (!this.active || !arg) return reject('任务执行中用 /steer 追加要求。');
+      if (this.steering.length>=20) return reject('等待处理的追加要求过多。');
+      if (!this.post({type:'steer',id:this.active.id,text:arg})) return reject('连接已中断。');
+      this.steering.push(arg);
+      this.active.notes.push('追加要求 · '+arg);
+      this.notify();return true;
+    }
+    if (this.active) {
+      if (cmd==='/progress') return this.post({type:'progress',id:this.active.id});
+      if (text.startsWith('/')) return reject('执行中可用 /progress、/steer 或 /queue。');
+      return this.enqueue(text);
+    }
+    let question=text, edit=false;
+    if (cmd==='/retry' || cmd==='/edit') {
+      const last=this.turns.findLast(t=>!t.command);
+      if (!last) return reject('没有可重跑的消息。');
+      if (cmd==='/edit' && !arg) { this.options.draft?.(last.question); return true; }
+      question=cmd==='/retry'?last.question:arg;
+      edit=cmd==='/edit' && last.status==='done';
+    }
+    const command=cmd!=='/retry' && cmd!=='/edit' && /^(\/|#\s)/.test(text);
+    const started=this.start(question,this.attachments,command,edit);
+    if (started && fromControl && ['/think','/style','/mod','/model'].includes(cmd)) this.active.control=cmd;
+    return started;
+  }
+  enqueue(text) {
+    if (this.queue.length>=20) {this.error='队列已满，请先处理或清空。';this.notify();return false;}
+    this.queue.push({text,files:this.attachments});
+    this.attachments=[];
+    this.notify();return true;
+  }
+  drain() {
+    if (!this.queue.length || this.active || this.paused || !this.ready) return false;
+    const next=this.queue.shift();
+    if (this.start(next.text,next.files,false)) return true;
+    this.queue.unshift(next);
+    this.paused=true;this.notify();return false;
+  }
+  start(text,files,command,edit=false) {
+    const id=makeId();
+    const data={type:'run',id,mode:this.root?this.mode:'read',api:this.api,model:this.model,command,edit,
+      text,files:files.map(({label,language,content})=>({file:label,language,content})),
+      history:this.replay ? historyOf(this.turns) : [],recovery:this.recovery};
+    if (!this.post(data)) {this.error='连接已中断，请重新连接。';this.notify();return false;}
+    this.replay=false;
+    this.error='';
+    this.active={id,question:text,files:files.map(f=>f.label),answer:'',tools:[],notes:[],
+      status:'running',command,started:Date.now()};
+    if (!command) {
+      if (edit) {
+        const last=this.turns.findLast(t=>!t.command);
+        if (last) last.replaced=true;
+      }
+      this.turns.push(this.active);
+      if (files===this.attachments) this.attachments=[];
+    } else this.commandFiles=files.map(f=>f.id);
+    this.notify();return true;
+  }
+  answer(qid,value) {
+    if (!this.prompt || this.prompt.qid!==qid || !this.active) return;
+    const p=this.prompt;
+    let answer;
+    if (p.kind==='pick') answer=Number.isInteger(value) && p.items[value] ? value:null;
+    else if (p.kind==='question') {
+      const text=clipped(value,4000);
+      if (p.options.length && /^\d+$/.test(text) && !p.options[Number(text)-1]) {
+        this.error='请选择有效编号或输入文字。';this.notify();return;
+      }
+      answer=/^\d+$/.test(text) && p.options[Number(text)-1] || text;
+    } else {
+      answer=value===true || value==='y' || p.kind==='confirm' && !!p.key && ['a','s'].includes(value);
+      if (answer && [p.target,...(p.targets || [])].some(f=>f && this.options.dirty?.(f))) {
+        answer=false;
+        this.active.notes.push('文件有未保存的修改，已拒绝写入。请先保存再重试。');
+      }
+      if (answer && value==='a') this.allowTurn=this.active.id;
+      if (answer && value==='s') this.options.rememberRule?.(p.key);
+    }
+    this.prompt=null;
     this.post({type:'answer',id:this.active.id,qid,answer});
     this.notify();
   }
   stop(reconnect=true) {
     if (!this.active) return;
     this.post({type:'cancel',id:this.active.id});
-    // 作废这个进程的后续事件，下一次只恢复成对的完整问答。
     this.shutdown();
     this.finish('stopped','已停止。已执行的操作会保留。');
     if (!this.disposed && reconnect) this.connect();
   }
   finish(status,note) {
-    const turn = this.active;
-    this.active = null;
-    this.prompt = null;
+    const turn=this.active;
+    this.active=null;
+    this.allowTurn=null;
+    this.prompt=null;
     if (turn) {
-      turn.status = status;
+      turn.status=status;
+      turn.elapsed=Date.now()-turn.started;
       for (const t of turn.tools) if (t.status==='running') t.status='stopped';
       if (note && !turn.notes.includes(note)) turn.notes.push(note);
-      if (status==='done') this.options.store?.(archive(this));
-      if (status==='error' && this.worker) { this.shutdown(); this.connect(); }
+      if (turn.command) {
+        turn.files=[];
+        if (turn.answer || turn.notes.length) this.turns.push(turn);
+      } else {
+        if (this.steering.length) this.queue.unshift(...this.steering.splice(0).map(text=>({text,files:[]})));
+        const interrupted=status!=='done' || !!turn.verification;
+        if (interrupted && this.queue.length) this.paused=true;
+        if (this.operations.length) {
+          this.recovery.push(...this.operations.splice(0));
+          turn.notes.push('有操作结果待核实，使用 /progress 查看。');
+        }
+        if (status==='done') this.options.store?.(archive(this));
+        if (!interrupted && !this.paused) this.drain();
+      }
+      if (status==='error' && this.worker && !turn.command) { this.shutdown();this.connect(); }
     }
     this.notify();
   }
@@ -224,6 +346,9 @@ class ChatSession {
     if (m.type==='setup' || m.type==='config') {
       clearTimeout(this.startTimer);
       this.profiles=m.profiles || [];
+      this.preferences=m.preferences || {};
+      this.commands=m.commands || [];
+      this.vim ??= !!m.vim;
       const selected=this.profiles.find(p=>p.name===(this.api || m.current));
       if (selected) { this.api=selected.name; this.model=this.model || selected.model; }
       else if (this.api) { this.api=''; this.model=''; }
@@ -232,13 +357,43 @@ class ChatSession {
       this.notify();
       return;
     }
+    if (m.type==='matches') {
+      if (m.id===this.matchId) this.pendingMatch?.(m.items);
+      return;
+    }
     if (m.type==='models') {
       if (m.id===this.listId) this.pendingList?.(m.models);
       return;
     }
     const t=this.active;
     if (!t || m.id!==t.id) return;
+    if (m.preferences) this.preferences=m.preferences;
+    if (m.recovery) this.recovery=m.recovery;
     switch(m.type) {
+      case 'command':
+        t.answer=m.text;
+        if (t.control && t.answer && !m.failed && !t.answer.includes('失败')) {
+          const label=({'/think':'思考强度 · '+this.preferences.effort,'/model':'模型 · '+m.model,
+            '/style':'表达风格 · '+this.preferences.style,
+            '/mod':({read:'已切换到计划模式',auto:'已开启自动执行',agent:'已切换到逐项确认'})[m.mode]})[t.control];
+          if (label) {this.options.flash?.(label);t.answer='';}
+        }
+        if (m.mode) this.mode=m.mode;
+        if (m.model) this.model=m.model;
+        if (m.fork) this.recordId=makeId();
+        this.finish(m.failed?'error':'done');
+        return;
+      case 'expanded':
+        t.command=false;
+        if (m.notice) t.notes.push(m.notice);
+        this.attachments=this.attachments.filter(f=>!this.commandFiles.includes(f.id));
+        this.turns.push(t);
+        break;
+      case 'operations':this.operations=m.operations;return;
+      case 'steered':this.steering.splice(0,m.count);break;
+      case 'reasoning':
+        t.reasoning=((t.reasoning || '')+m.text).slice(0,30000);
+        break;
       case 'delta':
         t.answer+=m.text;
         break;
@@ -249,17 +404,22 @@ class ChatSession {
         t.tools.push({call:m.call,name:m.name,detail:m.detail,args:m.args,status:'running'});
         break;
       case 'result': {
+        if (m.todos) this.preferences.todos=m.todos;
         const tool=t.tools.find(item=>item.call===m.call && item.status==='running');
         if (tool) Object.assign(tool,{status:m.ok?'done':'error',output:m.output,files:m.files});
         break;
       }
       case 'prompt':
         this.prompt=m;
+        if (m.kind==='confirm' && m.key && (this.mode==='auto' || this.allowTurn===t.id || this.options.hasRule?.(m.key))) {
+          this.answer(m.qid,true);return;
+        }
         break;
       case 'error': return this.finish('error',m.text);
       case 'done':
         t.answer=m.text || t.answer;
         t.tokens=m.tokens;
+        t.verification=m.verification;
         return this.finish('done',m.warning);
       default:return;
     }

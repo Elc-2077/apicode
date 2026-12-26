@@ -24,6 +24,10 @@ async function run() {
   const selection='a = 1;\r\nkeep();\r\nb = 2;\r\nstay();\r\nc = 3;';
   const replacement='a = 100;\nkeep();\nb = 200;\nstay();\nc = 300;';
   const server=http.createServer((req,res)=>{
+    if (req.method==='GET') {
+      res.setHeader('Content-Type','application/json');
+      return res.end(JSON.stringify({data:[{id:'provider-only'}]}));
+    }
     let body='';
     req.setEncoding('utf8');req.on('data',chunk=>body+=chunk);
     req.on('end',()=>{
@@ -117,6 +121,20 @@ async function run() {
     await waitFor(()=>isReady() && state()?.ready,'Webview 未发出就绪信号或 CLI 未连接');
     assert.equal(state().folder,'workspace');
     assert.equal(state().model,'local');
+    await act('command',{text:'/model'});
+    await waitFor(()=>state().prompt?.menu==='model','获取模型列表超时');
+    assert.deepEqual(state().prompt.items.map(x=>x.label),['provider-only']);
+    await act('answer',{qid:state().prompt.qid,answer:null});
+    await waitFor(()=>!state().busy,'取消模型菜单超时');
+    assert.equal(state().model,'local');
+    await act('command',{text:'/think'});
+    await waitFor(()=>state().prompt?.menu==='effort','思考强度未打开');
+    assert.deepEqual(state().prompt.items.map(x=>x.label),['off','low','medium','high','xhigh']);
+    await act('answer',{qid:state().prompt.qid,answer:4});
+    await waitFor(()=>!state().busy,'思考强度未生效');
+    assert.equal(state().preferences.effort,'xhigh');
+    assert.equal(state().turns.length,0);
+    result.checks.push('provider-models','cancel-model','effort-xhigh','quiet-controls');
     assert.equal(chats.length,0);
     editor.selection=new vscode.Selection(where('b = 1200;'),at(doc.getText().indexOf('b = 1200;')+9));
     await vscode.commands.executeCommand('apicode.addSelection');

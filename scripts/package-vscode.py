@@ -52,8 +52,8 @@ def package(out):
     files = {'extension.vsixmanifest': xml.encode(), '[Content_Types].xml': types.encode(),
              'extension/LICENSE.txt': (ROOT / 'LICENSE').read_bytes()}
     for name in ('package.json', 'extension.js', 'cli.js', 'review-model.js', 'README.md',
-                 'sidebar.js', 'chat-session.js', 'chat-worker.js',
-                 'media/chat.html', 'media/chat.css', 'media/chat.js'):
+                 'sidebar.js', 'chat-session.js', 'chat-worker.js', 'cli-bridge.js',
+                 'media/chat.html', 'media/chat.css', 'media/input.js', 'media/chat.js'):
         files['extension/' + name] = (EXT / name).read_bytes()
     out.mkdir(exist_ok=True, parents=True)
     dest = out / ('{name}-{version}.vsix'.format(**data))

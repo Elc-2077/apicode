@@ -31,7 +31,8 @@ async function session(t, options={}) {
   const server=http.createServer(async(req,res)=>{
     if (req.method==='GET') {
       res.setHeader('Content-Type','application/json');
-      return res.end(JSON.stringify({data:[{id:'first'},{id:'second'}]}));
+      const names=options.models ? await options.models() : ['first','second'];
+      return res.end(JSON.stringify({data:names.map(id=>({id}))}));
     }
     let data='';
     for await (const chunk of req) data+=chunk;
@@ -82,13 +83,14 @@ async function session(t, options={}) {
     store(record){if (record)history.push(record);}
   });
   t.after(async()=>{
+    const exited=s.worker?.pid && s.worker.exitCode===null ? once(s.worker,'exit') : Promise.resolve();
     s.dispose();
     server.closeAllConnections();
     server.close();
     for (const name of ['APICODE_HOME','APICODE_API','APICODE_MODEL','NO_PROXY']) {
       if (old[name] == null) delete process.env[name];else process.env[name]=old[name];
     }
-    await pause(100);
+    await exited;
     fs.rmSync(base,{recursive:true,force:true,maxRetries:8,retryDelay:100});
   });
   await wait(()=>s.ready || s.setup);
@@ -237,4 +239,168 @@ test('无工作区时不提供文件和执行工具，服务错误不暴露密�
   assert.doesNotMatch(JSON.stringify(s.state()),/PRIVATE_MARKER/);
   await wait(()=>s.ready);
   assert.equal((await run('重试')).status,'done');
+});
+
+test('侧栏与 CLI 共用命令、模型、思考强度、风格及模式选项，不把本地命令发给模型',async t=>{
+  const {s,run,done,calls}=await session(t);
+  const names=(await s.matches('slash','')).map(x=>x.label);
+  for (const {cmd} of require('../src/cli/commands').DOCK_SLASH_COMMANDS) assert.ok(names.includes(cmd),cmd);
+  s.attach({key:'sel',label:'demo',language:'text',content:'snapshot-42'});
+  async function open(text,kind) {
+    assert.equal(s.send(text),true);
+    await wait(()=>s.prompt || !s.active);
+    assert.equal(s.prompt?.menu,kind,JSON.stringify(s.turns.at(-1)));
+    return s.prompt;
+  }
+  let p=await open('/think','effort');
+  assert.deepEqual(p.items.map(x=>x.label),require('../src/reasoning').REASONING_LEVELS);
+  s.answer(p.qid,3);await done();
+  assert.equal(s.state().preferences.effort,'high');
+  await run('/think 2');
+  assert.equal(s.state().preferences.effort,'low');
+  await run('/think 48');
+  assert.match(s.turns.at(-1).answer,/编号超出范围/);
+  p=await open('/style','style');
+  s.answer(p.qid,null);await done();
+  await run('/style neko');assert.equal(s.state().preferences.style,'neko');
+  p=await open('/model','model');
+  assert.equal(p.items[1].label,'second');
+  s.answer(p.qid,1);await done();assert.equal(s.model,'second');
+  p=await open('/mod','mode');
+  assert.deepEqual(p.items.map(i=>i.label),['default','auto','plan']);
+  s.answer(p.qid,2);await done();assert.equal(s.mode,'read');
+  await run('/mode default');assert.equal(s.mode,'agent');
+  assert.equal((await run('/missing-command')).status,'error');
+  for (const cmd of ['/help','/context','/todo','/progress','/trace','/cost','/checkpoints','/map','/exit']) {
+    const turn=await run(cmd);
+    assert.ok(turn.answer && turn.status==='done',cmd+' '+turn.answer);
+  }
+  assert.equal(calls.length,0);
+  assert.equal(s.attachments.length,1);
+  await run('这是第一个问题');
+  assert.equal(calls[0].model,'second');
+  assert.equal(calls[0].reasoning_effort,'low');
+  assert.match(JSON.stringify(calls[0]),/snapshot-42/);
+  assert.doesNotMatch(JSON.stringify(calls[0].messages.filter(m=>m.role!=='system')),/missing-command|编号超出范围/);
+  assert.equal(archive(s).turns.length,1);
+  await run('/model 1');assert.equal(s.model,'first');
+  await run('/clear');assert.equal(s.turns.length,0);await wait(()=>s.ready);
+});
+
+test('补全按项目检索，加载技能只随下一条消息发送，自定义模板在本地展开',async t=>{
+  const {s,project,run,calls}=await session(t);
+  const skillDir=path.join(project,'.apicode','skills','sidebar-example');
+  const commands=path.join(project,'.apicode','commands');
+  fs.mkdirSync(skillDir,{recursive:true});fs.mkdirSync(commands,{recursive:true});
+  fs.writeFileSync(path.join(skillDir,'SKILL.md'),'---\nname: sidebar-example\ndescription: 示例\n---\nSIDEBAR_SKILL_BODY');
+  fs.writeFileSync(path.join(commands,'demo.md'),'---\ndescription: 展开模板\n---\n请解释 $1');
+  fs.writeFileSync(path.join(project,'example.ts'),'export const n=0');
+  s.reset(project);await wait(()=>s.ready);
+  const files=await s.matches('file','examp');
+  assert.ok(files.some(x=>x.label==='example.ts'));
+  assert.ok(!JSON.stringify(files).includes(project));
+  assert.equal((await s.matches('slash','dem'))[0].label,'/demo');
+  const list=await s.matches('slash','sidebar-example');
+  assert.ok(list.some(x=>x.type==='skill' && x.label==='sidebar-example'));
+  assert.doesNotMatch(JSON.stringify(list),/SIDEBAR_SKILL_BODY/);
+  await run('/skills sidebar-example');
+  assert.deepEqual(s.state().preferences.pendingSkills,['sidebar-example']);
+  assert.equal(calls.length,0);
+  await run('/demo example.ts');
+  assert.equal(calls.length,1);
+  assert.match(calls[0].messages.at(-1).content,/SIDEBAR_SKILL_BODY[\s\S]+请解释 example.ts/);
+  assert.deepEqual(s.state().preferences.pendingSkills,[]);
+  assert.doesNotMatch(JSON.stringify(archive(s)),/SIDEBAR_SKILL_BODY/);
+});
+
+test('执行中排队不丢选区，取消后暂停，追加内容恰好交付一次',async t=>{
+  const {s,done,calls,run}=await session(t);
+  s.send('hold');await wait(()=>calls.length);
+  s.attach({key:'queued',label:'queued',content:'QUEUE_FILE'});
+  assert.equal(s.send('下一条'),true);
+  assert.equal(s.state().queue[0].count,1);
+  assert.equal(s.send('/progress'),true);
+  await wait(()=>s.active.notes.length);
+  assert.equal(s.send('/mod auto'),false);
+  s.stop();await wait(()=>s.ready);
+  assert.equal(s.paused,true);
+  assert.equal(calls.length,1);
+  assert.equal((await run('/queue run')).question,'下一条');
+  assert.match(calls.at(-1).messages.at(-1).content,/QUEUE_FILE/);
+  s.send('测试排队');s.send('第二条');s.send('第三条');
+  await done();
+  assert.deepEqual(calls.slice(-3).map(x=>x.messages.at(-1).content),['测试排队','第二条','第三条']);
+  s.send('测试追加');s.send('/steer 检查边界');
+  await done();
+  assert.equal(calls.filter(c=>c.messages.at(-1).content.includes('检查边界')).length,1);
+  s.send('/queue 不执行');s.send('/queue clear');assert.equal(s.queue.length,0);
+});
+
+test('手动开启自动模式须确认，计划模式不会写入，重置后恢复逐项确认',async t=>{
+  const {s,done,project,run}=await session(t);
+  const file=path.join(project,'made.txt');
+  s.send('/mod auto');await wait(()=>s.prompt);
+  assert.equal(s.prompt.kind,'action');
+  s.answer(s.prompt.qid,false);await done();assert.equal(s.mode,'agent');
+  s.send('/mod 2');await wait(()=>s.prompt);
+  s.answer(s.prompt.qid,'y');await done();assert.equal(s.mode,'auto');
+  await run('write');assert.equal(fs.readFileSync(file,'utf8'),'sample');
+  s.reset(project);await wait(()=>s.ready);
+  assert.equal(s.mode,'agent');
+  await run('/mod plan');
+  await run('edit');assert.equal(fs.readFileSync(file,'utf8'),'sample');
+  assert.equal((await run('/rollback')).status,'error');
+});
+
+test('一轮授权不会传给排队的请求，编号回答追问，分叉与编辑保留正确上下文',async t=>{
+  const {s,done,calls,run}=await session(t);
+  s.send('shell');s.send('shell');
+  await wait(()=>s.prompt);
+  const qid=s.prompt.qid;
+  s.answer(qid,'a');
+  await wait(()=>s.prompt && s.prompt.qid!==qid);
+  assert.equal(s.turns.at(-1).question,'shell');
+  s.answer(s.prompt.qid,'n');await done();
+  s.send('ask');await wait(()=>s.prompt);s.answer(s.prompt.qid,'2');await done();
+  assert.match(calls.at(-1).messages.at(-1).content,/用户回答：暂缓/);
+  await run('旧问题');
+  const record=s.recordId;
+  await run('/fork');assert.notEqual(s.recordId,record);
+  await run('/edit 新问题');
+  const input=calls.at(-1).messages.filter(x=>x.role==='user').map(x=>x.content);
+  assert.equal(input.includes('旧问题'),false);
+  assert.equal(input.filter(x=>x==='新问题').length,1);
+  await run('/retry');assert.equal(calls.at(-1).messages.at(-1).content,'新问题');
+  assert.doesNotMatch(JSON.stringify(archive(s)),/旧问题/);
+});
+
+
+test('模型菜单等待服务商，只列返回项，空列表保留原值且支持重试',async t=>{
+  let release, names;
+  const {s,done,run,calls}=await session(t,{models:()=>names || new Promise(resolve=>{release=resolve;})});
+  assert.ok(s.send('/model',true));
+  await wait(()=>release);
+  assert.ok(s.active);
+  assert.ok(!s.prompt);
+  names=['new model','new model','second'];
+  release(names);
+  await wait(()=>s.prompt);
+  assert.deepEqual(s.prompt.items.map(x=>x.label),['new model','second']);
+  assert.equal(s.prompt.current,-1);
+  s.answer(s.prompt.qid,null);
+  await done();
+  assert.deepEqual(await s.listModels('mock'),['new model','second']);
+  names=[];
+  const error=await run('/model');
+  assert.equal(error.status,'error');
+  assert.match(error.answer,/未获取到/);
+  assert.equal((await run('/model 1')).status,'error');
+  assert.equal(s.model,'first');
+  names=['second'];
+  assert.ok(s.send('/model',true));
+  await wait(()=>s.prompt);
+  s.answer(s.prompt.qid,0);
+  await done();
+  assert.equal(s.model,'second');
+  assert.equal(calls.length,0);
 });

@@ -1,9 +1,9 @@
 {
   "name": "apicode-selection",
   "displayName": "Apicode",
-  "description": "在侧边栏与 Apicode 连续对话，引用文件和选区，确认改动与命令，逐块审阅代码。",
+  "description": "在侧栏使用 Apicode CLI 命令，用鼠标切换模型、思考强度与模式，引用选区并审阅改动。",
   "publisher": "Elc-2077",
-  "version": "1.25.7",
+  "version": "1.25.8",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["AI", "Other"],
@@ -31,6 +31,7 @@
     ],
     "commands": [
       { "command": "apicode.openChat", "title": "Apicode: 打开对话", "enablement": "isWorkspaceTrusted" },
+      { "command": "apicode.resetApprovals", "title": "Apicode: 清除已记住的授权" },
       { "command": "apicode.newChat", "title": "Apicode: 新建对话", "icon": "$(add)" },
       { "command": "apicode.history", "title": "Apicode: 历史对话", "icon": "$(history)" },
       { "command": "apicode.addSelection", "title": "Apicode: 将选区添加到对话", "enablement": "editorHasSelection && isWorkspaceTrusted" },

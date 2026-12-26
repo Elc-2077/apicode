@@ -6,12 +6,14 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Apicode 对话</title>
   <link rel="stylesheet" href="{{css}}">
+  <script nonce="{{nonce}}" src="{{input}}" defer></script>
   <script nonce="{{nonce}}" src="{{js}}" defer></script>
 </head>
 <body>
   <header class="top">
     <button id="folder" title="选择工作目录" class="text-action"><i data-icon="folder"></i><span id="project">工作区</span><i data-icon="down"></i></button>
     <div class="actions">
+      <button id="api" class="square" title="切换 API (/api)" aria-label="切换 API"><i data-icon="server"></i></button>
       <button id="history" class="square" title="历史对话" aria-label="历史对话"><i data-icon="history"></i></button>
       <button id="new" class="square" title="新建对话" aria-label="新建对话"><i data-icon="new"></i></button>
     </div>
@@ -20,6 +22,7 @@
     <section id="welcome">
       <div class="intro">
         <h1>从哪里开始？</h1>
+        <div class="intro-hint">输入 <kbd>/</kbd> 选命令或技能，<kbd>@</kbd> 引用文件</div>
         <div id="suggestions">
           <button id="projectAction" data-suggest="project"><i data-icon="blocks"></i>了解项目结构<i data-icon="arrow"></i></button>
           <button data-suggest="selection"><i data-icon="code"></i>解释选中代码<i data-icon="arrow"></i></button>
@@ -42,25 +45,45 @@
       </div>
     </section>
     <div id="error" role="alert" hidden><span></span><button id="dismiss" class="square" title="关闭提示" aria-label="关闭提示"><i data-icon="close"></i></button></div>
+    <div id="pending" hidden></div>
+    <details id="tasks" hidden><summary></summary><div></div></details>
     <section id="approval" hidden aria-label="等待确认"></section>
+    <section id="palette" hidden aria-label="选择命令或选项">
+      <div class="panel-head"><strong id="heading"></strong><span id="counter"></span>
+        <button class="square" id="closePanel" title="关闭 (Esc)" aria-label="关闭"><i data-icon="close"></i></button>
+      </div>
+      <input id="filter" hidden placeholder="搜索…" spellcheck="false" autocomplete="off" aria-label="搜索选项">
+      <div id="choices" role="listbox" aria-labelledby="heading"></div>
+      <section id="intensity" role="dialog" aria-label="思考强度" hidden>
+        <strong id="level"></strong>
+        <button id="resetLevel" class="square" title="恢复本次调整前的强度" aria-label="恢复原强度"><i data-icon="again"></i></button>
+        <div id="levelModel"></div>
+        <div class="track">
+          <div id="stars"></div>
+          <div id="knob" aria-hidden="true"></div>
+          <input id="range" type="range" min="0" step="any" aria-label="思考强度">
+        </div>
+      </section>
+      <div id="keys"></div>
+    </section>
     <section class="compose" aria-label="撰写消息">
       <div id="files" hidden></div>
-      <textarea id="input" rows="2" maxlength="32000" placeholder="询问代码，或描述要做的改动…" aria-label="给 Apicode 发消息" spellcheck="false"></textarea>
+      <textarea id="input" rows="2" maxlength="32000" placeholder="描述任务，@ 引用文件，/ 使用命令" aria-controls="choices" aria-autocomplete="list" aria-label="给 Apicode 发消息" spellcheck="false"></textarea>
       <div class="bar">
         <button id="attach" class="square" aria-label="附加文件或选区" title="附加文件或选区"><i data-icon="add"></i></button>
-        <button id="model" class="text-action" title="选择对话模型"><span>正在连接</span><i data-icon="down"></i></button>
+        <button id="commands" class="square" title="命令和技能 (/)" aria-label="命令和技能" aria-haspopup="listbox">/</button>
+        <button id="model" aria-haspopup="listbox" class="text-action" title="选择对话模型"><span>正在连接</span><i data-icon="down"></i></button>
+        <button id="effort" class="text-action" aria-haspopup="dialog" aria-controls="intensity" title="思考强度 (/think)">
+          <i data-icon="effort"></i><span>off</span><i data-icon="down"></i>
+        </button>
         <button id="send" disabled class="square" aria-label="发送" title="发送 (Enter)"><i data-icon="send"></i></button>
       </div>
     </section>
     <footer>
-      <div id="modeControl">
-        <button id="mode" class="text-action" aria-haspopup="true" aria-expanded="false"><i data-icon="agent"></i><span>智能体</span><i data-icon="down"></i></button>
-        <div id="modes" role="menu" hidden>
-          <button role="menuitemradio" data-mode="agent"><i data-icon="agent"></i><span><b>智能体</b><small>写入和执行命令前确认</small></span><i data-icon="check"></i></button>
-          <button role="menuitemradio" data-mode="read"><i data-icon="book"></i><span><b>只读</b><small>查阅项目并回答问题</small></span><i data-icon="check"></i></button>
-        </div>
-      </div>
-      <span id="hint">Shift + Enter 换行</span>
+      <button id="mode" class="text-action" aria-haspopup="listbox"><i data-icon="agent"></i><span>逐项确认</span><i data-icon="down"></i></button>
+      <button id="style" class="text-action" aria-haspopup="listbox" title="表达风格 (/style)"><span>code</span><i data-icon="down"></i></button>
+      <button id="context" class="text-action" title="上下文 (/context)"><span>上下文</span></button>
+      <span id="hint"></span>
     </footer>
   </div>
 </body>

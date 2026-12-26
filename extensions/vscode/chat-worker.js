@@ -2,7 +2,7 @@
 // 只在单独的 Node 进程中加载用户安装的 CLI。模型配置和 SDK 对象不进入网页。
 const path = require('node:path');
 const fs = require('node:fs');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const root = process.cwd();
 const cli = path.dirname(path.dirname(process.argv[2]));
 const project = process.argv[3] === 'project';
@@ -10,7 +10,7 @@ const read = ['read_file', 'list_dir', 'glob', 'grep'];
 const write = ['write_file', 'edit_file', 'create_dir', 'run_tests', 'run_build', 'run_shell'];
 const scan = ['list_dir', 'glob', 'grep'];
 const source = file => require(path.join(cli, 'src', file));
-let client, running, pending, saved, apiKeys = [];
+let client, running, pending, saved, bridge, apiKeys = [];
 function send(data) {
   if (process.connected) process.send(data, () => {});
 }
@@ -34,7 +34,9 @@ function configure() {
     model: (a === current && (process.env.APICODE_MODEL || (a.name === saved.lastApi && saved.lastModel))) ||
       a.selectedModel || a.model || ''
   }));
-  send({type:'config', profiles, current: current?.name || ''});
+  bridge=require('./cli-bridge').createBridge({source,root,project,clean,prompt,saved});
+  send({type:'config',profiles,current:current?.name || '',commands:bridge.commands,
+    preferences:bridge.status(),vim:!!saved.vim});
 }
 
 async function create(m) {
@@ -64,14 +66,18 @@ async function create(m) {
   if (!api || !m.model) throw Error('CONFIG');
   const sdk = await source('sdk').createClient({
     api:m.api, model:m.model, cwd:root, EngineClass:SidebarEngine, mode:'default',
-    permissionMode:'default', noHooks:true, mcp:false, skills:[], maxSteps:40,
+    permissionMode:'default', noHooks:true, mcp:false, skills:bridge.skills, maxSteps:40,
     savedConfig:{...saved, apis:[api], hooks:{}, customTools:[], autoMemory:false,
       allowOutsideProject:false, requireReadBeforeWrite:true}
   });
   if (m.history?.length) {
     // 已保存的消息只包含用户和助手文字，不能恢复工具调用、附加文件和授权状态。
     sdk.engine.loadMessages(m.history);
-    sdk.engine.agent.taskState = source('task-state').createTaskState(m.text);
+    sdk.engine.agent.taskState = source('task-state').createTaskState('');
+  }
+  if (m.recovery?.length) {
+    const state=sdk.engine.agent.taskState ||= source('task-state').createTaskState('');
+    source('task-reliability').restore(state,{operations:m.recovery});
   }
   return sdk;
 }
@@ -129,8 +135,9 @@ async function confirm(job, request) {
     if (!contained(args.path)) return false;
     if (source('permissions').evaluatePermission(saved.permissions, name, args, {rootDir:root}).action !== 'ask') return true;
   }
-  if (job.mode !== 'agent' && !read.includes(name)) return false;
-  if (![...read,...write].includes(name)) return false;
+  const external=name.startsWith('mcp__');
+  if (job.mode==='read' && !read.includes(name)) return false;
+  if (!external && ![...read,...write].includes(name)) return false;
   // 超长命令不允许只展示一部分就执行。
   const raw = String(preview || JSON.stringify(args,null,2));
   if (name.startsWith('run_') && (raw.length > 16000 || clean(raw,16000) !== raw)) {
@@ -143,7 +150,12 @@ async function confirm(job, request) {
   const initial = edit && snapshot(target);
   if (edit && !initial) return false;
   const change = edit ? compare(name,args,initial.before) : undefined;
-  const result = await prompt(job,{kind:'confirm',name,preview:clean(raw,16000),target,change});
+  // 工作区的记住选项只匹配同一项目、同一工具和完整参数，避免生成宽泛的 CLI 权限规则。
+  const policy=source('permissions').evaluatePermission(saved.permissions,name,args,{rootDir:root}).action;
+  if (policy==='deny') return false;
+  const key=policy==='ask' || external ? '' :
+    createHash('sha256').update(JSON.stringify([root,name,args])).digest('hex');
+  const result = await prompt(job,{kind:'confirm',name,preview:clean(raw,16000),target,change,key});
   if (result!==true || job.controller.signal.aborted) return false;
   if (edit) {
     const current=snapshot(target);
@@ -162,8 +174,12 @@ function fail(id, err) {
     : '请求未完成' + (Number.isInteger(status) ? '（HTTP ' + status + '）' : '') + '，请检查模型、网络和 Apicode CLI 版本。';
   send({type:'error',id,text});
 }
+function recovery() {
+  return (client?.engine.agent.taskState?.uncertain || []).map(({name,key,at})=>({name,key,at}));
+}
 async function turn(m) {
-  const job = running = {id:m.id, mode:project && m.mode === 'agent' ? 'agent' : 'read', controller:new AbortController()};
+  const job = running = {id:m.id,api:m.api,mode:project && ['agent','auto'].includes(m.mode) ? m.mode : 'read',
+    controller:new AbortController(),inbox:new (source('turn-inbox').TurnInbox)()};
   const post = (type, extra) => {
     if (!job.controller.signal.aborted) send({type,id:m.id,...extra});
   };
@@ -171,12 +187,32 @@ async function turn(m) {
     if (!client) client = await create(m);
     if (job.controller.signal.aborted) return;
     const {engine} = client;
+    const writing=job.mode!=='read';
+    // 工具保持显式 ask，自动模式也要经过未保存文档检查、路径和快照复核。
+    engine.setMode(writing ? 'default' : 'plan');
+    if (m.command) {
+      const output=await bridge.execute(job,client,m.text);
+      if (!output.message) {
+        post('command',{...output,preferences:bridge.status(engine),recovery:recovery()});
+        return;
+      }
+      m.text=output.message;
+      post('expanded',{notice:output.text});
+    }
+    if (m.edit) {
+      const previous=engine.editLastUser();
+      if (previous.ok) engine.agent.messages.length=previous.index;
+    }
     engine.files=m.files;
     const agent = engine.agent;
-    agent.allowedTools = ['ask_user', ...(project ? [...read, 'todo_write'] : []),
-      ...(job.mode === 'agent' ? write : [])];
-    agent.acceptanceGate = job.mode === 'agent' && saved.acceptanceGate !== false;
-    engine.setMode(job.mode === 'agent' ? 'default' : 'plan');
+    const mcpTools=writing ? (engine.getMcp()?.status() || []).flatMap(s=>(s.tools || []).map(t=>t.tool)) : [];
+    agent.allowedTools = ['ask_user', ...(project ? [...read, 'todo_write','load_skill'] : []),
+      ...(writing ? [...write,...mcpTools] : [])];
+    agent.acceptanceGate = writing && saved.acceptanceGate !== false;
+    const operations=new Set();
+    function changed() {
+      post('operations',{operations:[...operations],recovery:recovery()});
+    }
     const res = await client.run(m.text, {
       signal:job.controller.signal,
       confirm:req => confirm(job, req),
@@ -185,19 +221,35 @@ async function turn(m) {
           options:(req.options || []).map(x => clean(x,120))});
         return typeof answer === 'string' ? answer.slice(0,4000) : '';
       },
+      hasSteering:()=>job.inbox.steering.length>0,
+      takeSteering:()=>{
+        const extra=job.inbox.take();
+        if (extra.length) post('steered',{count:extra.length});
+        return extra;
+      },
+      onOperationStart:op=>{operations.add(op);changed();},
+      onOperationEnd:op=>{operations.delete(op);changed();},
       onText:text => post('delta',{text}),
-      onNotice:text => post('notice',{text:clean(text,900)}),
+      onReasoning:text=>post('reasoning',{text:clean(text,4000)}),
+      onNotice:(text,meta) => { if (!meta?.verification) post('notice',{text:clean(text,900)}); },
       onToolStart:({id,name,args}) => post('tool',{call:id, name,
         detail:clean(args?.path || args?.command || args?.pattern || '', 200),
         args:clean(JSON.stringify(args,null,2),4000)}),
       onToolResult:({id,name,result,diffs}) => post('result',{call:id,name,
         ok:!/^(\u274c|⛔|⏱|命令退出码|未执行)/.test(String(result)), output:clean(result),
+        todos:bridge.status(engine).todos,
         files:(diffs || []).map(d => path.relative(root,d.path || root)).filter(Boolean)})
     });
-    post('done',{text:res.content || '',tokens:res.usage?.totalTokens || 0,
-      warning:res.verification?.ok === false ? clean((res.verification.reasons || []).join('\n'),900) : ''});
+    const check=res.verification;
+    post('done',{text:res.content || '',tokens:res.usage?.totalTokens || 0,preferences:bridge.status(engine),
+      recovery:recovery(),verification:check?.ok===false ? check.status || 'failed' : '',
+      warning:check?.ok===false && !/待核实 ·|待验证 ·|⚠️/.test(res.content || '')
+        ? clean(source('task-reliability').pendingNotice(agent.taskState) || check.reasons?.[0] || '',400) : ''});
   } catch (e) {
-    if (!job.controller.signal.aborted) fail(job.id, e);
+    if (!job.controller.signal.aborted) {
+      if (m.command) post('command',{text:'命令执行失败，请检查 CLI 版本、配置和项目权限。',failed:true});
+      else fail(job.id, e);
+    }
   } finally {
     if (client) client.engine.files=undefined;
     pending?.resolve(null);
@@ -212,6 +264,15 @@ function abort() {
   pending = undefined;
 }
 process.on('message', m => {
+  if (m.type === 'complete' && bridge) {
+    let items=[];
+    try { items=bridge.complete(client?.engine,m.kind,m.query); } catch {}
+    send({type:'matches',id:m.id,items});
+    return;
+  }
+  if (m.type==='steer' && running?.id===m.id) running.inbox.submit('/steer '+m.text,true);
+  if (m.type==='progress' && running?.id===m.id)
+    send({type:'notice',id:m.id,text:clean(source('task-progress').describe(client?.engine.agent.taskState))});
   if (m.type === 'run' && !running) void turn(m);
   if (m.type === 'answer' && running?.id === m.id && pending && pending.qid === m.qid) {
     pending.resolve(m.answer);
@@ -219,13 +280,9 @@ process.on('message', m => {
   }
   if (m.type === 'cancel' && running?.id === m.id) abort();
   if (m.type === 'models' && !running) {
-    const api = profile(m.api);
-    if (!api) return send({type:'models',id:m.id,models:[]});
-    source('api').fetchModelsForConfig(api)
-      .then(r => send({type:'models',id:m.id,models:(r.models || []).filter(s=>typeof s==='string').slice(0,5000)}))
-      .catch(() => send({type:'models',id:m.id,models:[]}));
+    bridge.models(m.api).then(models=>send({type:'models',id:m.id,models}));
   }
 });
 process.on('disconnect', () => { abort(); client?.close(); process.exit(0); });
 try { configure(); }
-catch { send({type:'setup',text:'无法加载 Apicode SDK，请确认用户设置中的 CLI 路径并安装 api-code-cli 1.25.6 或更高版本。'}); }
+catch { send({type:'setup',text:'无法加载 Apicode SDK，请确认用户设置中的 CLI 路径并安装 api-code-cli 1.25.7 或更高版本。'}); }

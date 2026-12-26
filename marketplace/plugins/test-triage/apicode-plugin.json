@@ -1,6 +1,6 @@
 {
   "name": "test-triage",
-  "version": "1.25.7",
+  "version": "1.25.8",
   "description": "定位测试日志首个常见错误，给出分类与复测建议。",
   "tags": [
     "test",
