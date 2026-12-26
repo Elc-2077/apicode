@@ -425,7 +425,8 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
       return { call, info, result: '未执行。请先根据最新用户输入重新决定此操作。', reviewImages: [] };
     }
     const args = info.args || {};
-    const callId = info.id || info.name;
+    const callId = info.id ?? info.name;
+    const reliability = require('./task-reliability');
     if (hooks.onToolStart) hooks.onToolStart({ id: callId, name: info.name, args });
     const endSpan = agent.logger && agent.trace ? agent.logger.startSpan(agent.trace, 'tool.' + info.name, { tool: info.name }) : null;
     const callCtx = Object.assign({}, toolCtx, { _diffs: [] });
@@ -443,7 +444,9 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
         // Stop repeating the same failed call. A different operation resets the streak.
         const stalled = correction && last && last.count >= family.getFamilyProfile(agent.model, agent.type).loopLimit
           && last.key === info.name + '|' + family.stableArgsKey(args) && /^(❌|⛔)/.test(String(last.result));
-        result = stalled ? last.result : await executeTool(info.name, args, callCtx);
+        const blocked = reliability.blocked(agent,info.name,args);
+        result = blocked || (stalled ? last.result : await reliability.invoke(agent,info.name,args,callCtx,executeTool));
+        callCtx.blocked = !!blocked;
         if (stalled && hooks.onNotice) hooks.onNotice('跳过重复失败调用 ' + info.name + '，请先检查原因或调整参数。');
         callCtx.skipped = stalled;
         if (endSpan) endSpan({ status: String(result).startsWith('❌') || String(result).startsWith('⛔') ? 'error' : 'ok' });
@@ -452,6 +455,8 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
         throw e;
       }
     }
+    // 用原始返回值识别循环，动态变化的次数和纠错提示不算新进展。
+    const rawResult = result;
     // 失败自纠偏：相同参数的同一工具调用连续重复时，附带针对模型家族的提醒（防止 DeepSeek 等陷入无效循环）
     if (correction && !(info.parseError)) {
       try {
@@ -465,7 +470,9 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
     // 结构化任务状态：编辑类工具记录已改文件，todo_write 同步待办清单（验收闸门 / 压缩保留用）
     try {
       if (callCtx._diffs && callCtx._diffs.length && typeof agent._noteEditedFiles === 'function') {
-        agent._noteEditedFiles(callCtx._diffs.map(d => d && d.path).filter(Boolean));
+        const changes = callCtx._diffs.filter(d => d?.path && (d.oldText == null || d.oldText !== d.newText));
+        agent._noteEditedFiles(changes.map(d => d.path));
+        require('./task-evidence').linkChanges(agent.taskState, changes);
       }
       if (info.name === 'todo_write' && typeof agent._syncTaskTodos === 'function') agent._syncTaskTodos();
     } catch (e) { /* 状态维护失败不影响主流程 */ }
@@ -490,6 +497,8 @@ async function executeToolBatch(agent, calls, hooks, mapCall) {
       plan.adjustments = plan.adjustments.slice(-8);
       result += '\n请对照上面的错误定位组件并修复，编辑后将自动复测。';
     }
+    const diagnosis = reliability.observe(agent,info.name,args,rawResult,callCtx.skipped || callCtx.blocked);
+    if (diagnosis && typeof result === 'string') result += diagnosis;
     const adjustment = require('./task-progress').observe(agent, info.name, result, args);
     if (adjustment && typeof result === 'string') result += adjustment;
     if (hooks.onToolResult) hooks.onToolResult({ id: callId, name: info.name, result, diffs: callCtx._diffs.length ? callCtx._diffs : undefined });

@@ -37,6 +37,7 @@
 | `diagnostics` 🆕 | 对指定文件运行 LSP 诊断（语法 / 类型错误），返回错误与警告 | ❌ |
 | `search_symbols` 🆕 | 按名称搜索函数 / 类 / 方法 / 变量 / 类型定义（JS/TS/Python/Go/Rust/Java/C#/Ruby/PHP/C/C++/Swift） | ❌ |
 | `video_frames` 🆕 | 调用本机 ffmpeg 从视频均匀抽帧（默认 6 帧），再用 `read_image` 查看 | ❌ |
+| `browser_flow` | 按顺序填写、点击和断言，独立运行三个视口，留存脱敏结果 | ✅ |
 | `browser_open` / `browser_snapshot` / `browser_screenshot` 🆕 | 无头浏览器打开网页、获取页面结构与可交互元素编号、截取页面 PNG | ❌ |
 | `browser_click` / `browser_type` / `browser_eval` / `browser_close` 🆕 | 点击元素 / 输入文本 / 执行页面 JS / 关闭浏览器 | ✅（eval / 点击 / 输入需确认） |
 | `computer_screenshot` 🆕 | 截取当前桌面屏幕为 PNG（Computer Use） | ❌ |

@@ -1,0 +1,13 @@
+{
+  "name": "diff-review",
+  "version": "1.25.6",
+  "description": "按文件汇总补丁，标记冲突、调试输出和被跳过的测试。",
+  "tags": [
+    "git",
+    "diff",
+    "review"
+  ],
+  "author": "apicode",
+  "main": "index.js",
+  "hooks": {}
+}

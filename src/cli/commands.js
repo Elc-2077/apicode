@@ -617,6 +617,15 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
         await hub.runPluginForUI(ui, { config, rootDir, engine, indexUrl: config.marketplaceIndex });
         break;
       }
+      if (sub === 'verify' || sub === 'upgrade') {
+        if (!arg) { ui.showError('用法：/plugin '+sub+' <名称>'); break; }
+        const options={type:'plugin',rootDir,config};
+        const result=sub==='verify' ? mk.verifyInstalled(arg,options) : await mk.upgradeInstalled(arg,options);
+        if (!result.ok) { ui.showError(result.error); break; }
+        if (sub==='upgrade') hub.reloadEnginePlugins(engine);
+        ui.showInfo(arg+'@'+result.version+' · '+(sub==='verify'?'文件校验通过':'已升级并重新加载'));
+        break;
+      }
       if (sub === 'list') {
         const list = mk.loadPlugins(rootDir, { includeDisabled: true });
         if (!list.length) { ui.showInfo('还没有安装任何插件。用 /hub 或 apicode hub 浏览市场，或 /plugin install <名称>'); break; }
@@ -637,7 +646,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
         if (mk.isMarketplaceRef(arg)) r = await mk.installFromMarketplace(arg.replace(/^(marketplace|hub|mp):/i, ''), { rootDir, config });
         else if (/^[a-z0-9][a-z0-9._-]*$/i.test(arg) && !require('fs').existsSync(arg)) {
           const hubRes = await mk.installFromMarketplace(arg, { rootDir, config });
-          r = hubRes.ok ? hubRes : await mk.installPlugin(arg, { rootDir });
+          r = !hubRes.ok && hubRes.error?.startsWith('市场里没有') ? await mk.installPlugin(arg, { rootDir }) : hubRes;
         } else r = await mk.installPlugin(arg, { rootDir });
         if (!r.ok) { ui.showError('安装失败：' + r.error); break; }
         mk.setPluginEnabled(r.name, true);
@@ -833,6 +842,7 @@ function cleanup(ui) {
 
 const DOCK_SLASH_COMMANDS = [
   { cmd: '/map', desc: '项目结构、依赖、接口与测试，如 /map login' },
+  { cmd: '/resolve', desc: '核实中断的外部操作 · 序号 done 或 retry' },
   { cmd: '/progress', desc: '查看当前计划、动态调整与待验证项' },
   { cmd: '/queue', desc: '查看消息队列，run 继续或 clear 清空' },
   { cmd: '/steer', desc: '运行中追加当前任务的要求' },

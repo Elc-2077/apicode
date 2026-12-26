@@ -75,6 +75,7 @@ async function runExtraTool(name, args, ctx = {}) {
   const resolve = (p) => path.resolve(rootDir, p || '.');
 
   // 浏览器 / 电脑控制类工具已拆到 tools-extra-browser.js
+  if (name === 'browser_flow') return (await require('./browser-flow').runFlow(args,ctx)).text;
   if (name === 'browser_review') return require('./layout-review').review(args, ctx);
   if (name.startsWith('browser_') || name.startsWith('computer_')) {
     return runBrowserComputerTool(name, args);
@@ -326,16 +327,17 @@ async function runExtraTool(name, args, ctx = {}) {
       return (overview + '\n' + repoMap.renderRepoMap(map, { focus: args.focus, maxChars: limit - overview.length })).slice(0,limit);
     }
     case 'search_code': {
+      const budget = Math.max(200, Math.min(20000,Number(args.max_chars)||6000));
       const mode = args.mode === 'vector' || args.mode === 'keyword' ? args.mode : 'auto';
       if (mode !== 'keyword') {
         const vopts = { limit: args.limit, cacheDir: ctx.cacheDir, refresh: args.refresh === true, config: ctx.config };
         try {
           const vr = await vectorIndex.searchVector(rootDir, args.query, vopts);
-          if (vr.ok && vr.results && vr.results.length) return vectorIndex.formatVectorResults(vr);
+          if (vr.ok && vr.results && vr.results.length) return vectorIndex.formatVectorResults(vr).slice(0,budget);
           if (vr.ok) {
             // 向量没有命中：auto 模式回退关键字检索补充
             const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir, refresh: args.refresh === true });
-            const text = repoMap.formatSearchCode(r);
+            const text = repoMap.formatSearchCode(r,budget);
             return `语义向量检索未命中，已回退关键字检索（TF-IDF）：\n${text}`;
           }
           if (mode === 'vector') {
@@ -349,7 +351,7 @@ async function runExtraTool(name, args, ctx = {}) {
         }
       }
       const r = repoMap.searchCode(rootDir, args.query, { limit: args.limit, cacheDir: ctx.cacheDir, refresh: args.refresh === true });
-      const text = repoMap.formatSearchCode(r);
+      const text = repoMap.formatSearchCode(r,budget);
       if (mode !== 'keyword' && !vectorIndex.resolveEmbeddingConfig(ctx.config).available) {
         return text + '\n（提示：未配置 embeddings，当前为 TF-IDF 词袋检索；配置后可启用语义向量索引）';
       }

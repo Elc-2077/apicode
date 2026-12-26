@@ -37,9 +37,9 @@ function parseCallArgs(raw) {
 }
 
 /** 验收闸门（阶段 3）：模型想结束本轮时检查客观验收条件，返回 { nudge } 或 { warning } 或 null */
-function gateCheck(agent, attempts) {
+function gateCheck(agent, attempts, answer) {
   if (typeof agent._checkAcceptanceGate !== 'function') return null;
-  try { return agent._checkAcceptanceGate(attempts); } catch (e) { return null; }
+  try { return agent._checkAcceptanceGate(attempts, answer); } catch (e) { return { warning: "⚠️ 验收状态不可用" }; }
 }
 
 async function runOpenAI(userMessage, hooks) {
@@ -52,6 +52,8 @@ async function runOpenAI(userMessage, hooks) {
   for (let step = 0; step < this.maxSteps; step++) {
     // 后台子 Agent 完成通知：在下一步开始时交给模型，避免模型反复轮询
     require('./task-progress').beforeRequest(this, hooks);
+    if (this._recovery?.stopped) return { stopped:true, usage:this.usage,
+      content:'连续操作没有进展，已暂停。请用 /progress 查看故障记录，再调整方案继续。' };
     const inboxMsg = this._drainSubagentInbox();
     if (inboxMsg) {
       this.messages.push({ role: 'user', content: inboxMsg });
@@ -142,7 +144,7 @@ async function runOpenAI(userMessage, hooks) {
         hooks.onNotice('\n⚠️ 模型连续未返回内容，本轮已停止。可输入「继续」重试，或切换模型。');
       }
       // 验收闸门：有客观验收条件未满足时不允许宣布完成，注入提醒让模型继续
-      const gate = String(finalText || '').trim() ? gateCheck(this, gateAttempts) : null;
+      const gate = String(finalText || '').trim() ? gateCheck(this, gateAttempts, combinedText + finalText) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
         if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
@@ -151,7 +153,7 @@ async function runOpenAI(userMessage, hooks) {
       }
       return {
         stopped: !String(finalText || '').trim(),
-        content: ((combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）') + (gate && gate.warning ? '\n\n' + gate.warning : ''),
+        content: ((combinedText + finalText) || '（模型本轮未返回任何内容，可能是空响应或被中断，已跳过写入历史）') + (gate && gate.warning && !this.taskState?.declined ? '\n\n' + gate.warning : ''),
         usage: this.usage
       };
     }
@@ -219,6 +221,8 @@ async function runAnthropic(userMessage, hooks) {
 
   for (let step = 0; step < this.maxSteps; step++) {
     require('./task-progress').beforeRequest(this, hooks);
+    if (this._recovery?.stopped) return { stopped:true, usage:this.usage,
+      content:'连续操作没有进展，已暂停。请用 /progress 查看故障记录，再调整方案继续。' };
     const inboxMsg = this._drainSubagentInbox();
     if (inboxMsg) {
       this.messages.push({ role: 'user', content: inboxMsg });
@@ -299,14 +303,14 @@ async function runAnthropic(userMessage, hooks) {
       if (!String(textOut || '').trim() && hooks.onNotice) {
         hooks.onNotice('\n⚠️ 模型连续未返回内容，本轮已停止。可输入「继续」重试，或切换模型。');
       }
-      const gate = String(textOut || '').trim() ? gateCheck(this, gateAttempts) : null;
+      const gate = String(textOut || '').trim() ? gateCheck(this, gateAttempts, combinedText + textOut) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
         if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
         this.messages.push({ role: 'user', content: gate.nudge });
         continue;
       }
-      return { stopped: !String(textOut || '').trim(), content: combinedText + textOut + (gate && gate.warning ? '\n\n' + gate.warning : ''), usage: this.usage };
+      return { stopped: !String(textOut || '').trim(), content: combinedText + textOut + (gate && gate.warning && !this.taskState?.declined ? '\n\n' + gate.warning : ''), usage: this.usage };
     }
 
     // 一轮里的多个工具调用并行执行（确认框串行排队）
@@ -363,6 +367,8 @@ async function runResponses(userMessage, hooks) {
   let gateAttempts = 0;
   for (let step = 0; step < this.maxSteps; step++) {
     require('./task-progress').beforeRequest(this, hooks);
+    if (this._recovery?.stopped) return { stopped:true, usage:this.usage,
+      content:'连续操作没有进展，已暂停。请用 /progress 查看故障记录，再调整方案继续。' };
     const inboxMsg = this._drainSubagentInbox();
     if (inboxMsg) {
       this.messages.push({ role: 'user', content: inboxMsg });
@@ -393,7 +399,7 @@ async function runResponses(userMessage, hooks) {
         continue;
       }
       if (!String(r.text || '').trim() && hooks.onNotice) hooks.onNotice('\n⚠️ 模型未返回内容。\n');
-      const gate = String(r.text || '').trim() ? gateCheck(this, gateAttempts) : null;
+      const gate = String(r.text || '').trim() ? gateCheck(this, gateAttempts, combinedText) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
         if (hooks.onNotice) hooks.onNotice(`\n🚧 ${gate.nudge}\n`);
@@ -401,7 +407,7 @@ async function runResponses(userMessage, hooks) {
         combinedText = '';
         continue;
       }
-      return { stopped: !hasText, content: (combinedText || '（模型本轮未返回任何内容）') + (gate && gate.warning ? '\n\n' + gate.warning : ''), usage: this.usage };
+      return { stopped: !hasText, content: (combinedText || '（模型本轮未返回任何内容）') + (gate && gate.warning && !this.taskState?.declined ? '\n\n' + gate.warning : ''), usage: this.usage };
     }
     const toolMessages = [];
     const imageParts = [];

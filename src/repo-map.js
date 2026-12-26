@@ -19,7 +19,7 @@ const os = require('os');
 const crypto = require('crypto');
 const symbolIndex = require('./symbol-index');
 const codeIndex = require('./code-index');
-const { rankBySimilarity } = require('./memory-vector');
+const graph = require('./code-graph');
 
 const IGNORE_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', 'target', 'vendor', '.next', '.nuxt', '.cache', 'coverage', '__pycache__', '.venv', 'venv', '.idea', '.vscode', '.apicode']);
 
@@ -37,6 +37,13 @@ function extractImports(text, lang) {
   const out = [];
   const lines = String(text || '').split(/\r?\n/);
   for (const line of lines) {
+    if (lang === 'go') {
+      const m = /^\s*(?:import\s+)?(?:[._\w]+\s+)?["\x60]([\w./-]+)["\x60]/.exec(line);
+      if (m) out.push(m[1]);
+    }
+    if (lang === 'js' || lang === 'ts') {
+      for (const m of line.matchAll(/(?:from\s*|(?:require|import)\s*\(\s*)['"]([^'"]{1,180})['"]/g)) out.push(m[1]);
+    }
     for (const re of IMPORT_PATTERNS) {
       const m = re.exec(line);
       if (!m) continue;
@@ -45,7 +52,7 @@ function extractImports(text, lang) {
       break;
     }
   }
-  return out.slice(0, 200);
+  return [...new Set(out)].slice(0, 200);
 }
 
 function cacheDirFor(opts = {}) {
@@ -73,15 +80,26 @@ function writeCache(file, files) {
   } catch (e) { /* 缓存写失败不影响结果 */ }
 }
 
-function resolveImport(spec, fromFile, allFiles) {
+function resolveImport(spec, fromFile, allFiles, root) {
   if (!spec || /^node:|^[a-z]+:/.test(spec)) return null;
   const fromDir = path.dirname(fromFile);
   const candidates = [];
-  if (spec.startsWith('.')) {
+  if (fromFile.endsWith('.py')) {
+    const prefix = spec.match(/^\.+/)?.[0].length || 0;
+    const suffix = spec.slice(prefix).replace(/\./g,path.sep);
+    for (const start of prefix ? [path.resolve(fromDir,'../'.repeat(prefix-1))] : [fromDir,root || fromDir,path.dirname(fromDir)]) {
+      const mod = path.resolve(start,suffix);
+      candidates.push(mod+'.py',path.join(mod,'__init__.py'));
+    }
+  } else if (spec.startsWith('.')) {
     const base = path.resolve(fromDir, spec);
     candidates.push(base);
+    if (/\.m?js$/.test(base)) candidates.push(base.replace(/\.m?js$/,'.ts'),base.replace(/\.m?js$/,'.tsx'));
     for (const ext of ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.json', '.py', '.go', '.rs']) candidates.push(base + ext);
     for (const ext of ['.js', '.ts', '.jsx', '.tsx', '.py']) candidates.push(path.join(base, 'index' + ext));
+  } else if (spec.startsWith('@/') && root) {
+    const base = path.resolve(root,'src',spec.slice(2));
+    for (const ext of ['.js','.jsx','.ts','.tsx','/index.js','/index.ts']) candidates.push(base+ext);
   } else if (spec.startsWith('/')) {
     candidates.push(spec);
   } else {
@@ -105,7 +123,7 @@ function buildRepoMap(rootDir, opts = {}) {
   const root = path.resolve(rootDir || process.cwd());
   const maxFiles = opts.maxFiles || 5000;
   const useCache = opts.cache !== false;
-  const cacheFile = path.join(cacheDirFor(opts), rootHash(root) + '.json');
+  const cacheFile = path.join(cacheDirFor(opts), 'repo-' + rootHash(root) + '.json');
   const prev = useCache && !opts.force ? readCache(cacheFile) : {};
   const nextCache = {};
   const files = [];
@@ -133,7 +151,7 @@ function buildRepoMap(rootDir, opts = {}) {
       const relKey = path.resolve(full);
       absSet.add(relKey);
       const cached = prev[relKey];
-      if (cached && cached.endpoints && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      if (cached && cached.freq && cached.calls && cached.ctimeMs === st.ctimeMs && cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
         reused++;
         files.push(Object.assign({}, cached, { file: full, rel }));
         nextCache[relKey] = cached;
@@ -141,12 +159,13 @@ function buildRepoMap(rootDir, opts = {}) {
       }
       let text = '';
       try { text = fs.readFileSync(full, 'utf8'); } catch (e) { continue; }
-      let symbols;
-      if (codeIndex.hasTypeScript() && (lang === 'js' || lang === 'ts')) {
+      let symbols, ast;
+      if ((lang === 'js' || lang === 'ts') && codeIndex.hasTypeScript()) {
         // JS/TS 用真正的 AST 提取定义（排除函数内局部变量），比正则更准
         const seenSym = new Set();
         symbols = [];
-        for (const d of codeIndex.extractDefs(text, full, lang)) {
+        ast = codeIndex.parseFile(text, full, lang);
+        for (const d of ast.defs) {
           if (d.local || d.kind === 'property') continue;
           const key = d.kind + '|' + d.name + '|' + (d.container || '');
           if (seenSym.has(key)) continue;
@@ -157,12 +176,12 @@ function buildRepoMap(rootDir, opts = {}) {
         symbols = symbolIndex.extractSymbolsFromText(text, full, lang).map(s => ({ name: s.name, kind: s.kind, line: s.line }));
       }
       const imports = extractImports(text, lang);
-      const rec = { mtimeMs: st.mtimeMs, size: st.size, lang, lines: text.split(/\r?\n/).length, symbols, imports, endpoints: require('./architecture').endpoints(text) };
+      const rec = { ...graph.metadata(text,ast), ctimeMs: st.ctimeMs, ino:st.ino, mtimeMs: st.mtimeMs, size: st.size, lang, lines: text.split(/\r?\n/).length, symbols, imports, endpoints: require('./architecture').endpoints(text) };
       nextCache[relKey] = rec;
       files.push(Object.assign({}, rec, { file: full, rel }));
     }
   }
-  if (useCache) writeCache(cacheFile, nextCache);
+  if (useCache && (reused !== files.length || Object.keys(prev).length !== files.length)) writeCache(cacheFile, nextCache);
 
   // 解析 import → 文件边
   const edges = [];
@@ -170,7 +189,7 @@ function buildRepoMap(rootDir, opts = {}) {
   const byAbs = new Map(files.map(f => [path.resolve(f.file), f]));
   for (const f of files) {
     for (const spec of f.imports || []) {
-      const target = resolveImport(spec, path.resolve(f.file), absSet);
+      const target = resolveImport(spec, path.resolve(f.file), absSet, root);
       if (!target || target === path.resolve(f.file)) continue;
       const to = byAbs.get(target);
       if (!to) continue;
@@ -183,7 +202,8 @@ function buildRepoMap(rootDir, opts = {}) {
     f.score = f.symbols.length * 2 + f.incoming * 4 + Math.log2(1 + (f.lines || 0));
   }
   files.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
-  return { rootDir: root, files, edges, builtAt: Date.now(), scanned: files.length, reused };
+  const calls = graph.edges(files, edges);
+  return { rootDir: root, files, edges, calls, builtAt: Date.now(), scanned: files.length, reused };
 }
 
 /** 渲染紧凑仓库地图文本 */
@@ -223,45 +243,18 @@ function searchCode(rootDir, query, opts = {}) {
   const q = String(query == null ? '' : query).trim();
   if (!q) return { ok: false, error: '缺少 query', results: [] };
   const map = opts.map || buildRepoMap(root, { cacheDir: opts.cacheDir, force: opts.refresh, maxFiles: opts.maxFiles || 3000 });
-  const limit = Math.max(1, Math.min(30, opts.limit || 8));
-  const docs = [];
-  for (const f of map.files.slice(0, opts.maxFiles || 3000)) {
-    let text;
-    try { text = fs.readFileSync(f.file, 'utf8'); } catch (e) { continue; }
-    docs.push({ f, text: text.slice(0, 200000) });
-  }
-  const arch = require('./architecture');
-  const terms = arch.tokens(q);
-  const graph = arch.buildGraph(map);
-  const ranked = rankBySimilarity(docs.map(d => d.text), q, { keywordBonus: 0.35 })
-    .map(r => ({ ...r, score: r.score + Math.min(1.5, arch.relevance(docs[r.index].f, terms) / 10) }))
-    .sort((a,b) => b.score - a.score)
-    .filter(r => r.score > 0.04)
-    .slice(0, limit);
-  const results = ranked.map(r => {
-    const d = docs[r.index];
-    const lines = d.text.split(/\r?\n/);
-    const ql = q.toLowerCase();
-    const searchTerms = terms.length ? terms : [ql];
-    const hits = [];
-    for (let i = 0; i < lines.length && hits.length < 4; i++) {
-      const low = lines[i].toLowerCase();
-      if (low.includes(ql) || searchTerms.some(t => low.includes(t))) hits.push({ line: i + 1, text: lines[i].trim().slice(0, 200) });
-    }
-    return { file: d.f.rel, impact: arch.trace(graph,d.f.rel), score: Number(r.score.toFixed(3)), semantic: Number(r.semantic.toFixed(3)), hits };
-  });
-  return { ok: true, query: q, results };
+  return graph.search(map,q,opts);
 }
 
-function formatSearchCode(r) {
+function formatSearchCode(r, maxChars = 6000) {
   if (!r.ok) return `❌ ${r.error}`;
   if (!r.results.length) return `未找到与「${r.query}」相关的代码。`;
   return r.results.map((x, i) => {
     const head = `${i + 1}. ${x.file}  (相关度 ${x.score})`;
     const hits = x.hits.map(h => `     ${h.line}: ${h.text}`).join('\n');
     const related = x.impact ? [...x.impact.tests.slice(0,3), ...x.impact.callers.slice(0,3)] : [];
-    return [head, hits, related.length ? '     相关测试与引用方 · ' + related.join(', ') : ''].filter(Boolean).join('\n');
-  }).join('\n');
+    return [head + (x.why ? ' · ' + x.why : ''), hits, related.length ? '     相关测试与引用方 · ' + related.join(', ') : ''].filter(Boolean).join('\n');
+  }).join('\n').slice(0,Math.max(200,Math.min(20000,Number(maxChars)||6000)));
 }
 
 module.exports = { buildRepoMap, renderRepoMap, searchCode, formatSearchCode, extractImports, resolveImport, rootHash, cacheDirFor };

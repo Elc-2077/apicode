@@ -13,7 +13,14 @@ export interface HookOptions {
   onToolResult?: (e: { id?: string; name: string; result: unknown }) => void;
   onComplete?: (content: string, usage: Usage, sessionStats: unknown) => void;
 }
-export interface Verification { ok: boolean; reasons: string[] }
+export interface RequirementEvidence {
+  requirement: string;
+  kind: 'edit' | 'test' | 'build';
+  ok: boolean;
+  evidence: string[];
+  missing: string[];
+}
+export interface Verification { ok: boolean; reasons: string[]; requirements?: RequirementEvidence[]; unsupported?: boolean }
 export interface RunResult { verification?: Verification; content: string; usage: Usage; sessionStats?: unknown; budgetExceeded?: boolean; [key: string]: unknown }
 export type StreamEvent =
   | { type: 'text'; text: string }
@@ -49,6 +56,8 @@ export interface ClientOptions {
   saveSession?: boolean;
   sessionId?: string;
   askUser?: HookOptions['askUser'];
+  toolTimeoutMs?: number;
+  browserFlowStepMs?: number;
   autoPlan?: boolean;
   frontendCheck?: boolean;
   responsiveCheck?: boolean;

@@ -1,5 +1,37 @@
 # 向插件市场提交插件 / 技能
 
+## 先在空目录试用
+
+1.25.6 的 CLI 随包提供一份市场索引和文件。下列命令可离线执行，默认安装到当前项目的 `.apicode` 目录。希望全局安装时，在安装、校验、升级和卸载命令上保持相同的 `--global` 选项。
+
+```bash
+apicode plugin search --bundled
+apicode plugin install bundled:diff-review
+apicode plugin verify diff-review
+apicode plugin list
+apicode plugin upgrade diff-review
+apicode plugin disable diff-review
+apicode plugin list
+apicode plugin enable diff-review
+apicode plugin remove diff-review
+
+apicode skill search --bundled
+apicode skill install bundled:form-review
+apicode skill verify form-review
+apicode skill upgrade form-review
+apicode skill disable form-review
+apicode skill list
+apicode skill enable form-review
+apicode skill remove form-review
+```
+
+- 试用 [diff-review](plugins/diff-review/index.js) 的 `custom_diff_review`，输入标准补丁可查看文件、增删和异常行。试用 [test-triage](plugins/test-triage/index.js) 的 `custom_test_triage`，输入测试日志可得到定位和复测建议。这两个插件无需读取工作区、运行命令或联网。
+- [regression-check](skills/regression-check/SKILL.md) 示范如何编写回归验证步骤，[form-review](skills/form-review/SKILL.md) 提供浏览器流程验收示例。
+- 市场包安装时会比对索引的逐文件 SHA-256。`verify` 按本机安装清单复核，发现额外文件、修改或缺失会报错。哈希用于检测变化，发布者身份需要独立的签名和可信公钥。只安装来源可信的代码。
+- `upgrade` 按原安装渠道检查版本。随包条目读取当前 CLI 中的索引，远程条目刷新市场索引。已是同一版本时也会复核文件。升级拒绝覆盖本地改动或降级，切换失败时尝试恢复旧目录。普通本地目录安装没有市场清单，需要自行管理来源。
+- `plugin disable` 按插件名在当前用户的配置中记录。技能停用只对指定作用域生效。对已经运行的会话，用 `/plugin` 重载插件或重启 CLI。重新扫描技能后生效。
+- 仓库根目录运行 `node --test test/catalog-lifecycle.test.js`，可在独立临时目录验证首次安装、工具调用、实际版本升级、损坏包拦截、切换失败恢复、停用和卸载。
+
 ## 规则
 
 1. **只改 `marketplace/` 目录**。插件提交不要修改 `src/`、`bin/` 等 agent 本体文件（CI 会检查；agent 本体改动由维护者带 `core` 标签处理）。

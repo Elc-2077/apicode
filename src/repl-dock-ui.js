@@ -23,6 +23,7 @@
 const chalk = require('chalk');
 const fs = require('fs');
 const hunkReview = require('./hunk-review');
+const toolRuns = require('./tui/tool-runs');
 const { styleTag, uiPrefixFor, DEFAULT_STYLE } = require('./styles');
 const skillPanel = require('./skill-panel');
 const fileCompletion = require('./tui/file-completion');
@@ -98,7 +99,8 @@ class REPLDockUI {
     this._wrappedMeta = [];
     this._reasoning = null;
     this._reasoningSeq = 0;
-    this._tool = null;         // 最近一个工具调用块（无 id 时的兜底）
+    this._runSeq = 0;
+    this._unkeyed = []; // 兼容没有调用 ID 的旧接口
     this._activeTools = new Map(); // 并行工具调用：调用 id → 未结束的工具块
     this._toolSeq = 0;
 
@@ -549,51 +551,49 @@ class REPLDockUI {
     this._dirty = true;
   }
 
-  /**
-   * 工具调用折叠块：默认只显示一行摘要（与思考链一致），点击展开查看参数与结果。
-   * 调用开始 startTool({name,args})，结束 endTool({name,result})。
-   */
-  startTool(ev) {
-    const name = (ev && ev.name) || '工具';
-    let argsText = '';
-    try { argsText = typeof ev.args === 'string' ? ev.args : JSON.stringify(ev.args == null ? {} : ev.args, null, 2); }
-    catch (e) { argsText = String(ev && ev.args); }
+  // 每段连续调用只有一个占位块。正文、思考或下一轮消息会隔开批次。
+  startTool(ev = {}) {
+    const name = ev.name || '工具';
+    let argsText;
+    try { argsText = typeof ev.args === 'string' ? ev.args : JSON.stringify(ev.args ?? {}, null, 2); }
+    catch { argsText = String(ev.args); }
+    if (name === 'browser_flow') argsText = require('./browser-flow').preview(ev.args || {});
     this._closeStream();
     this.endReasoning();
+    let run = this._blocks.get(this.transcript.at(-1)?.__run);
+    if (!run || run.closed) {
+      const id = 'g' + (++this._runSeq);
+      run = { id, kind: 'run', idx: this.transcript.length, calls: [], pending: 0, failed: 0, expanded: false };
+      this._blocks.set(id, run);
+      this.transcript.push({ __run: id });
+      this._wrapCache.push(null);
+    }
     const id = 't' + (++this._toolSeq);
-    const blk = {
-      id, kind: 'tool', name, argsText, resultText: '', done: false, expanded: false,
-      idx: this.transcript.length, lines: []
-    };
+    const blk = { id, kind: 'tool', name, argsText, resultText: '', done: false, expanded: false,
+      idx: run.idx, runId: run.id };
+    run.calls.push(blk);
+    run.pending++;
     this._blocks.set(id, blk);
-    this.transcript.push({ __tool: id });
-    this._wrapCache.push(null);
-    if (ev && ev.id != null) this._activeTools.set(String(ev.id), blk);
-    this._tool = blk;
-    this._invalidateBlock(blk);
+    if (ev.id == null) this._unkeyed.push(blk);
+    else {
+      const key = String(ev.id);
+      if (!this._activeTools.has(key)) this._activeTools.set(key, []);
+      this._activeTools.get(key).push(blk);
+    }
+    this._invalidateBlock(run);
     this._afterAppend();
     this._dirty = true;
   }
 
-  endTool(ev) {
-    let blk = null;
-    if (ev && ev.id != null) {
-      const key = String(ev.id);
-      blk = this._activeTools.get(key) || null;
-      if (blk) this._activeTools.delete(key);
-    }
-    if (!blk) blk = this._tool && !this._tool.done ? this._tool : null;
-    if (!blk || blk.done) {
-      // 兜底：找最后一个未结束的工具块
-      for (let i = this.transcript.length - 1; i >= 0; i--) {
-        const src = this.transcript[i];
-        if (src && src.__tool) {
-          const b = this._blocks.get(src.__tool);
-          if (b && !b.done) { blk = b; break; }
-        }
-      }
-    }
-    if (!blk || blk.done) return;
+  endTool(ev = {}) {
+    // 有 ID 时只匹配该调用。过期、重复及并行乱序回包不能写到别的调用上。
+    const key = ev.id == null ? null : String(ev.id);
+    const queue = key == null ? this._unkeyed : this._activeTools.get(key);
+    if (!queue?.length) return;
+    const i = ev.name ? queue.findIndex(b => b.name === ev.name) : 0;
+    if (i < 0) return;
+    const [blk] = queue.splice(i, 1);
+    if (key != null && !queue.length) this._activeTools.delete(key);
     blk.resultText = String(ev && ev.result != null ? ev.result : '');
     blk.diffs = Array.isArray(ev && ev.diffs) ? ev.diffs : null;
     if (blk.diffs && blk.diffs.length) {
@@ -613,32 +613,24 @@ class REPLDockUI {
       blk.rev = 0;
     }
     blk.done = true;
-    if (this._tool === blk) this._tool = null;
-    for (const [k, b] of this._activeTools) if (b === blk) this._activeTools.delete(k);
+    blk.failed = /^(?:❌|⛔|⏱|命令退出码|中断)/.test(blk.resultText);
+    const run = this._blocks.get(blk.runId);
+    run.pending--;
+    if (blk.failed) run.failed++;
     this._invalidateBlock(blk);
     this._afterAppend();
     this._dirty = true;
   }
 
   _toolLines(blk, W) {
-    const arrow = blk.expanded ? '▾' : '▸';
-    const status = blk.done ? '' : ' · 执行中…';
-    const act = blk.expanded ? '点击收起' : '点击展开';
-    let sum = styleText(arrow + ' ', { fg: PAL.accent, bold: true }) +
-      styleText(`工具调用 · ${blk.name}${status}`, { fg: PAL.dim });
-    if (blk.diffStat && (blk.diffStat.add || blk.diffStat.del)) {
-      sum += styleText(' · ', { fg: PAL.faint }) +
-        styleText(`+${blk.diffStat.add}`, { fg: PAL.green }) +
-        styleText(' ', { fg: PAL.faint }) +
-        styleText(`-${blk.diffStat.del}`, { fg: PAL.red });
-    }
-    sum += styleText(' · ' + act, { fg: PAL.faint });
-    const out = [sum];
-    // 内联 diff：文件改动直接显示在对话里（不折叠），红删绿增；可逐块「接受 / 拒绝」
+    const out = [toolRuns.summary(blk, W)];
+    blk._hits = [];
+    if (!blk.expanded) return out;
+    // 进入单个工具的详情后才计算可点击的差异行。
     if (blk.diffs && blk.diffs.length) {
       const bodyW = Math.max(4, W - 2);
       const prefix = styleText('│ ', { fg: PAL.faint });
-      let rowsLeft = 80;
+      let rowsLeft = blk.showAll ? Infinity : 80;
       let truncated = false;
       const hits = [];
       blk._hits = hits;
@@ -708,22 +700,28 @@ class REPLDockUI {
           }
         }
       }
-      if (truncated) out.push(prefix + styleText('… 改动较长，已折叠（点击展开查看结果）', { fg: PAL.faint }));
+      if (truncated) {
+        hits.push({ line: out.length, x1: 1, x2: W, kind: 'tool-more', payload: blk.id });
+        out.push(prefix + styleText('… 改动较长，已折叠，点击显示全部', { fg: PAL.cyan }));
+      }
     }
     if (blk.expanded) {
       const bodyW = Math.max(4, W - 2);
       const prefix = styleText('│ ', { fg: PAL.faint });
       const pushText = (label, text) => {
         out.push(prefix + styleText(label, { fg: PAL.dim }));
-        const rows = String(text || '').replace(/\r\n?/g, '\n').split('\n');
-        const maxRows = 30;
+        const rows = toolRuns.plain(text).split('\n');
+        const maxRows = blk.showAll ? Infinity : 30;
         const shown = rows.slice(0, maxRows);
         for (const raw of shown) {
           if (!raw) { out.push(prefix); continue; }
           const wrapped = wrapAnsi(styleText(raw, { fg: PAL.dim }), bodyW);
           for (const l of wrapped) out.push(prefix + l);
         }
-        if (rows.length > maxRows) out.push(prefix + styleText(`... 共 ${rows.length} 行，已折叠`, { fg: PAL.faint }));
+        if (rows.length > maxRows) {
+          blk._hits.push({ line: out.length, x1: 1, x2: W, kind: 'tool-more', payload: blk.id });
+          out.push(prefix + styleText('… 共 ' + rows.length + ' 行，点击显示全部', { fg: PAL.cyan }));
+        }
       };
       pushText('参数：', blk.argsText);
       pushText('结果：', blk.done ? (blk.resultText || '(无输出)') : '执行中…');
@@ -767,7 +765,15 @@ class REPLDockUI {
     this._syncWrapped(W);
     const delta = this._wrapped.length - before;
     // 回看历史时展开/收起：保持视口顶部内容不动，滚动量随行数一起调
-    if (this.scroll > 0 && delta) {
+    this._lastWrapCount = this._wrapped.length;
+    if (delta && blk.kind && blk.expanded) {
+      // 长批次原本位于屏幕底部时，单纯保持顶行会让所有新内容都落到屏幕外。
+      // 向下露出列表或详情，保留父标题，方便立即点第二级或收起。
+      const at = this._wrappedMeta.findIndex(m => m?.kind === 'reasoning-toggle' && m.id === id);
+      const height = Math.max(1,H-DOCK_H-this._todoPanelRows(H));
+      const end = Math.max(before-this.scroll, at+Math.min(height,delta+1));
+      this.scroll = Math.max(0,Math.min(this._maxScroll(W,H),this._wrapped.length-end));
+    } else if (delta && this.scroll > 0) {
       this.scroll = Math.max(0, Math.min(this._maxScroll(W, H), this.scroll + delta));
     }
     this._dirty = true;
@@ -872,6 +878,14 @@ class REPLDockUI {
   // ─────────────────────────── 忙碌 / 确认 / 二级选择 ───────────────────────────
 
   setBusy(on, label) {
+    if (!on) {
+      for (const [id, calls] of this._activeTools) {
+        while (calls.length) this.endTool({ id, result: '中断，未收到执行结果' });
+      }
+      while (this._unkeyed.length) this.endTool({ result: '中断，未收到执行结果' });
+      const last = this._blocks.get(this.transcript.at(-1)?.__run);
+      if (last) last.closed = true;
+    }
     if (on) {
       this.busy = { label: label || this._busyLabelDefault, startedAt: this.now(), elapsed: '0.0' };
       this._hidePanel();
@@ -1150,20 +1164,15 @@ class REPLDockUI {
         }
         continue;
       }
-      if (src && typeof src === 'object' && src.__tool) {
-        const blk = this._blocks.get(src.__tool);
-        const key = blk ? `${blk.done ? 1 : 0}|${blk.expanded ? 1 : 0}|${blk.resultText}|${blk.rev || 0}` : '';
-        if (!ent || ent.src !== src || ent.key !== key) {
-          ent = { src, key, lines: blk ? this._toolLines(blk, W) : [] };
+      if (src && src.__run) {
+        if (!ent || ent.src !== src) {
+          const run = this._blocks.get(src.__run);
+          ent = { src, ...toolRuns.renderRun(run, W, this._toolLines) };
           this._wrapCache[i] = ent;
         }
-        const hitSpecs = (blk && Array.isArray(blk._hits)) ? blk._hits : [];
         for (let k = 0; k < ent.lines.length; k++) {
           flat.push(ent.lines[k]);
-          const lineHits = hitSpecs.filter(h => h.line === k).map(h => ({ x1: h.x1, x2: h.x2, kind: h.kind, payload: h.payload }));
-          if (k === 0 && blk) meta.push({ kind: 'reasoning-toggle', id: blk.id, hits: lineHits });
-          else if (lineHits.length) meta.push({ hits: lineHits });
-          else meta.push(null);
+          meta.push(ent.meta[k]);
         }
         continue;
       }
@@ -1960,6 +1969,16 @@ class REPLDockUI {
     // 折叠的思考链摘要：点击展开 / 收起（流式思考中也允许点开）
     if (hit && hit.kind === 'reasoning-toggle') {
       this.toggleReasoning(hit.payload);
+      return;
+    }
+    if (hit && hit.kind === 'tool-more') {
+      const blk = this._blocks.get(hit.payload);
+      if (blk?.expanded) {
+        blk.showAll = true;
+        this._invalidateBlock(blk);
+        this._afterAppend();
+        this._dirty = true;
+      }
       return;
     }
     // 内联 diff 的 hunk 评审：点「接受 / 拒绝」立即生效（不需要等当前回合结束）

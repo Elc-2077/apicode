@@ -266,7 +266,7 @@ test('ui v1.20.3: 工具块渲染每块 [接受][拒绝] 按钮与命中区域',
   const newText = lines.join('\n');
   fs.writeFileSync(file, newText, 'utf8');
   const change = hunkReview.buildChangeSet({ path: 'a.txt', absPath: file, oldText, newText });
-  const blk = { id: 't1', name: 'edit_file', expanded: false, done: true, argsText: '{}', resultText: 'ok', diffs: [{ path: 'a.txt', diff: change.diff, absPath: file, oldText, newText }], changes: [change], diffStat: { add: 2, del: 2 } };
+  const blk = { id: 't1', name: 'edit_file', expanded: true, done: true, argsText: '{}', resultText: 'ok', diffs: [{ path: 'a.txt', diff: change.diff, absPath: file, oldText, newText }], changes: [change], diffStat: { add: 2, del: 2 } };
   const out = REPLDockUI.prototype._toolLines.call(null, blk, 100);
   const plain = out.map(l => ansi.stripAnsi(l));
   const btns = plain.filter(l => l.includes('[接受✓]') && l.includes('[拒绝]'));
@@ -307,7 +307,7 @@ test('ui v1.20.3: _hunkDecision 拒绝一块 → 写回文件、状态与统计�
   fs.writeFileSync(file, newText, 'utf8');
   const change = hunkReview.buildChangeSet({ path: 'a.txt', absPath: file, oldText, newText });
   const ui = makeUi();
-  const blk = { id: 't1', idx: 0, name: 'edit_file', expanded: false, done: true, argsText: '{}', resultText: 'ok', diffs: [{ path: 'a.txt', diff: change.diff, absPath: file, oldText, newText }], changes: [change], diffStat: { add: 2, del: 2 }, rev: 0 };
+  const blk = { id: 't1', idx: 0, name: 'edit_file', expanded: true, done: true, argsText: '{}', resultText: 'ok', diffs: [{ path: 'a.txt', diff: change.diff, absPath: file, oldText, newText }], changes: [change], diffStat: { add: 2, del: 2 }, rev: 0 };
   ui._blocks.set('t1', blk);
 
   const ok = ui._hunkDecision({ blkId: 't1', file: 0, hunk: 1 }, false);

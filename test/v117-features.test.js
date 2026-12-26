@@ -507,7 +507,9 @@ test('hub: CLI 子命令 list / search / install / remove / installed（本地�
   assert.equal(bad.code, 1);
   assert.match(bad.err, /失败/);
   const pj = await run(['list', '--json', '--force']);
-  assert.equal(JSON.parse(pj.out).items.length, 2);
+  const index = require('../marketplace/index.json');
+  assert.deepEqual(JSON.parse(pj.out).items.map(it => it.name).sort(),
+    [...index.plugins,...index.skills].map(it => it.name).sort());
 });
 
 test('hub: REPL 面板 /hub 与 /plugin（脚本化 ui.pick）', async () => {

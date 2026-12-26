@@ -1,0 +1,38 @@
+{
+  "name": "apicode-selection",
+  "displayName": "Apicode 选区审阅",
+  "description": "用 Apicode 修改选中代码，行内预览并逐段接受、拒绝或撤销。",
+  "publisher": "Elc-2077",
+  "version": "1.25.6",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "apicode.reviewSelection", "title": "Apicode: 修改选中代码", "enablement": "editorHasSelection && !editorReadonly && isWorkspaceTrusted" },
+      { "command": "apicode.reviewEnd", "title": "Apicode: 结束分块审阅", "enablement": "apicode.reviewActive" },
+      { "command": "apicode.reviewChoose", "title": "Apicode: 管理修改分块", "enablement": "apicode.reviewActive" }
+    ],
+    "menus": {
+      "editor/context": [
+        { "command": "apicode.reviewSelection", "when": "editorHasSelection && !editorReadonly && isWorkspaceTrusted", "group": "1_modification@40" },
+        { "command": "apicode.reviewChoose", "when": "apicode.reviewActive", "group": "1_modification@41" }
+      ]
+    },
+    "configuration": {
+      "title": "Apicode",
+      "properties": {
+        "apicode.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "已安装的 api-code-cli/bin/cli.js 绝对路径。留空时自动寻找用户目录中的全局安装。仅使用受信任的 CLI。"
+        }
+      }
+    }
+  }
+}

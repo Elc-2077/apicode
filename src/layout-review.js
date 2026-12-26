@@ -5,7 +5,7 @@ const expression = `(async () => {
   const root = document.documentElement;
   const width = root.clientWidth;
   const overflow = Math.max(0, root.scrollWidth - width);
-  const clipped = [], small = [], missing = [];
+  const clipped = [], small = [], missing = [], covered = [];
   for (const el of document.querySelectorAll('body *')) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
@@ -14,10 +14,19 @@ const expression = `(async () => {
     if (overflow > 1 && r.right > width + 1 && clipped.length < 5) clipped.push(key + ' (' + Math.round(r.width) + 'px)');
     if (width < 500 && el.matches('button,input:not([type=hidden]),[role=button]') &&
         Math.min(r.width,r.height) < 24 && small.length < 5) small.push(key);
+    if (covered.length<5 && el.matches('button,input:not([type=hidden]),select,textarea,a[href],[role=button]') &&
+        r.left>=0 && r.right<=width && r.top>=0 && r.bottom<=innerHeight && r.width>4 && r.height>4) {
+      const style=getComputedStyle(el);
+      if (style.visibility==='visible' && style.pointerEvents!=='none' && Number(style.opacity)>0 && !el.disabled) {
+        const x=r.left+r.width/2, y=r.top+r.height/2;
+        const top=document.elementFromPoint(x,y);
+        if (top && !el.contains(top) && !top.contains(el) && !(top.control===el)) covered.push(key.slice(0,100));
+      }
+    }
     if (el.localName === 'img' && el.complete && !el.naturalWidth && el.currentSrc && missing.length < 5)
       missing.push(key);
   }
-  return { width, overflow, clipped, small, missing };
+  return { width, overflow, clipped, small, missing, covered };
 })()`;
 
 async function scan(browser, { images = false, signal } = {}) {
@@ -32,6 +41,7 @@ async function scan(browser, { images = false, signal } = {}) {
       const label = width + '×' + height;
       if (data.overflow > 1) issues.push(label + ' 横向溢出 ' + data.overflow + 'px · ' + data.clipped.join(', ') +
         '。核对容器最小宽度、网格列和媒体查询，避免用全局隐藏滚动掩盖。');
+      if (data.covered?.length) issues.push(label + ' 控件中心被遮挡 · ' + data.covered.join(', '));
       if (data.missing.length) issues.push(label + ' 图片未加载 · ' + data.missing.join(', '));
       if (data.small.length) notes.push(label + ' 建议增大触控目标 · ' + data.small.join(', '));
       if (images) {
@@ -81,4 +91,4 @@ async function review(args, ctx) {
     return (r.ok ? '✅ ' : '❌ ') + r.text;
   });
 }
-module.exports = { scan, exclusive, review, viewports };
+module.exports = { scan, exclusive, review, viewports, expression };

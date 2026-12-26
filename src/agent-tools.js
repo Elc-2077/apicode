@@ -364,6 +364,7 @@ function previewFor(name, args, rootDir) {
     return lines.join('\n');
   }
   if (name === 'create_dir') return `创建目录: ${resolve(args.path)}`;
+  if (name === 'browser_flow') return require('./browser-flow').preview(args);
   if (name === 'browser_review') return '检查三个视口 · ' + (args.url || '当前页面') +
     (args.images === true ? ' · 将截图发送至当前模型' : ' · 只返回布局诊断');
   if (name === 'run_shell') return `执行命令${args.cwd ? ` (cwd=${args.cwd})` : ''}:\n$ ${args.command}`;
@@ -478,6 +479,12 @@ function runShellAsync(command, cwd, opts = {}) {
   });
 }
 
+// 显示帮助、空跑、伪造成功文本和零用例不能作为已执行验证的凭据。
+function isCheckCommand(cmd, res) {
+  if (/^\s*(?:echo|printf|true|exit|write-output|write-host)\b|(?:--help|--version|--dry-run|--listTests|--collect-only)\b|(?:&&|\|\||;)\s*(?:echo|true|exit|printf)\b/i.test(cmd)) return false;
+  return !/(?:^|\n)(?:ℹ |# )?(?:tests|pass) 0\b|no tests (?:found|ran)|no test files/i.test(res.stdout || '');
+}
+
 /** 归一化路径（解析符号链接，Windows 下忽略大小写）用于 readFiles / 边界比较 */
 function normPath(p) {
   let cur = path.resolve(String(p));
@@ -536,6 +543,7 @@ async function executeTool(name, args, ctx = {}) {
       const approved = await ctx.confirm({ name, args, preview, dangerous: true });
       if (!approved) return `❌ 用户拒绝了 MCP 工具调用（${name}），未执行。`;
     }
+    if (ctx.signal?.aborted) return '⛔ 已取消，未执行。';
     if (!ctx.mcp || typeof ctx.mcp.call !== 'function') return `❌ MCP 未初始化，无法调用 ${name}`;
     try {
       return truncate(String(await ctx.mcp.call(name, args)));
@@ -605,6 +613,8 @@ async function executeTool(name, args, ctx = {}) {
   const needAsk = perm.action === 'ask' || (dangerous && mode !== 'auto' && perm.action !== 'allow' && !acceptEdits);
   if (needAsk) {
     const preview = previewFor(name, args, rootDir);
+    // 流程包含真实输入和提交，缺少确认回调时禁止默认放行。
+    if (name === 'browser_flow' && typeof ctx.confirm !== 'function') return '⛔ 执行交互流程前需要显式确认。';
     let approved = true;
     if (typeof ctx.confirm === 'function') {
       const res = await ctx.confirm({ name, args, preview, dangerous, rule: perm.rule || null });
@@ -626,6 +636,7 @@ async function executeTool(name, args, ctx = {}) {
     if (!approved) return `❌ 用户拒绝了该操作（${name}），未执行。请换个方案或询问用户。`;
   }
 
+  if (ctx.signal?.aborted) return '⛔ 已取消，未执行。';
   // 修改文件前自动备份原始未改动版本（每个文件只备份一次，/rollback 可回滚）
   const backup = (p) => {
     if (ctx.checkpoints && typeof ctx.checkpoints.snapshotFile === 'function') { try { ctx.checkpoints.snapshotFile(p); } catch (e) { /* ignore */ } }
@@ -707,6 +718,8 @@ async function executeTool(name, args, ctx = {}) {
       case 'write_file': {
         const p = resolve(args.path);
         const oldContent = readOld(p);
+        if (fs.existsSync(p) && oldContent === String(args.content ?? ''))
+          return '❌ 写入内容与原文相同，文件未改动。请核对目标差异，或说明为什么无需修改。';
         const note = backup(p);
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, String(args.content ?? ''), 'utf-8');
@@ -743,6 +756,8 @@ async function executeTool(name, args, ctx = {}) {
         } else {
           return `❌ old_string 不能为空，文件未改动。`;
         }
+        if (next === content)
+          return '❌ 替换前后内容相同，文件未改动。请检查 old_string 和 new_string，按目标行为更正差异，不要重复原调用。';
         const note = backup(p);
         fs.writeFileSync(p, next, 'utf-8');
         if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
@@ -797,17 +812,18 @@ async function executeTool(name, args, ctx = {}) {
           mem.set(p, r.content);
         }
         // 2) 全部校验通过：备份原文件后统一写盘
-        const oldContents = new Map();
-        for (const p of order) {
-          oldContents.set(p, readOld(p));
+        const oldContents = new Map(order.map(p=>[p,readOld(p)]));
+        const changed = order.filter(p=>!fs.existsSync(p) || mem.get(p)!==oldContents.get(p));
+        if (!changed.length) return '❌ 批量编辑前后内容相同，文件未改动。请核对替换目标，不要重复原调用。';
+        for (const p of changed) {
           backup(p);
           fs.mkdirSync(path.dirname(p), { recursive: true });
           fs.writeFileSync(p, mem.get(p), 'utf-8');
           if (ctx.readFiles && typeof ctx.readFiles.add === 'function') ctx.readFiles.add(normPath(p));
           recordDiff(p, oldContents.get(p), mem.get(p));
         }
-        return `✅ 批量编辑完成：${edits.length} 处替换、${writes.length} 次写入，涉及 ${order.length} 个文件（原文件已自动备份，/rollback 可回滚）：\n` +
-          order.map(p => '  - ' + p).join('\n');
+        return `✅ 批量编辑完成：${edits.length} 处替换、${writes.length} 次写入，涉及 ${changed.length} 个文件（原文件已自动备份，/rollback 可回滚）：\n` +
+          changed.map(p => '  - ' + p).join('\n');
       }
       case 'create_dir': {
         const p = resolve(args.path);
@@ -820,7 +836,7 @@ async function executeTool(name, args, ctx = {}) {
         if (sbBlock) return sbBlock;
         const revision = ctx.currentRevision?.();
         const res = await runShellAsync(args.command, cwd, {
-          timeoutMs: 120000,
+          timeoutMs: ctx.toolTimeoutMs || 120000,
           maxBuffer: 10 * 1024 * 1024,
           signal: ctx.signal,
           sandbox: ctx.sandbox,
@@ -828,7 +844,7 @@ async function executeTool(name, args, ctx = {}) {
         });
         const kind = require('./task-state').shellCheckKind(args.command);
         if (kind && ctx.recordTestResult) ctx.recordTestResult({
-          kind, revision, cwd, cmd: args.command.trim(),
+          kind, revision, cwd, cmd: args.command.trim(), evidence: isCheckCommand(args.command, res),
           ok: res.code === 0 && !res.timedOut && !res.aborted, summary: summarizeRunSummary(res)
         });
         if (ctx.checkpoints && typeof ctx.checkpoints.recordCommand === 'function') { try { ctx.checkpoints.recordCommand(args.command, cwd, res.code); } catch (e) { /* ignore */ } }
@@ -851,9 +867,9 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
         const revision = ctx.currentRevision?.();
-        const res = await runShellAsync(cmd, cwd, { timeoutMs: 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
+        const res = await runShellAsync(cmd, cwd, { timeoutMs: ctx.toolTimeoutMs || 300000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
         const outText = maskSecrets(formatRunResult('编译/构建', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', evidence: isCheckCommand(cmd, res), ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'run_tests': {
@@ -865,9 +881,9 @@ async function executeTool(name, args, ctx = {}) {
         const sbBlock = checkSandboxCommand(cmd, ctx);
         if (sbBlock) return sbBlock;
         const revision = ctx.currentRevision?.();
-        const res = await runShellAsync(cmd, cwd, { timeoutMs: 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
+        const res = await runShellAsync(cmd, cwd, { timeoutMs: ctx.toolTimeoutMs || 600000, maxBuffer: 10 * 1024 * 1024, signal: ctx.signal, sandbox: ctx.sandbox, env: ctx.shellEnv });
         const outText = maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', evidence: isCheckCommand(cmd, res), ok: res.code === 0 && !res.timedOut && !res.aborted, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'read_image': {

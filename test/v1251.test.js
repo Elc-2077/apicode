@@ -82,6 +82,9 @@ test('recovery reads disk checkpoints, validates project/protocol and invalidate
   assert.deepEqual(saved.progress.queue,['later']);
   const b = agent();
   progress.restore(b,saved);
+  assert.equal(ts.evaluateAcceptance(b.taskState).ok,false);
+  assert.match(ts.evaluateAcceptance(b.taskState).reasons.join(' '),/resolve/);
+  require('../src/task-reliability').reconcile(b.taskState,1,'done');
   assert.equal(ts.evaluateAcceptance(b.taskState).ok,true);
   fs.writeFileSync(f,'new');
   const text = progress.restore(b,saved);
@@ -198,7 +201,7 @@ test('browser_review sends requested screenshots through the model conversation'
   const b = browser();
   b.overflow = 0;
   const a = agent({frontendBrowser:b});
-  chat(a,[tool('browser_review',{images:true}),{content:'ok'}]);
+  chat(a,[tool('browser_review',{images:true}),{content:'各视口正常，无需修改。'}]);
   let preview;
   await a.run('优化页面',{confirm:req=>{ preview=req.preview; return true; }});
   assert.match(preview,/截图/);
@@ -212,10 +215,11 @@ test('generated plan reaches the request while retry retains the original prompt
   const goal = '优化页面';
   let prompt;
   a.client = { chat: { completions: { async *create(opts) {
-    prompt = opts.messages.at(-1).content;
+    prompt ??= opts.messages.at(-1).content;
     yield {choices:[{delta:{content:'ok'},finish_reason:'stop'}]};
   } } } };
-  await a.run(goal);
+  const unverified = await a.run(goal);
+  assert.equal(unverified.verification.ok,false);
   assert.match(prompt,/执行计划/);
   assert.equal(a.lastUserText(),goal);
 });
@@ -310,7 +314,7 @@ test('Anthropic tool results include visual blocks only on explicit request',asy
     requests.push(structuredClone(opts.messages));
     return requests.length === 1 ?
       {content:[{type:'tool_use',name:'browser_review',id:'shot',input:{images:true}}],stop_reason:'tool_use'} :
-      {content:[{type:'text',text:'ok'}],stop_reason:'end_turn'};
+      {content:[{type:'text',text:'三视口均符合要求，无需修改。'}],stop_reason:'end_turn'};
   }}};
   await a.run('优化布局',{confirm:()=>true});
   const result = requests[1].at(-1).content[0];
@@ -329,7 +333,7 @@ test('Responses API receives a separate image turn after browser_review',async t
     requests.push(JSON.parse(opts.body));
     const event = requests.length === 1 ? {type:'response.output_item.done',
       item:{type:'function_call',call_id:'shot',id:'shot',name:'browser_review',arguments:'{"images":true}'}} :
-      {type:'response.output_text.delta',delta:'ok'};
+      {type:'response.output_text.delta',delta:'检查后布局已满足要求，无需修改。'};
     return {ok:true,text:async()=> 'data: '+JSON.stringify(event)+'\n\n'};
   };
   await a.run('优化布局',{confirm:()=>true});

@@ -5,7 +5,10 @@
 | 命令 | 用途 |
 |---|---|
 | `/update` | 打开版本更新面板。方向键选择，Enter 确认，数字 1–4 或鼠标直接选择，Esc 取消 |
-| `/progress` | 查看任务阶段、计划调整、文件和待验证项 |
+| `/progress` | 查看依赖顺序、调整记录、逐条需求证据和结果未知的操作 |
+| `/resolve <序号> done` | 核实外部操作已经生效，将其标记为禁止重放 |
+| `/resolve <序号> retry` | 核实操作未生效，允许下次按权限规则重试 |
+| `/plugin verify <名称>`、`/plugin upgrade <名称>` | 检查或升级当前项目的市场插件 |
 | `/history [编号或会话 ID]` | 查看历史和任务状态。选中中断任务后可继续执行、仅恢复会话或查看进度 |
 | `/map [查询]` | 查看项目入口、模块、接口候选和测试，例如 `/map 登录` |
 | `/steer <要求>` | 在执行时更新当前要求 |
@@ -51,6 +54,15 @@ apicode -hub                      # 交互式：浏览 / 搜索 / 下载 / 上�
 apicode hub list | search <关键字> | install <名称> | remove <名称> | installed
 apicode hub publish ./my-plugin   # 提交插件/技能到市场（自动开 PR，只改 marketplace/；--direct 直接提交主分支）
 apicode plugin enable|disable <名称>
+apicode plugin search --bundled
+apicode plugin install bundled:diff-review
+apicode plugin verify|upgrade|remove <名称> [--global]
+apicode skill search --bundled
+apicode skill install bundled:regression-check
+apicode skill verify|upgrade|enable|disable|remove <名称> [--global]
+apicode bench --retrieval --json
+apicode bench --projects --compare --json
+apicode bench --projects --compare --live --local-url http://127.0.0.1:8080/v1 --model Qwen3-8B
 
 # PR 自动修复闭环（检查失败 / 评审意见 → Agent 修复 → 提交推送 → 复查）
 apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds 3] [--reply] [--no-reviews] [--dry-run] [--json]

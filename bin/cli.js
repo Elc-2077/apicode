@@ -42,8 +42,8 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode lsp                 启动 LSP 服务（stdio，供 IDE 插件对接）
   apicode lsp-install         为当前项目语言自动安装 LSP 语言服务器
   apicode mcp-serve           把 apicode 作为 MCP Server 暴露（stdio；--read-only 只读 / --auto 自动批准）
-  apicode skill <list|search|install|remove>    技能市场：从本地目录 / git / npm 安装技能
-  apicode plugin <list|search|install|remove|enable|disable|publish>  插件：安装 / 启用停用 / 发布到市场
+  apicode skill <list|search|install|verify|upgrade|enable|disable|remove>    技能市场：从本地目录 / git / npm 安装技能
+  apicode plugin <list|search|install|verify|upgrade|remove|enable|disable|publish>  插件：安装 / 启用停用 / 发布到市场
   apicode create [名称] [描述...]  创建自己的插件 / 技能骨架（--type skill --template tool|command|hook --publish --local --global）
   apicode hub [list|search|install|remove|publish|installed]  插件市场（GitHub marketplace/）：浏览 / 下载 / 上传
   apicode -hub                直接进入交互式插件市场（浏览 / 搜索 / 下载 / 上传自己的插件）
@@ -53,7 +53,11 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode workflow <list|run <名称>> [--var k=v] [--json] [--cwd 目录]  运行 .apicode/workflows/*.json|js 定义的确定性工作流（扇出审查 → 去重 → 修复 → 测试闸门）
   apicode pr-fix [PR编号] [--repo owner/name] [--max-rounds N] [--wait-seconds N] [--dry-run] [--json] [--reply] [--no-reviews]  自动 PR 修复闭环：CI 失败 / 评审意见 → Agent 修复 → 推送 → 复查
   apicode visual <test|approve|list> [名称] [url] [--threshold 0.001] [--full-page] [--update]  视觉回归验证：截图与基线逐像素对比
-  apicode bench [--repo] [--live] [--limit N] [--json]              离线自检 / 在线模型评测
+  apicode ide-edit                   从标准输入读取 VS Code 选区请求，输出分块建议
+  apicode bench [--repo|--retrieval|--projects] [--compare] [--live] [--limit N] [--json]
+  apicode bench --projects --live --local-url http://127.0.0.1:8080/v1 --model 名称 --compare
+  apicode plugin search --bundled    浏览随包插件，安装示例 apicode plugin install bundled:diff-review
+  apicode skill search --bundled     浏览随包技能，安装示例 apicode skill install bundled:form-review
   apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
   apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）
   apicode update              检查并更新
@@ -273,7 +277,7 @@ async function startREPL() {
   config.allowOutsideProject = savedCfg.allowOutsideProject === true;
   config.requireReadBeforeWrite = savedCfg.requireReadBeforeWrite !== false;
   // v1.16：模型路由 / 提示缓存 / 自动记忆 / 内联图片 / 音频 / LSP 自动安装 / 沙箱与预算等
-  for (const key of ['autoPlan', 'responsiveCheck', 'acceptanceGate', 'acceptanceGateMaxNudges', 'affectedTests', 'frontendCheck',
+  for (const key of ['toolTimeoutMs', 'browserFlowStepMs', 'autoPlan', 'responsiveCheck', 'acceptanceGate', 'acceptanceGateMaxNudges', 'affectedTests', 'frontendCheck',
     'frontendUrl', 'familyTuning', 'familyCorrection', 'subagentWorktree']) {
     if (savedCfg[key] !== undefined) config[key] = savedCfg[key];
   }

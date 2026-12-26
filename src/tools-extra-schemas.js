@@ -269,6 +269,7 @@ const EXTRA_SCHEMAS = [
       type: 'object',
       properties: {
         query: { type: 'string', description: '要查找的功能/概念/关键字（自然语言即可）' },
+        max_chars: { type: 'integer', description: '输出字符预算，默认 6000，上限 20000' },
         limit: { type: 'integer', description: '最多返回文件数（默认 8，最多 30）' },
         mode: { type: 'string', enum: ['auto', 'vector', 'keyword'], description: 'auto（默认）：有向量索引用向量，否则/TF-IDF 补充；vector：只用语义向量；keyword：只用 TF-IDF 关键字' },
         refresh: { type: 'boolean', description: '忽略已有向量缓存，重新建立/更新索引（默认 false，自动增量更新）' }
@@ -368,6 +369,17 @@ const EXTRA_SCHEMAS = [
       },
       required: ['path']
     }
+  },
+  {
+    name: 'browser_flow',
+    description: '使用独立浏览器在手机、平板、桌面各运行一次测试流程，检查交互、遮挡、溢出和控制台。真实提交共三次，限可重复的测试数据，禁止输入真实密码。最后一步必须 expect。',
+    parameters: {type:'object',properties:{
+      url:{type:'string',description:'测试站点或项目内本地 file URL'},
+      steps:{type:'array',minItems:1,maxItems:40,items:{type:'object',properties:{
+        action:{type:'string',enum:['fill','click','expect']},selector:{type:'string',description:'CSS 选择器'},
+        value:{type:'string',description:'fill 使用的模拟值'},text:{type:'string',description:'expect 时元素应包含的可见文本'}
+      },required:['action','selector']}}
+    },required:['url','steps']}
   },
   {
     name: 'browser_review',
@@ -515,6 +527,8 @@ const EXTRA_SCHEMAS = [
           items: {
             type: 'object',
             properties: {
+              requirement: { type: 'integer', minimum: 1, description: '对应验收需求序号，可选' },
+              files: { type: 'array', items: { type: 'string' }, description: '实际改动的相对路径，只认有改动记录的文件' },
               content: { type: 'string', description: '任务内容（祈使句）' },
               status: { type: 'string', enum: ['pending', 'in_progress', 'completed'], description: '状态' },
               activeForm: { type: 'string', description: '进行中的描述（可选）' }
@@ -624,6 +638,6 @@ const EXTRA_SCHEMAS = [
   }
 ];
 
-const EXTRA_DANGEROUS = new Set(['browser_review', 'git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'notebook_execute', 'browser_click', 'browser_click_text', 'browser_type', 'browser_eval', 'browser_network', 'computer_click', 'computer_type', 'computer_key']);
+const EXTRA_DANGEROUS = new Set(['browser_flow', 'browser_review', 'git_commit', 'ast_edit', 'apply_patch', 'notebook_edit', 'notebook_execute', 'browser_click', 'browser_click_text', 'browser_type', 'browser_eval', 'browser_network', 'computer_click', 'computer_type', 'computer_key']);
 
 module.exports = { EXTRA_SCHEMAS, EXTRA_DANGEROUS };

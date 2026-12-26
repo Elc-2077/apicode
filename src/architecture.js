@@ -1,5 +1,5 @@
 // Rank local symbols/paths first, then walk importers to explain the change surface.
-const { isTestFile } = require('./affected-tests');
+const isTestFile = file => require('./task-evidence').testFile.test(file);
 const path = require('node:path');
 const hints = { 登录:'login auth', 注册:'register signup', 支付:'payment checkout', 订单:'order',
   用户:'user', 权限:'permission auth', 会话:'session', 缓存:'cache', 消息:'message',
@@ -46,7 +46,7 @@ function buildGraph(map) {
     add(groups,group,f.rel);
     for (const e of f.endpoints || []) add(routes, e.route, { ...e, file: f.rel });
   }
-  for (const e of map.edges) { add(incoming,e.to,e.from); add(outgoing,e.from,e.to); }
+  for (const e of [...map.edges, ...(map.calls || [])]) { add(incoming,e.to,e.from); add(outgoing,e.from,e.to); }
   for (const [route, items] of routes) {
     const servers = [...items].filter(e => e.role === 'server').slice(0,10);
     for (const c of items) if (c.role === 'client') for (const s of servers) {
@@ -55,7 +55,7 @@ function buildGraph(map) {
         text: s.verb.toUpperCase() + ' ' + route + ' · ' + c.file + ':' + c.line + ' → ' + s.file + ':' + s.line });
     }
   }
-  return { incoming, outgoing, groups, pairs };
+  return { incoming, outgoing, groups, pairs, calls: map.calls || [] };
 }
 
 function trace(graph, file, depth = 3) {
@@ -88,6 +88,10 @@ function describe(map, focus, max = 4000) {
   const pairs = graph.pairs.filter(e => !terms.length || terms.some(t => e.text.toLowerCase().includes(t))
     || picks.some(x => x.f.rel === e.client || x.f.rel === e.server));
   if (pairs.length) lines.push('前后端接口候选（静态推断）', ...pairs.slice(0,5).map(e => e.text));
+  const calls = graph.calls.filter(c => !terms.length || terms.some(t => c.symbol.toLowerCase().includes(t)) ||
+    picks.some(x => x.f.rel === c.to || x.f.rel === c.from));
+  if (calls.length) lines.push('跨文件调用（静态推断）', ...calls.slice(0,6).map(c =>
+    c.from + ':' + c.line + ' → ' + c.to + ':' + c.definition + ' · ' + c.symbol));
   if (!picks.length) lines.push('没有匹配的路径或符号，可改用 search_code 搜索正文。');
   for (const { f } of picks) {
     const info = trace(graph, f.rel);

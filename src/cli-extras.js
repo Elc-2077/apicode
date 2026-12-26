@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const COMMANDS = new Set(['skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install', 'doctor', 'migrate-home', 'workflow', 'wf']);
+const COMMANDS = new Set(['ide-edit', 'skill', 'skills', 'plugin', 'plugins', 'create', 'sandbox', 'pr-fix', 'prfix', 'visual', 'bench', 'image', 'img', 'voice', 'lsp-install', 'doctor', 'migrate-home', 'workflow', 'wf']);
 
 function isExtraCommand(cmd) { return COMMANDS.has(String(cmd || '').toLowerCase()); }
 
@@ -15,21 +15,42 @@ function flagValue(argv, name) {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : '';
 }
 
+async function manageCatalog(type,sub,name,global) {
+  const mk=require('./marketplace');
+  const opts={type,global,rootDir:process.cwd()};
+  if (!name) { console.error('用法：apicode '+type+' '+sub+' <名称> [--global]'); return 2; }
+  if (sub==='enable' || sub==='disable') {
+    const on=sub==='enable';
+    const r=mk.setSkillEnabled(name,on,opts);
+    if (r.ok) console.log('技能 '+name+' 已'+(on?'启用':'停用'));
+    else console.error(r.error);
+    return r.ok?0:1;
+  }
+  const r=sub==='verify' ? mk.verifyInstalled(name,opts) : await mk.upgradeInstalled(name,opts);
+  if (!r.ok) { console.error(r.error); return 1; }
+  const label=name+'@'+(r.version||'未标版本');
+  console.log(sub==='verify' ? 'SHA-256 校验通过 · '+label+' · '+r.checked+' 个文件' :
+    r.previousVersion===r.version ? label+' 已是当前版本，文件校验通过' :
+    name+' 已升级 '+r.previousVersion+' → '+r.version);
+  return 0;
+}
+
 async function runSkillCli(argv) {
   const mk = require('./marketplace');
   const sub = (argv[1] || 'list').toLowerCase();
   const rest = argv.slice(2);
   const global = rest.includes('--global') || rest.includes('-g');
   const positional = rest.filter(a => !a.startsWith('-'));
+  if (['enable','disable','upgrade','verify'].includes(sub)) return manageCatalog('skill',sub,positional[0],global);
   if (sub === 'list') {
-    const list = mk.listInstalledSkills(process.cwd());
+    const list = mk.listInstalledSkills(process.cwd(),{includeDisabled:true});
     if (!list.length) { console.log('还没有安装任何技能。可用：apicode skill install <本地目录|git地址|npm包>'); return 0; }
-    for (const s of list) console.log(`  ${s.name}${s.description ? ' — ' + s.description : ''}  [${s.source}] ${s.dir}`);
+    for (const s of list) console.log(`  ${s.enabled?'✓':'✗'} ${s.name}${s.description ? ' — ' + s.description : ''}  [${s.source}] ${s.dir}`);
     return 0;
   }
   if (sub === 'search') {
     const q = positional.join(' ');
-    const r = await mk.fetchIndex({});
+    const r = rest.includes('--bundled') ? {ok:true,index:mk.bundledIndex()} : await mk.fetchIndex({});
     if (!r.ok) { console.error('获取市场索引失败：' + r.error); return 1; }
     const rows = mk.searchCatalog(r.index, q, { type: 'skill' });
     if (!rows.length) { console.log('没有找到匹配的技能。'); return 0; }
@@ -47,12 +68,12 @@ async function runSkillCli(argv) {
   if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
     const name = positional[0];
     if (!name) { console.error('用法：apicode skill remove <名称>'); return 2; }
-    const r = mk.removeSkill(name, { rootDir: process.cwd() });
+    const r = mk.removeSkill(name, { rootDir: process.cwd(),global });
     if (!r.ok) { console.error('卸载失败：' + r.error); return 1; }
     console.log(`✅ 已卸载技能 ${r.removed}`);
     return 0;
   }
-  console.error('用法：apicode skill <list|search|install|remove> ...（apicode skill install marketplace:<名称> 可从插件市场安装技能）');
+  console.error('用法：apicode skill <list|search|install|verify|upgrade|enable|disable|remove> ...（apicode skill install marketplace:<名称> 可从插件市场安装技能）');
   return 2;
 }
 
@@ -62,6 +83,7 @@ async function runPluginCli(argv) {
   const rest = argv.slice(2);
   const global = rest.includes('--global') || rest.includes('-g');
   const positional = rest.filter(a => !a.startsWith('-'));
+  if (['upgrade','verify'].includes(sub)) return manageCatalog('plugin',sub,positional[0],global);
   if (sub === 'list') {
     const list = mk.loadPlugins(process.cwd(), { includeDisabled: true });
     if (!list.length) { console.log('还没有安装任何插件。可用：apicode hub 打开插件市场，或 apicode plugin install <名称|本地目录|git地址|npm包>'); return 0; }
@@ -70,7 +92,7 @@ async function runPluginCli(argv) {
   }
   if (sub === 'search') {
     const q = positional.join(' ');
-    const r = await mk.fetchIndex({});
+    const r = rest.includes('--bundled') ? {ok:true,index:mk.bundledIndex()} : await mk.fetchIndex({});
     if (!r.ok) { console.error('获取市场索引失败：' + r.error); return 1; }
     const rows = mk.searchCatalog(r.index, q, { type: 'plugin' });
     if (!rows.length) { console.log('没有找到匹配的插件。'); return 0; }
@@ -83,10 +105,9 @@ async function runPluginCli(argv) {
     let r;
     if (mk.isMarketplaceRef(src)) r = await mk.installPlugin(src, { rootDir: process.cwd(), global });
     else if (/^[a-z0-9][a-z0-9._-]*$/i.test(src) && !fs.existsSync(src)) {
-      // 裸名称优先当市场插件安装；市场里没有时再按 npm 包尝试
-      const hub = require('./hub');
+      // 只有确认市场没有此名称才按 npm 包尝试。校验失败或网络异常不得切换来源。
       const hr = await mk.installFromMarketplace(src, { rootDir: process.cwd(), global, type: 'plugin' });
-      r = hr.ok ? hr : await mk.installPlugin(src, { rootDir: process.cwd(), global });
+      r = !hr.ok && hr.error?.startsWith('市场里没有') ? await mk.installPlugin(src, { rootDir: process.cwd(), global }) : hr;
     } else r = await mk.installPlugin(src, { rootDir: process.cwd(), global });
     if (!r.ok) { console.error('安装失败：' + r.error); return 1; }
     try { mk.setPluginEnabled(r.name, true); } catch (e) { /* ignore */ }
@@ -114,18 +135,47 @@ async function runPluginCli(argv) {
   if (sub === 'remove' || sub === 'rm' || sub === 'uninstall') {
     const name = positional[0];
     if (!name) { console.error('用法：apicode plugin remove <名称>'); return 2; }
-    const r = mk.removePlugin(name, { rootDir: process.cwd() });
+    const r = mk.removePlugin(name, { rootDir: process.cwd(),global });
     if (!r.ok) { console.error('卸载失败：' + r.error); return 1; }
     console.log(`✅ 已卸载插件 ${r.removed}`);
     return 0;
   }
-  console.error('用法：apicode plugin <list|search|install|remove|enable|disable|publish> ...（浏览市场：apicode hub / apicode -hub）');
+  console.error('用法：apicode plugin <list|search|install|verify|upgrade|remove|enable|disable|publish> ...（浏览市场：apicode hub / apicode -hub）');
   return 2;
 }
 
 async function runBenchCli(argv) {
   const bench = require('./bench');
   const asJson = argv.includes('--json');
+  if (argv.includes('--projects')) {
+    const projects = require('./project-bench');
+    const live = argv.includes('--live');
+    const local = flagValue(argv,'--local-url');
+    const model = flagValue(argv,'--model');
+    let config;
+    if (argv.includes('--local-url') && (!live || !local)) throw Error('本地模型请指定 --live --local-url URL --model 名称');
+    if (live && local) config = projects.localConfig(local,model);
+    else if (live) {
+      const { loadConfig, listApis } = require('./config');
+      const saved = loadConfig() || {};
+      const apis = listApis();
+      const name = flagValue(argv,'--api') || saved.lastApi;
+      const api = name ? apis.find(a => a.name === name) : apis[0];
+      if (api) config = { ...api, protocol:api.protocol || saved.protocol, pricing:saved.pricing, model:model || saved.lastModel || api.model };
+    }
+    const r = await projects.runProjectBench({live,config,compare:argv.includes('--compare'),
+      limit:Number(flagValue(argv,'--limit') || 4), steps:Number(flagValue(argv,'--steps') || 8),
+      budgetUSD:Number(flagValue(argv,'--budget') || 0.1),timeoutMs:Number(flagValue(argv,'--timeout-ms') || 150000)});
+    console.log(asJson ? JSON.stringify(r,null,2) : projects.formatReport(r));
+    return r.ok ? 0 : 1;
+  }
+  if (argv.includes('--retrieval')) {
+    const r = require('./retrieval-bench').runRetrievalBench();
+    console.log(asJson ? JSON.stringify(r,null,2) : '前五命中 ' + r.hits + '/' + r.total +
+      ' · 冷建 ' + r.coldMs + ' ms · 热建 ' + r.warmMs + ' ms · 平均检索 ' + r.meanQueryMs +
+      ' ms · 改名同步 ' + (r.renameOK ? '通过' : '失败') + ' · 调用链 ' + r.chains.filter(x=>x.ok).length + '/' + r.chains.length);
+    return r.ok ? 0 : 1;
+  }
   const repo = argv.includes('--repo');
   const limit = Number(flagValue(argv, '--limit') || 50);
   if (repo && !argv.includes('--live')) {
@@ -556,6 +606,7 @@ async function run(argv) {
   if (cmd === 'sandbox') return runSandboxCli(argv);
   if (cmd === 'pr-fix' || cmd === 'prfix') return runPrFixCli(argv);
   if (cmd === 'visual') return runVisualCli(argv);
+  if (cmd === 'ide-edit') return require('./ide-selection').run();
   if (cmd === 'bench') return runBenchCli(argv);
   if (cmd === 'image' || cmd === 'img') return runImageCli(argv);
   if (cmd === 'voice') return runVoiceCli(argv);

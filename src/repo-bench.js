@@ -125,7 +125,7 @@ async function runRepoBench({ config, live = false, limit = 50, signal } = {}) {
         onToolResult: e => { toolCalls++; if (/^(❌|⛔)/.test(String(e.result))) failures++; }
       });
       const missed = files.filter(f => !verify(f)).map(f => f.file);
-      const ok = !missed.length && !res.stopped && !res.verification && !res.budgetExceeded;
+      const ok = !missed.length && !res.stopped && res.verification?.ok !== false && !res.budgetExceeded;
       results.push({ id, name: kind + '-' + id, ok, missed, ms: Date.now() - started, toolCalls, failures,
         tokens: live ? agent.usage.totalTokens : null, costUSD: live ? agent.cost.totalUSD : null });
     } catch (err) {

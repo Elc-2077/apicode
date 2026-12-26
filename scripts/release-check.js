@@ -12,6 +12,9 @@ const sha = b => 'sha512-' + crypto.createHash('sha512').update(b).digest('base6
 
 async function check() {
   assert.equal(pkg.version, lock.version);
+  assert.equal(pkg.version, require('../extensions/vscode/package.json').version);
+  assert.ok(pkg.dependencies.typescript && !lock.packages['node_modules/typescript'].dev,
+    'Code indexing requires TypeScript in production');
   assert.equal(pkg.version, lock.packages[''].version);
   for (const name of ['README.md', 'README.en.md', 'AGENTS.md'])
     assert(fs.readFileSync(name, 'utf8').split('\n').slice(0, 4).join('').includes(pkg.version), name);
@@ -20,12 +23,13 @@ async function check() {
   const listed = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean);
   for (const file of listed) {
     if (!fs.existsSync(file)) continue;
-    if (/^(src|bin)\//.test(file)) assert(files.has(file), 'Missing from npm package: ' + file);
+    if (/^(src|bin|marketplace)\//.test(file)) assert(files.has(file), 'Missing from npm package: ' + file);
     if (/\.(?:js|json|ts|md|yml)$|^\.npmignore$/.test(file))
       assert(!fs.readFileSync(file).includes(13), 'Use LF: ' + file);
   }
   const roots = new Set([...pkg.files, 'package.json']);
-  for (const f of files) assert(roots.has(f.split('/')[0]), 'Unexpected package file: ' + f);
+  assert(files.has('scripts/validate-marketplace.js'));
+  for (const f of files) assert(roots.has(f) || roots.has(f.split('/')[0]), 'Unexpected package file: ' + f);
   console.log(pkg.name, pack.version, files.size, 'files', pack.integrity);
   if (!process.argv.includes('--online')) return;
   assert.equal(git('status', '--porcelain'), '', 'Commit changes before comparing a published release');

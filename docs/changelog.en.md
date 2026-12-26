@@ -1,3 +1,9 @@
+## v1.25.6
+
+Tool groups now expand in two steps. Click `run N shell…`, then select a tool for arguments, output and patch review. Task progress links requirements to changes and checks. Recovery blocks uncertain external actions until reconciliation.
+
+Added repository-aware planning, cross-file search, retrieval and paired project benchmarks, three-viewport form journeys, VS Code selection review, and offline extension verification and upgrades.
+
 ## v1.25.4
 
 The options in `/think`, `/mod` and `/update` now align with the left edge of the progress bar. Click targets follow the options, and adjacent options no longer stay highlighted after the transition.

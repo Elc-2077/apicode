@@ -1,4 +1,6 @@
-#  与主流 Agent 的多维能力对比（v1.25.4）
+#  与主流 Agent 的多维能力对比（v1.25.6）
+
+[1.25.6 任务验收与评测](v1.25.6.md) 提供同模型、同快照和同预算的原始记录。下方已有竞品评价属于历史定性判断，本次未重新评测第三方产品。
 
 ### 一、实测对比数据（离线基准，可复现）
 
@@ -10,13 +12,13 @@
 
 | 工具档 | 首轮工具数 | system | tools | 首轮固定合计 | 相对 full 节省 | 每 1000 次首轮输入费用（gpt-4o / Claude Sonnet） | 本地构建耗时 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **lazy（默认）** | 10（Core-9 + `search_tools`） | 713 | 1,419 | **2,132 tokens** | **79.2%** | $5.33 / $6.40 | 0.015 ms |
-| core | 9 | 598 | 1,189 | 1,787 tokens | 82.5% | $4.47 / $5.36 | 0.011 ms |
-| full（旧行为） | 65 | 808 | 9,424 | 10,232 tokens | — | $25.58 / $30.70 | 0.051 ms |
+| **lazy（默认）** | 10（Core-9 + `search_tools`） | 713 | 1,474 | **2,187 tokens** | **79.2%** | $5.47 / $6.56 | 0.019 ms |
+| core | 9 | 598 | 1,244 | 1,842 tokens | 82.5% | $4.61 / $5.53 | 0.013 ms |
+| full（旧行为） | 66 | 808 | 9,704 | 10,512 tokens | — | $26.28 / $31.54 | 0.053 ms |
 
 - 这些是基础工具集合的测量值。自动规划时按需加载的工具和计划文本另计。
-- 默认 lazy 档相对 full 档少发 **8,100 个固定 token（-79.2%）**，每 1000 次首轮调用少花约 $20.25（gpt-4o 口径）。
-- lazy 比 core 多约 345 tokens/次（`search_tools` 的 schema + 系统提示里的一行扩展分组目录，另含约 68 tokens 的模型家族调优段落），换来的是其余 56 个扩展工具可按需解锁；解锁的工具**追加在工具列表末尾**，已发出的 system + 前序工具前缀逐字节不变，不打断 Prompt Cache。
+- 默认 lazy 档相对 full 档少发 **8,325 个固定 token（-79.2%）**，每 1000 次首轮调用少花约 $20.81（gpt-4o 口径）。
+- lazy 比 core 多约 345 tokens/次（`search_tools` 的 schema + 系统提示里的一行扩展分组目录，另含约 68 tokens 的模型家族调优段落），换来的是其余 57 个扩展工具可按需解锁；解锁的工具**追加在工具列表末尾**，已发出的 system + 前序工具前缀逐字节不变，不打断 Prompt Cache。
 - 多轮对话里，锚定前缀稳定性实测：Anthropic 前缀稳定率 100%、缓存断点覆盖率 100%，OpenAI `prompt_cache_key` 稳定率 100%（6 轮模拟，lazy 档 10 个基础工具）。
 
 **2）编辑命中率与本地耗时**
@@ -25,10 +27,10 @@
 
 | 实现 | 编辑命中率 | 本地耗时 | 说明 |
 |---|---:|---:|---|
-| **apicode `edit_file`** | **19/19（100%）** | 2.3 µs/次 | 精确 → 空白模糊（缩进对齐、CRLF 兼容）→ 行号 回退；歧义 / 未找到拒绝；`replace_all` |
-| 朴素精确匹配基线 | 12/19（63.2%） | 0.2 µs/次 | 7 个失败：whitespace-indent-4-vs-2、whitespace-trailing-spaces、whitespace-tabs-vs-spaces、crlf-fuzzy-multiline、blank-lines-diff、class-method-edit、old-with-leading-indent |
+| **apicode `edit_file`** | **19/19（100%）** | 3.2 µs/次 | 精确 → 空白模糊（缩进对齐、CRLF 兼容）→ 行号 回退；歧义 / 未找到拒绝；`replace_all` |
+| 朴素精确匹配基线 | 12/19（63.2%） | 0.4 µs/次 | 7 个失败：whitespace-indent-4-vs-2、whitespace-trailing-spaces、whitespace-tabs-vs-spaces、crlf-fuzzy-multiline、blank-lines-diff、class-method-edit、old-with-leading-indent |
 
-耗时是全题库重复 200 轮的平均值（本机单线程 Node），只反映本地匹配/替换开销，不含模型推理时间；apicode 多花约 2 µs 换来回退策略与安全校验。
+耗时是全题库重复 200 轮的平均值（本机单线程 Node），只反映本地匹配/替换开销，不含模型推理时间；apicode 多花约 2.8 µs 换来回退策略与安全校验。
 
 > 说明：以上两表是 apicode 与其朴素基线在同一硬件、同一题库下的**真实测量值**。Claude Code / Codex CLI / Cursor 等闭源或需联网的产品无法在离线基准里同口径运行，本表不填写它们的编造数字；下面的主观打分表用于看功能覆盖与差距方向。
 

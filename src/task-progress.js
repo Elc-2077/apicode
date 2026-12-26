@@ -2,22 +2,19 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const state = require('./task-state');
+const evidence = require('./task-evidence');
 
 const edit = new Set(['write_file','edit_file','batch_edit','ast_edit','apply_patch','notebook_edit']);
-const checks = new Set(['run_tests','run_build','visual_check','browser_review']);
-const work = /实现|新增|开发|改造|重构|修复|优化|调整|修改|搭建|完成|编写|设计|检查并|implement|refactor|build|create|fix|update|migrate/i;
-const ui = /页面|前端|布局|响应式|移动端|网页|网站|界面|样式|浏览器|frontend|webpage|layout|\b(css|html|ui|responsive)\b/i;
-function makePlan(text) {
-  const goal = String(text || '').trim();
-  if (!work.test(goal)) return null;
-  const requirements = goal.split(/[\n；;。]+|(?:然后|接着|并且|以及|同时)/)
-    .map(t => t.trim()).filter(Boolean).slice(0, 10).map(t => t.slice(0, 180));
-  const visual = ui.test(goal);
-  return {
-    phase: '定位', requirements, visual, adjustments: [], steps: 0,
-    stages: ['定位入口与依赖', ...requirements.map(s => '实施 ' + s),
-      ...(visual ? ['检查手机、平板和桌面布局'] : []), '运行相关验证', '核对需求与剩余风险']
-  };
+const checks = new Set(['run_tests','run_build','visual_check','browser_review','browser_flow']);
+const planner = require('./task-plan');
+const makePlan = planner.create;
+
+function instructions(s) {
+  const rows = s.evidence?.items || [];
+  return '执行计划（按实际仓库核对，箭头指向前置步骤）\n' + s.plan.stages.join('\n') +
+    (rows.length > 1 ? '\n验收需求\n' + rows.map((r,i) => (i+1) + '. ' + r.text).join('\n') +
+    '\n用 todo_write 跟踪进度，完成项可用 requirement 序号和 files 关联实际改动。' : '') +
+    '\n如实说明未运行的测试、未验证的部分和风险。';
 }
 
 function describe(s) {
@@ -28,8 +25,16 @@ function describe(s) {
     ...p.stages.map((v,i) => (i+1) + '. ' + v), ...p.adjustments.map(t => '调整 · ' + t));
   if (s.todos.length) lines.push(...s.todos.map(t => '[' + t.status + '] ' + t.content));
   if (s.changedFiles.length) lines.push('已改 ' + s.changedFiles.slice(-16).join(', '));
+  if (s.failures?.length) {
+    const f = s.failures.at(-1);
+    lines.push('最近故障 · ' + f.tool + ' · ' + f.category + ' × ' + f.count + ' · ' + f.detail, '调整建议 · ' + f.strategy);
+  }
   const gate = state.evaluateAcceptance(s);
-  if (!gate.ok) lines.push(...gate.reasons.map(r => '待处理 · ' + r));
+  for (const row of s.closed && s.assessment ? s.assessment : gate.requirements || []) {
+    lines.push((row.ok ? '已核对' : '待核对') + ' · ' + row.requirement + ' · ' +
+      [...row.evidence, ...row.missing].slice(0,5).join('、'));
+  }
+  if (!gate.ok && !s.closed) lines.push(...gate.reasons.map(r => '待处理 · ' + r));
   return lines.join('\n');
 }
 
@@ -38,32 +43,36 @@ function start(agent, text, hooks) {
   agent._planMessage = null;
   const s = agent.taskState;
   if (typeof text !== 'string' || s?.plan?.phase === '恢复核对') return;
-  if (!s || agent.depth || agent.mode === 'plan' || agent.config.autoPlan === false) return;
+  if (!s || agent.mode === 'plan') return;
+  s.declined = false;
+  if (!s.evidence || s.closed) s.evidence = evidence.requirements(text);
+  if (agent.depth || agent.config.autoPlan === false) return;
   if (!s.plan || s.plan.phase === '完成') {
-    s.plan = makePlan(text);
+    s.plan = makePlan(text, agent.rootDir, s.evidence);
     if (!s.plan) return;
     s.goal = String(text).slice(0, 1000);
     s.phase = s.plan.phase;
     if (typeof agent._searchTools === 'function' && agent._lazyEnabled()) {
       const names = ['repo_map', 'search_code', 'run_tests', 'run_build'];
       if (s.plan.visual) names.push('browser_review');
+      if (s.plan.visual && /表单|交互|登录流程|端到端|e2e|form|login flow/i.test(text)) names.push('browser_flow');
       if (hooks.askUser) names.push('ask_user');
       agent._searchTools({ names });
     }
     const allowed = name => !agent._toolAllowed || agent._toolAllowed(name);
-    agent._planNote = '执行计划（按实际项目修订，复杂工作用 todo_write 跟踪各项）\n' +
-      s.plan.stages.join('\n') +
+    agent._planNote = instructions(s) +
       (allowed('repo_map') && allowed('search_code') ? '\n先用 repo_map 或 search_code 查找受影响的入口、依赖与测试。' : '') +
       (s.plan.visual && allowed('browser_review') ? '前端使用 browser_review 检查布局，修复后复测。' : '');
-    if (s.plan.requirements.length > 1) {
-      agent._planNote += '\n按用户各项要求维护 todo_write。任何未完成项必须说明原因。';
-    }
     hooks.onNotice?.('\n' + describe(s) + '\n');
   }
 }
 
 function observe(agent, name, result, args) {
   const s = agent.taskState, p = s?.plan;
+  if (s) {
+    evidence.observe(s, name, result, args);
+    if (/^⛔.*(?:拒绝|取消|禁止)/.test(String(result))) s.declined = true;
+  }
   if (!p) return '';
   p.steps++;
   let note = '';
@@ -72,11 +81,11 @@ function observe(agent, name, result, args) {
   if (name === 'todo_write' && !failed && s.todos.length) {
     const pending = s.todos.find(t => t.status === 'in_progress') || s.todos.find(t => t.status === 'pending');
     p.phase = pending ? '实施 · ' + pending.content.slice(0,80) : '核对';
-    p.stages = s.todos.map(t => t.content);
+    if (!p.nodes) p.stages = s.todos.map(t => t.content);
   } else if (failed) {
     p.phase = '纠错';
     note = name + ' 未成功，先核对错误和前置条件，调整方案后重新验证。';
-    if (name === 'browser_review') note = '检查反馈的视口与元素，针对根因修改样式，再复查三个视口。';
+    if (name === 'browser_review' || name === 'browser_flow') note = '检查反馈的视口与元素，针对根因修改样式，再复查三个视口。';
     if (name === 'edit_file') note = '编辑未命中，重新读取目标文件并核对匹配范围，再做最小修改。';
     if (name === 'run_tests' || name === 'run_build') note = '定位第一处失败及相关调用方，修复后重跑原命令。';
     if (/⛔|用户拒绝/.test(String(result))) note = '操作已被拒绝或暂停，遵守权限范围，不重复被拒绝的操作。';
@@ -87,6 +96,7 @@ function observe(agent, name, result, args) {
   } else if (checks.has(name) || (name === 'run_shell' && state.shellCheckKind(args.command))) {
     p.phase = state.evaluateAcceptance(s).ok ? '核对' : '验证';
   } else if (p.phase === '定位') p.phase = '实施';
+  planner.update(s, name, !failed, args);
   s.phase = p.phase;
   return note ? '\n【计划调整】' + note : '';
 }
@@ -114,16 +124,31 @@ function steer(agent, hooks) {
   if (!input?.length) return false;
   const s = agent.taskState;
   for (const text of input) {
+    if (s?.evidence) {
+      if (evidence.readOnly.test(text)) {
+        s.evidence.items = s.evidence.items.filter(it => it.kind !== 'edit');
+        s.evidence.readonly = true;
+      }
+      if (evidence.skipTests.test(text)) {
+        s.evidence.items = s.evidence.items.filter(it => it.kind !== 'test');
+        s.evidence.omitTests = true;
+      }
+      s.evidence.items.push(...evidence.requirements(text).items);
+    }
     if (s?.plan) {
-      const item = '追加 ' + text.slice(0,180);
-      s.plan.stages.splice(Math.max(0, s.plan.stages.length - 1), 0, item);
-      s.plan.stages = s.plan.stages.slice(-24);
+      planner.steer(s, text, agent.rootDir);
+      if (s.evidence && s.plan.excluded?.length) {
+        const excluded=s.plan.excluded.map(k=>k==='data'?'db':k);
+        s.evidence.items=s.evidence.items.filter(it=>!it.requiredScope || !excluded.includes(it.requiredScope));
+      }
+      agent._planNote = instructions(s);
       s.plan.phase = s.phase = '重新规划';
       s.plan.adjustments.push('用户追加 ' + text.slice(0, 400));
       s.plan.adjustments = s.plan.adjustments.slice(-8);
     }
     if (s) s.notes = [...s.notes, text.slice(0, 1000)].slice(-8);
     agent.messages.push({ role: 'user', content: '用户追加要求，请先调整计划再继续：\n' + text });
+    if (agent._planNote) agent._planMessage = agent.messages.at(-1);
   }
   hooks.onNotice?.('\n已纳入 ' + input.length + ' 条追加要求\n');
   return true;
@@ -162,9 +187,11 @@ function restore(agent, session) {
   if (!compatible(agent, session))
     throw new Error('无法恢复，请确认项目目录、接口协议及任务存档。');
   const s = state.normalizeState(structuredClone(saved.state));
+  require('./task-reliability').restore(s,saved);
   const changed = s.changedFiles.filter(f => !saved.files?.[f] || saved.files[f] === 'unknown' ||
     fingerprint(agent.rootDir, f) !== saved.files[f]);
   if (changed.length) state.recordEdit(s, changed);
+  if (changed.length || saved.interrupted || s.uncertain?.length) s.closed = false;
   agent.taskState = s;
   agent.readFiles.clear();
   agent.todos.splice(0, agent.todos.length, ...s.todos);

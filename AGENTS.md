@@ -1,6 +1,12 @@
 # AGENTS.md
 
-api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.4。
+api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.6。
+
+## 1.25.6 验收入口
+
+- 任务证据、计划和恢复分别见 `src/task-evidence.js`、`src/task-plan.js`、`src/task-reliability.js`。修改模型循环后运行 `node --test test/task-contract.test.js test/task-reliability.test.js`。
+- 终端工具组由 `src/tui/tool-runs.js` 渲染。`test/tool-runs.test.js` 检查两级点击、并发回包和长列表。
+- `npm run test:browser` 与 `npm run test:vscode` 需要本机浏览器或编辑器。`npm run marketplace:check` 校验随附市场。离线检索和多项目评测见 `docs/v1.25.6.md`。
 
 ## 常用命令
 

@@ -937,22 +937,50 @@ class Agent {
       this._ensureTaskState(typeof originalGoal === 'string' ? originalGoal : '', fresh);
     } catch (e) { /* 状态维护失败不影响主流程 */ }
     require('./task-progress').start(this, originalGoal, hooks);
+    require('./task-reliability').begin(this);
     this._toolCallRepeat = null;   // 每轮用户输入重置「相同工具调用重复」计数（失败自纠偏用）
     if (!this.trace) { try { this.trace = this.logger.startTrace('run'); } catch (e) { /* ignore */ } }
+    const stream = require('./task-evidence').guardText(this,hooks);
     const res = this.type === 'anthropic'
-      ? await this._runAnthropic(userMessage, hooks)
-      : (this.protocol === 'responses' ? await this._runResponses(userMessage, hooks) : await this._runOpenAI(userMessage, hooks));
-    const check = this._checkAcceptanceGate(this.acceptanceGateMaxNudges);
+      ? await this._runAnthropic(userMessage, stream.hooks)
+      : (this.protocol === 'responses' ? await this._runResponses(userMessage, stream.hooks) : await this._runOpenAI(userMessage, stream.hooks));
+    stream.flush();
+    const check = this._checkAcceptanceGate(this.acceptanceGateMaxNudges, res.content);
+    if (check?.requirements) {
+      this.taskState.assessment = check.requirements;
+      if (check.ok) res.verification={ok:true,reasons:[],requirements:check.requirements};
+    }
     if (res.stopped || res.budgetExceeded || hooks.signal?.aborted) {
-      res.verification = { ok: false, reasons: [res.budgetExceeded ? '已达到费用上限' : '任务提前停止'] };
+      res.verification = { ok: false, reasons: [res.budgetExceeded ? '已达到费用上限' : this._recovery?.stopped ? '工具循环没有进展，已暂停' : '任务提前停止'] };
     }
     if (check && !check.ok) {
       res.verification = { ok: false, reasons: [...(res.verification?.reasons || []), ...check.reasons] };
-      if (!res.content.includes(check.warning)) res.content += '\n\n' + check.warning;
+      if (check.requirements) res.verification.requirements = check.requirements;
+      if (check.unsupported) {
+        res.verification.unsupported=true;
+        res.content = check.warning;
+      }
+      else if (check.warning && !res.content.includes(check.warning) && !this.taskState?.declined)
+        res.content += '\n\n' + check.warning;
       if (hooks.onNotice) hooks.onNotice('\n' + check.warning + '\n');
     }
+    if (check && this.taskState?.changedFiles.some(require('./task-state').isCodeFile) &&
+        !this.taskState.tests.passed.some(x=>x.revision===this.taskState.revision && x.evidence!==false) &&
+        !this.taskState.tests.failed.length && !/未(?:能|运行|执行|进行|做|跑).{0,8}测试|无法(?:运行|执行|测试)|tests? (?:were )?not run/i.test(res.content||'')) {
+      const why=this.taskState.evidence?.omitTests ? '按要求跳过' :
+        this.taskState.declined ? '操作被拒绝或取消' : '本轮没有可核实的测试结果';
+      const note='⚠️ '+why+'，当前改动未通过测试验证，功能和回归风险仍需确认。';
+      res.content=(res.content||'')+'\n\n'+note;
+      hooks.onNotice?.('\n'+note+'\n');
+    }
+    if (this.taskState) this.taskState.closed = res.verification?.ok !== false;
     if (this.taskState?.plan) {
       this.taskState.plan.phase = this.taskState.phase = res.verification?.ok === false ? '待恢复' : '完成';
+      if (this.taskState.closed && this.taskState.plan.nodes) {
+        const review = this.taskState.plan.nodes.find(n => n.id === 'review');
+        if (review) review.status = 'done';
+        require('./task-plan').format(this.taskState.plan);
+      }
     }
     if (this.hooksEnabled) {
       try {
@@ -1168,7 +1196,7 @@ class Agent {
   _ensureTaskState(goal, fresh) {
     // 即使关闭验收，也保留状态供上下文压缩使用。
     const ts = require('./task-state');
-    if (fresh || this.taskState?.plan?.phase === '完成') {
+    if (!this.taskState?.uncertain?.length && (fresh || this.taskState?.closed || this.taskState?.plan?.phase === '完成')) {
       if (!fresh) this.todos.length = 0;
       this.taskState = ts.createTaskState(goal);
     } else {
@@ -1258,11 +1286,11 @@ class Agent {
   }
 
   /** 验收闸门：返回 { nudge } / { warning } / null / { ok:true } */
-  _checkAcceptanceGate(attempts) {
+  _checkAcceptanceGate(attempts, answer) {
     if (!this.acceptanceGate || !this.taskState) return null;
     try {
       return require('./task-state').evaluateAcceptance(this.taskState, {
-        attempts, maxNudges: this.acceptanceGateMaxNudges, pendingReviews: [...this.pendingReviews]
+        answer, attempts, maxNudges: this.acceptanceGateMaxNudges, pendingReviews: [...this.pendingReviews]
       });
     } catch (e) {
       return { ok: false, warning: '⚠️ 验收状态不可用，无法确认任务完成。', reasons: ['验收状态异常'] };
@@ -1330,7 +1358,7 @@ class Agent {
   /** 判断是否为普通用户消息（排除 Anthropic 的 tool_result 消息） */
   _isPlainUserMessage(m) {
     if (!m || m.role !== 'user') return false;
-    if (typeof m.content === 'string') return true;
+    if (typeof m.content === 'string') return !m.content.startsWith('【验收闸门】');
     if (Array.isArray(m.content)) return m.content.every(b => b && typeof b === 'object' && ['text', 'image', 'image_url', 'document', 'file', 'input_audio'].includes(b.type));
     return false;
   }

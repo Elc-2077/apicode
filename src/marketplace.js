@@ -23,6 +23,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 const trust = require('./marketplace-integrity');
+const store = require('./catalog-store');
 
 // 插件市场就在 apicode 仓库的 marketplace/ 目录（由社区开发者维护，提交只落在 marketplace/ 下，不碰 agent 本体）
 const DEFAULT_INDEX_URL = 'https://raw.githubusercontent.com/Elc-2077/apicode/main/marketplace/index.json';
@@ -92,7 +93,7 @@ async function fetchIndex(opts = {}) {
     } catch (e) { /* 缓存写失败忽略 */ }
     return { ok: true, fromCache: false, index: data };
   } catch (e) {
-    if (cached) return { ok: true, fromCache: true, stale: true, index: cached.data || cached };
+    if (cached && cached.url === url) return { ok: true, fromCache: true, stale: true, index: cached.data || cached };
     return { ok: false, error: String(e && e.message || e), index: null };
   }
 }
@@ -254,6 +255,7 @@ function formatInstallPreview(p) {
 async function installFromCatalog(item, opts = {}) {
   if (!item || !item.name) return { ok: false, error: '市场条目缺少 name' };
   const type = opts.type || (item.type === 'skill' ? 'skill' : 'plugin');
+  if (!store.safeName(item.name) || !['skill','plugin'].includes(type)) return {ok:false,error:'市场名称或类型非法'};
   const baseUrl = opts.baseUrl || rawBaseFromIndexUrl(opts.indexUrl || indexUrl(opts.config));
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   if (typeof fetchImpl !== 'function') return { ok: false, error: '当前 Node 不支持 fetch' };
@@ -265,10 +267,10 @@ async function installFromCatalog(item, opts = {}) {
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apicode-catalog-'));
   try {
-    const downloaded = {};
+    const downloaded = Object.create(null);
     for (const rel of files) {
       const r = String(rel).replace(/\\/g, '/');
-      if (r.includes('..') || r.startsWith('/') || /^[a-z]+:/i.test(r)) throw new Error('文件路径非法：' + r);
+      if (!store.safeFile(r) || r.includes('..') || r.startsWith('/') || /^[a-z]+:/i.test(r)) throw new Error('文件路径非法：' + r);
       if (Object.prototype.hasOwnProperty.call(downloaded, r)) throw new Error('文件路径重复：' + r);
       const url = baseUrl + relDir.split('/').map(encodeURIComponent).join('/') + '/' + r.split('/').map(encodeURIComponent).join('/');
       const res = await fetchImpl(url, { headers: { 'User-Agent': 'apicode-cli' }, signal: AbortSignal.timeout(opts.timeoutMs || 20000) });
@@ -301,7 +303,9 @@ async function installFromCatalog(item, opts = {}) {
       const mf = readPluginManifest(tmp);
       if (!mf) throw new Error('插件缺少 apicode-plugin.json');
       if (String(mf.name) !== String(item.name)) throw new Error(`插件清单 name（${mf.name}）与市场索引（${item.name}）不一致`);
-      if (item.version && mf.version && String(mf.version) !== String(item.version)) throw new Error(`插件清单 version（${mf.version}）与市场索引（${item.version}）不一致`);
+      const main=String(mf.main||'index.js').replace(/^\.\//,'');
+      if (!store.safeFile(main) || !Object.hasOwn(downloaded,main)) throw Error('插件 main 入口不在清单中');
+      if (item.version && String(mf.version) !== String(item.version)) throw new Error(`插件清单 version（${mf.version}）与市场索引（${item.version}）不一致`);
     } else {
       const skName = skillNameOf(tmp);
       if (skName && item.name && skName.toLowerCase() !== String(item.name).toLowerCase()) throw new Error(`SKILL.md 的 name（${skName}）与市场索引（${item.name}）不一致`);
@@ -317,9 +321,7 @@ async function installFromCatalog(item, opts = {}) {
       }
     }
 
-    const r = type === 'skill'
-      ? installSkill(tmp, { rootDir: opts.rootDir, global: opts.global })
-      : installPlugin(tmp, { rootDir: opts.rootDir, global: opts.global });
+    const r = store.install(preview.targetDir, item, type, downloaded, opts);
     if (r.ok) {
       return Object.assign(r, {
         name: item.name, version: item.version || '', type, preview,
@@ -340,6 +342,7 @@ async function installFromMarketplace(name, opts = {}) {
   if (!want) return { ok: false, error: '缺少名称' };
   const r = await fetchIndex({ force: opts.force === true, config: opts.config, url: opts.indexUrl, fetchImpl: opts.fetchImpl, cacheFile: opts.cacheFile });
   if (!r.ok) return { ok: false, error: '获取市场索引失败：' + r.error };
+  if (r.stale && opts.upgrade) return {ok:false,error:'无法确认最新市场版本，保留当前安装'};
   const type = opts.type || 'plugin';
   const list = searchCatalog(r.index, '', { type });
   let item = list.find(it => String(it.name).toLowerCase() === want);
@@ -353,7 +356,52 @@ async function installFromMarketplace(name, opts = {}) {
   return installFromCatalog(item, Object.assign({}, opts, { type: useType, baseUrl: opts.baseUrl || rawBaseFromIndexUrl(opts.indexUrl || indexUrl(opts.config)) }));
 }
 
+function managedDir(name,opts={}) {
+  if (!store.safeName(name)) throw Error('名称无效');
+  const parent=opts.type==='skill'
+    ? (opts.global ? userSkillsDir() : projectSkillsDir(opts.rootDir))
+    : (opts.global ? userPluginsDir() : projectPluginsDir(opts.rootDir));
+  if (fs.existsSync(parent) && fs.lstatSync(parent).isSymbolicLink()) throw Error('不支持链接目录');
+  return path.join(parent,name);
+}
+
+function verifyInstalled(name,opts={}) {
+  return store.verify(managedDir(name,opts),opts.type || 'plugin',name);
+}
+
+function setSkillEnabled(name,enabled,opts={}) {
+  return store.setSkillEnabled(managedDir(name,{...opts,type:'skill'}),enabled);
+}
+
+function bundledIndex() {
+  return JSON.parse(fs.readFileSync(path.resolve(__dirname,'../marketplace/index.json'),'utf8'));
+}
+
+async function installBundled(name,opts={}) {
+  const type=opts.type || 'plugin';
+  const item=searchCatalog(bundledIndex(),'',{type}).find(it=>it.name===name);
+  if (!item || !store.safeName(name) || item.path!==type+'s/'+name) return {ok:false,error:'随附市场没有 '+name};
+  const origin='https://bundled.invalid/';
+  const root=path.resolve(__dirname,'../marketplace');
+  const fetchImpl=async url=>{
+    const rel=decodeURIComponent(url.slice(origin.length));
+    if (!url.startsWith(origin) || !store.safeFile(rel) || !rel.startsWith(item.path+'/')) throw Error('随附文件路径非法');
+    const file=fs.realpathSync(path.resolve(root,rel));
+    if (!file.startsWith(fs.realpathSync(root)+path.sep)) throw Error('随附文件越界');
+    return {ok:true,arrayBuffer:()=>fs.readFileSync(file)};
+  };
+  return installFromCatalog(item,{...opts,type,fetchImpl,baseUrl:origin,bundled:true});
+}
+
+async function upgradeInstalled(name,opts={}) {
+  const prior=verifyInstalled(name,opts);
+  if (!prior.ok) return prior;
+  const args={...opts,upgrade:true,force:true};
+  return prior.source==='bundled' ? installBundled(name,args) : installFromMarketplace(name,args);
+}
+
 function installSkill(source, opts = {}) {
+  if (String(source).startsWith('bundled:')) return installBundled(source.slice(8),{...opts,type:'skill'});
   if (isMarketplaceRef(source) && !opts._fromCatalog) {
     return Promise.resolve(installFromMarketplace(String(source).replace(/^(marketplace|hub|mp):/i, ''), Object.assign({}, opts, { type: 'skill' })));
   }
@@ -367,7 +415,9 @@ function installSkill(source, opts = {}) {
     const installed = [];
     for (const d of dirs) {
       const name = skillNameOf(d).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fff]+/g, '-') || path.basename(d);
+      if (!store.safeName(name)) throw Error('技能目录名称无效');
       const dest = path.join(targetRoot, name);
+      if (store.receipt(dest)) throw Error('目标是市场安装的技能，请使用 skill upgrade');
       copyDir(d, dest);
       installed.push({ name, dir: dest });
     }
@@ -379,13 +429,20 @@ function installSkill(source, opts = {}) {
   }
 }
 
-function listInstalledSkills(rootDir) {
-  try { return require('./skills').discoverSkills({ rootDir: rootDir || process.cwd() }); } catch (e) { return []; }
+function listInstalledSkills(rootDir, opts={}) {
+  try { return require('./skills').discoverSkills({ rootDir: rootDir || process.cwd(), includeDisabled:opts.includeDisabled }); } catch (e) { return []; }
 }
 
 function removeSkill(name, opts = {}) {
   const { discoverSkills } = require('./skills');
-  const all = discoverSkills({ rootDir: opts.rootDir || process.cwd() });
+  const all = discoverSkills({ rootDir: opts.rootDir || process.cwd(), includeDisabled:true });
+  if (typeof opts.global === 'boolean') {
+    const target=managedDir(name,{...opts,type:'skill'});
+    if (!fs.existsSync(path.join(target,'SKILL.md')) || fs.lstatSync(target).isSymbolicLink())
+      return {ok:false,error:'该作用域未安装此技能'};
+    fs.rmSync(target,{recursive:true,force:true});
+    return {ok:true,removed:name,dir:target};
+  }
   const skill = all.find(s => s.name.toLowerCase() === String(name || '').trim().toLowerCase());
   if (!skill) return { ok: false, error: `未找到技能「${name}」` };
   const allowed = [userSkillsDir(), projectSkillsDir(opts.rootDir)].map(p => path.resolve(p));
@@ -421,15 +478,18 @@ function loadPlugins(rootDir, opts = {}) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch (e) { continue; }
     for (const n of names.sort()) {
+      if (n.startsWith('.')) continue;
       const pdir = path.join(dir, n);
       const manifest = readPluginManifest(pdir);
       if (!manifest || seen.has(manifest.name)) continue;
-      if (!opts.includeDisabled && !isPluginEnabled(manifest.name)) continue;
+      const checked=fs.existsSync(path.join(pdir,store.RECEIPT)) ? store.verify(pdir,'plugin',manifest.name) : null;
+      const enabled=isPluginEnabled(manifest.name) && checked?.ok!==false;
+      if (!opts.includeDisabled && !enabled) continue;
       seen.add(manifest.name);
       let mod = null;
-      try {
-        const mainFile = path.resolve(pdir, manifest.main || 'index.js');
-        if (!mainFile.startsWith(path.resolve(pdir) + path.sep)) throw new Error('main 越界');
+      if (enabled) try {
+        const mainFile = fs.realpathSync(path.resolve(pdir, manifest.main || 'index.js'));
+        if (!mainFile.startsWith(fs.realpathSync(pdir) + path.sep)) throw new Error('main 越界');
         delete require.cache[require.resolve(mainFile)];
         mod = require(mainFile);
       } catch (e) { mod = null; }
@@ -439,11 +499,11 @@ function loadPlugins(rootDir, opts = {}) {
         description: manifest.description || '',
         dir: pdir,
         scope,
-        enabled: isPluginEnabled(manifest.name),
+        enabled, integrityError:checked?.error,
         manifest,
         tools: Array.isArray(mod && mod.tools) ? mod.tools : [],
         commands: Array.isArray(mod && mod.commands) ? mod.commands : [],
-        hooks: manifest.hooks && typeof manifest.hooks === 'object' ? manifest.hooks : {}
+        hooks: enabled && manifest.hooks && typeof manifest.hooks === 'object' ? manifest.hooks : {}
       });
     }
   }
@@ -452,6 +512,7 @@ function loadPlugins(rootDir, opts = {}) {
 
 /** 安装插件（来源同技能；目录里必须有 apicode-plugin.json） */
 function installPlugin(source, opts = {}) {
+  if (String(source).startsWith('bundled:')) return installBundled(source.slice(8),{...opts,type:'plugin'});
   if (isMarketplaceRef(source) && !opts._fromCatalog) {
     return Promise.resolve(installFromMarketplace(String(source).replace(/^(marketplace|hub|mp):/i, ''), Object.assign({}, opts, { type: 'plugin' })));
   }
@@ -462,7 +523,9 @@ function installPlugin(source, opts = {}) {
     if (!manifest) return { ok: false, error: '来源里没有 apicode-plugin.json 插件清单' };
     const name = String(manifest.name).replace(/[^a-zA-Z0-9._\-]/g, '-');
     const targetRoot = opts.global ? userPluginsDir() : projectPluginsDir(opts.rootDir);
+    if (!store.safeName(name)) throw Error('插件目录名称无效');
     const dest = path.join(targetRoot, name);
+    if (store.receipt(dest)) throw Error('目标是市场安装的插件，请使用 plugin upgrade');
     fs.mkdirSync(targetRoot, { recursive: true });
     copyDir(prep.dir, dest);
     return { ok: true, name, dir: dest };
@@ -475,7 +538,9 @@ function installPlugin(source, opts = {}) {
 
 function removePlugin(name, opts = {}) {
   const want = String(name || '').trim().toLowerCase();
-  for (const { dir } of pluginDirs(opts.rootDir)) {
+  for (const { dir,scope } of pluginDirs(opts.rootDir)) {
+    if (typeof opts.global==='boolean' && opts.global !== (scope==='user')) continue;
+    if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) continue;
     let names = [];
     try { names = fs.readdirSync(dir); } catch (e) { continue; }
     for (const n of names) {
@@ -493,6 +558,7 @@ function removePlugin(name, opts = {}) {
 
 module.exports = {
   DEFAULT_INDEX_URL, DEFAULT_REPO, MARKETPLACE_BASE_PATH,
+  verifyInstalled, upgradeInstalled, bundledIndex, installBundled, setSkillEnabled,
   userSkillsDir, userPluginsDir, projectSkillsDir, projectPluginsDir,
   fetchIndex, searchCatalog, prepareSource, findSkillDirs, installSkill, removeSkill, listInstalledSkills,
   readPluginManifest, loadPlugins, installPlugin, removePlugin,

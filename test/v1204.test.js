@@ -468,7 +468,7 @@ test('tools v1.20.4: task_status 展示进度、tokens 与调度器状态', asyn
 function makeFullUi() {
   const out = { write() {} };
   const term = { width: 100, height: 40, on() {}, off() {}, removeListener() {} };
-  const ui = new REPLDockUI({ term, out, animate: false, intro: false, now: () => 1000 });
+  const ui = new REPLDockUI({}, { term, out, animate: false, intro: false, now: () => 1000 });
   ui.todosFn = () => [
     { content: '任务一', status: 'completed' },
     { content: '任务二', status: 'completed' },
@@ -491,21 +491,22 @@ test('ui v1.20.4: 工具块 + 思考链折行后 _wrapped 与 _wrappedMeta 对�
   assert.ok(ui._wrapped.length > 0);
   const plain = ui._wrapped.map(l => ansi.stripAnsi(l));
   assert.ok(plain.some(l => l.includes('思考过程')));
-  assert.ok(plain.some(l => l.includes('工具调用 · edit_file')));
-  assert.ok(plain.some(l => l.includes('a.js') && l.includes('+1')));
-  assert.ok(!plain.some(l => l.includes('[object Object]')));
-  // 找到两个可点击摘要行的屏幕行号（屏幕 1-based：r+1）
-  const hitReasoning = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind !== 'tool');
-  const hitTool = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind === 'tool');
-  assert.ok(hitReasoning, '思考链摘要行应有命中区域');
-  assert.ok(hitTool, '工具调用摘要行应有命中区域');
-  ui._clickAt(5, hitReasoning.y1);
-  assert.equal(ui._blocks.get(hitReasoning.payload).expanded, true);
-  ui._clickAt(5, hitTool.y1);
-  assert.equal(ui._blocks.get(hitTool.payload).expanded, true);
-  ui._dirty = true;
-  ui._renderNow();
+  assert.ok(plain.some(l => l.includes('run 1 shell…')));
+  assert.ok(!plain.some(l => /edit_file|a\.js|\[object Object\]/.test(l)));
+  const clickBlock = kind => {
+    const hit = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload)?.kind === kind);
+    assert.ok(hit);
+    ui._clickAt(5, hit.y1);
+    assert.equal(ui._blocks.get(hit.payload).expanded, true);
+    ui._renderNow();
+  };
+  clickBlock(undefined);
+  clickBlock('run');
+  assert.ok(ui._wrapped.some(l => ansi.stripAnsi(l).includes('edit_file')));
+  assert.ok(!ui._wrapped.some(l => ansi.stripAnsi(l).includes('a.js')));
+  clickBlock('tool');
   const plain2 = ui._wrapped.map(l => ansi.stripAnsi(l));
+  assert.ok(plain2.some(l => l.includes('a.js') && l.includes('+1')));
   assert.ok(plain2.some(l => l.includes('参数：')));
   assert.ok(plain2.some(l => l.includes('结果：')));
   // hunk 接受/拒绝命中仍在屏幕行号内
@@ -540,7 +541,7 @@ test('ui v1.20.4: 任务清单热区不会吞掉正文折叠行的点击', () =>
   ui._dirty = true;
   ui._renderNow();
   assert.ok(!ui._lastHits.some(h => h.kind === 'todo-panel'));
-  const hitTool = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind === 'tool');
+  const hitTool = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind === 'run');
   assert.ok(hitTool);
   const got = ui._hitTest(3, hitTool.y1);
   assert.equal(got.kind, 'reasoning-toggle');
@@ -560,11 +561,11 @@ test('ui v1.20.4: 任务清单面板独占底部行，不覆盖正文，点击�
   const bodyH = H - 5 - todoH;
   const plain = ui._lastRows.map(l => ansi.stripAnsi(l).trimEnd());
   // 最新正文在面板上方可见，不再被面板盖住
-  assert.ok(plain.slice(0, bodyH).some(l => l.includes('工具调用 · read_file')));
+  assert.ok(plain.slice(0, bodyH).some(l => l.includes('run 1 shell…')));
   assert.ok(plain[bodyH].includes('任务清单 2/3'));
   assert.ok(plain[bodyH + todoH - 1].includes('任务三'));
   // 面板区域不注册正文折叠行的点击热区，点击面板不会展开/收起下面的内容
-  const toolHit = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind === 'tool');
+  const toolHit = ui._lastHits.find(h => h.kind === 'reasoning-toggle' && ui._blocks.get(h.payload) && ui._blocks.get(h.payload).kind === 'run');
   assert.ok(toolHit);
   assert.ok(toolHit.y1 <= bodyH);
   const before = ui._blocks.get(toolHit.payload).expanded;

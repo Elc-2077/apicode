@@ -190,6 +190,9 @@ function discoverSkills(options = {}) {
       if (!isDirLike(dir)) continue;          // statSync 已跟随符号链接 / junction
 
       const file = path.join(dir, SKILL_FILE);
+      const store = require('./catalog-store');
+      const disabled = fs.existsSync(path.join(dir,store.DISABLED));
+      if (disabled && !options.includeDisabled) continue;
       let st;
       try {
         st = fs.statSync(file);
@@ -206,11 +209,14 @@ function discoverSkills(options = {}) {
       }
 
       const name = oneLine(parsed.name) || ent.name;
+      const checked = fs.existsSync(path.join(dir,store.RECEIPT)) ? store.verify(dir,'skill',name) : null;
+      if (checked?.ok===false && !options.includeDisabled) continue;
       const key = name.toLowerCase();
       if (seen.has(key)) continue; // 同名技能：项目优先、先到先得
       seen.add(key);
 
       skills.push({
+        ...(options.includeDisabled ? {enabled:!disabled && checked?.ok!==false,integrityError:checked?.error} : {}),
         name,
         description: oneLine(parsed.description) || summarizeBody(parsed.body),
         dir,

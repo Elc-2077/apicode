@@ -300,3 +300,20 @@ test('lsp: initialize / didOpen / executeCommand / apicode/run / shutdown', asyn
   assert.strictEqual(exitCode, 1);
   server.dispose();
 });
+
+test('SDK 和非交互入口将工具超时与浏览器等待上限传递到 Agent',async t=>{
+  const fs=require('node:fs'), os=require('node:os');
+  const rootDir=fs.mkdtempSync(path.join(os.tmpdir(),'apicode-time-limits-'));
+  t.after(()=>fs.rmSync(rootDir,{recursive:true,force:true}));
+  const savedConfig={apis:[{name:'mock',type:'openai',apiKey:'local',model:'mock'}],
+    toolTimeoutMs:4321,browserFlowStepMs:3000,customTools:[]};
+  const {resolvePrintConfig}=require('../src/print-mode');
+  const resolved=await resolvePrintConfig({savedConfig,cwd:rootDir,skills:[]});
+  assert.equal(resolved.config.toolTimeoutMs,4321);
+  const client=await require('../src/sdk').createClient({savedConfig,cwd:rootDir,mcp:false,
+    skills:[],toolTimeoutMs:5432,browserFlowStepMs:2000,noMemory:true,noHooks:true});
+  try {
+    assert.equal(client.engine.agent.config.toolTimeoutMs,5432);
+    assert.equal(client.engine.agent._ctx({}).config.browserFlowStepMs,2000);
+  } finally { await client.close(); }
+});

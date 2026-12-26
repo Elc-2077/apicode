@@ -1,0 +1,15 @@
+{
+  "version": "1.124.2",
+  "ok": true,
+  "hunks": 3,
+  "checks": [
+    "selection-only",
+    "code-lens",
+    "accept",
+    "reject",
+    "undo",
+    "outside-edits",
+    "overlap",
+    "unsaved"
+  ]
+}

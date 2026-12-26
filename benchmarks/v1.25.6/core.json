@@ -1,0 +1,116 @@
+{
+  "mode": "offline",
+  "passed": 18,
+  "total": 18,
+  "ok": true,
+  "results": [
+    {
+      "name": "diff: unifiedDiff → applyUnifiedDiff 往返",
+      "ok": true,
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "name": "sandbox: 危险命令拦截 + 安全命令放行",
+      "ok": true,
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "name": "symbol-index: 函数/类提取",
+      "ok": true,
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "name": "prompt-cache: 同一前缀使用稳定 key",
+      "ok": true,
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "name": "model-limits: 不限覆盖 + 服务商拒绝自动调低判定",
+      "ok": true,
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "name": "memory-vector: 语义检索排序",
+      "ok": true,
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "name": "memory: 写入 / 检索 / 自动记忆去重",
+      "ok": true,
+      "detail": "",
+      "ms": 5
+    },
+    {
+      "name": "hooks: SessionStart 附加上下文",
+      "ok": true,
+      "detail": "",
+      "ms": 83
+    },
+    {
+      "name": "tools: schema 名称唯一且非空",
+      "ok": true,
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "name": "repo-map: 构建 + 渲染 + 代码检索",
+      "ok": true,
+      "detail": "",
+      "ms": 15
+    },
+    {
+      "name": "subagent-jobs: 持久化往返",
+      "ok": true,
+      "detail": "",
+      "ms": 15
+    },
+    {
+      "name": "term-image: 协议检测与编码",
+      "ok": true,
+      "detail": "",
+      "ms": 1
+    },
+    {
+      "name": "notebook: 输出摘要解析",
+      "ok": true,
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "name": "voice: 音频配置解析",
+      "ok": true,
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "name": "marketplace: 索引搜索",
+      "ok": true,
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "name": "code-index: AST 定义 / 引用 / 调用图",
+      "ok": true,
+      "detail": "",
+      "ms": 2
+    },
+    {
+      "name": "sandbox: Windows AppContainer 参数",
+      "ok": true,
+      "detail": "",
+      "ms": 0
+    },
+    {
+      "name": "marketplace: 仓库内置目录校验",
+      "ok": true,
+      "detail": "",
+      "ms": 64
+    }
+  ]
+}

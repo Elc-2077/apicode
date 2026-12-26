@@ -1,13 +1,19 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.4** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.6** · [English](README.en.md)
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![apicode 演示](docs/demo.gif)
 
-## v1.25.4 使用指南
+## v1.25.6 使用指南
+
+- 终端默认只显示 `▸ run 3 shell…`。点这行展开工具名，再点某个工具看参数、输出和补丁。收起整组会记住单项的展开状态。
+- `/progress` 把需求、实际改动、验证结果放在一起。被中断的外部操作需要核实，确认已生效用 `/resolve 1 done`，确认未生效用 `/resolve 1 retry`。
+- 可用 `browser_flow` 在三个视口复测登录和表单。每个视口都会实际执行一遍，请使用测试环境和测试账号。
+- [VS Code 选区审阅](extensions/vscode/README.md) 支持逐块接受、拒绝和撤销。运行 `apicode plugin search --bundled` 或 `apicode skill search --bundled` 查看随包扩展。
+- [v1.25.6 操作说明与评测记录](docs/v1.25.6.md) 涵盖检索、多项目对照、断点恢复和离线安装。
 
 - 任务执行时用 `/progress` 看计划，用 `/steer 保留原有接口` 追加约束。普通输入排到下一轮，`/queue` 查看队列。
 - 在原项目目录用 `/history` 查看任务状态。中断后可继续执行、仅恢复会话或查看进度。恢复的队列默认暂停，用 `/queue run` 继续。
@@ -23,7 +29,7 @@
 ## 核心卖点
 
 - **零黑盒，不暗改降智**：`apicode doctor` 与会话内 `/doctor` 摊开最近 50 轮快照——请求的模型 vs 响应实际返回的模型（抓中转偷换模型）、当前思考档位与每轮 thinking tokens（看思考量有没有掉）、缓存命中率、首轮固定 token 开销、已压缩次数，以及沙箱 / MCP / 浏览器就绪状态；`apicode doctor --ping` 还能发一次极短探活测延迟并核对实际模型
-- **首轮超低 Token 开销**：默认 `lazy` 工具档基础集为 Core-9 + 一个极轻量的 `search_tools`（基础开销 2,132 tokens，全量 10,232，省 79%，规划时按需加载的额外工具另计）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
+- **首轮超低 Token 开销**：默认 `lazy` 工具档基础集为 Core-9 + 一个极轻量的 `search_tools`（基础开销 2,187 tokens，全量 10,512，省 79%，规划时按需加载的额外工具另计）；模型需要 Git、浏览器、向量索引等扩展工具时先调 `search_tools` 按关键词 / 分组解锁，解锁的工具追加在工具列表末尾、不改写系统提示前缀，不打断 Prompt Cache
 - **全模型与中转站零摩擦**：OpenAI 兼容 / Anthropic / Responses 三套协议，任意 baseUrl 与中转站即填即用；DeepSeek 推理内容、Anthropic thinking、`reasoning_effort` 自动适配，不认参数时自动降级重试
 - **Windows 原生友好**：纯 JS 无原生编译依赖，PowerShell / Git Bash 都能跑；AppContainer 沙箱、原生路径与 CRLF 编辑兼容，中文界面与提示词全内置
 

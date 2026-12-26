@@ -26,8 +26,14 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
-let ts = null;
-try { ts = require('typescript'); } catch (e) { ts = null; }
+// 不在普通启动和查看帮助时初始化语法分析器。
+let ts;
+function hasTypeScript() {
+  if (ts === undefined) {
+    try { ts = require('typescript'); } catch { ts = null; }
+  }
+  return !!ts;
+}
 
 const IGNORE_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', 'target', 'vendor', '.next', '.nuxt', '.cache', 'coverage', '__pycache__', '.venv', 'venv', '.idea', '.vscode', '.apicode']);
 const EXT_LANG = {
@@ -642,7 +648,7 @@ function parseGeneric(text, file, lang) {
 function parseFile(text, file, lang) {
   const l = lang || langFor(file);
   if (!l) return { parser: 'none', defs: [], refs: [], calls: [], imports: [], exports: [] };
-  if (TS_LANGS.has(l) && ts) {
+  if (TS_LANGS.has(l) && hasTypeScript()) {
     try { return parseTs(String(text || ''), file); } catch (e) { /* 语法错误等退化为正则 */ }
   }
   return parseGeneric(text, file, l);
@@ -693,7 +699,7 @@ function buildCodeIndex(rootDir, opts = {}) {
       const rel = path.relative(root, full).replace(/\\/g, '/');
       const key = path.resolve(full);
       const cached = prev[key];
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      if (cached && cached.ctimeMs === st.ctimeMs && cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
         reused++;
         files.push(Object.assign({}, cached, { file: full, rel }));
         nextCache[key] = cached;
@@ -703,7 +709,7 @@ function buildCodeIndex(rootDir, opts = {}) {
       try { text = fs.readFileSync(full, 'utf8'); } catch (e) { continue; }
       const parsed = parseFile(text, full, lang);
       const rec = {
-        mtimeMs: st.mtimeMs, size: st.size, lang, parser: parsed.parser,
+        ctimeMs: st.ctimeMs, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, lang, parser: parsed.parser,
         lines: text.split(/\r?\n/).length,
         defs: parsed.defs, refs: parsed.refs, calls: parsed.calls,
         imports: parsed.imports, exports: parsed.exports
@@ -712,7 +718,7 @@ function buildCodeIndex(rootDir, opts = {}) {
       files.push(Object.assign({}, rec, { file: full, rel }));
     }
   }
-  if (useCache) {
+  if (useCache && (reused !== files.length || Object.keys(prev).length !== files.length)) {
     try { fs.mkdirSync(path.dirname(cacheFile), { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify({ files: nextCache }), 'utf8'); } catch (e) { /* 缓存写失败忽略 */ }
   }
   return { rootDir: root, files, builtAt: Date.now(), scanned: files.length, reused, astFiles: files.filter(f => f.parser === 'ast').length };
@@ -922,7 +928,7 @@ function formatCallGraph(r) {
 }
 
 module.exports = {
-  hasTypeScript: () => !!ts,
+  hasTypeScript,
   langFor, parseFile, extractDefs,
   buildCodeIndex, findDefinitions, findReferences, fileOutline, callGraph,
   formatDefinitions, formatReferences, formatOutline, formatCallGraph,

@@ -85,15 +85,15 @@ test('inline diff: apply_patch 与 ast_edit 也记录 diff', async () => {
   assert.match(ctx2._diffs[0].diff, /\+  return a \+ 2;/);
 });
 
-test('inline diff: 会话界面工具块直接渲染彩色 diff（无需展开）', () => {
+test('inline diff: 展开工具后渲染彩色 diff，收起时隐藏详情', () => {
   const diff = '--- a/src/app.js\n+++ b/src/app.js\n@@ -1,3 +1,3 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n const c = 4;\n';
   const blk = {
-    name: 'edit_file', expanded: false, done: true, argsText: '{}', resultText: '✅ 已编辑',
+    name: 'edit_file', expanded: true, done: true, argsText: '{}', resultText: '✅ 已编辑',
     diffs: [{ path: 'src/app.js', diff }], diffStat: { add: 1, del: 1 }
   };
   const lines = REPLDockUI.prototype._toolLines.call(null, blk, 100);
   const plain = lines.map(l => ansi.stripAnsi(l));
-  assert.match(plain[0], /工具调用 · edit_file/);
+  assert.match(plain[0], /edit_file/);
   assert.match(plain[0], /\+1/);
   assert.match(plain[0], /-1/);
   assert.ok(plain.some(l => l.includes('✎ src/app.js')));
@@ -105,14 +105,14 @@ test('inline diff: 会话界面工具块直接渲染彩色 diff（无需展开�
   const minusLine = lines.find(l => ansi.stripAnsi(l).includes('-const b = 2;'));
   assert.ok(plusLine.includes('\x1b['), '增行应带颜色');
   assert.notEqual(plusLine, minusLine);
-  // 折叠时也显示 diff
-  assert.ok(!lines.some(l => ansi.stripAnsi(l).includes('参数：')));
+  assert.ok(lines.some(l => ansi.stripAnsi(l).includes('参数：')));
+  assert.equal(REPLDockUI.prototype._toolLines.call(null, { ...blk, expanded: false }, 100).length, 1);
   // 没有 diff 的普通工具不显示 diff 区
   const plainLines = REPLDockUI.prototype._toolLines.call(null, { name: 'read_file', expanded: false, done: true, argsText: '{}', resultText: 'ok', diffs: null }, 100);
   assert.equal(plainLines.length, 1);
   // 超长改动截断
   const many = Array.from({ length: 200 }, (_, i) => '+' + 'line ' + i).join('\n');
-  const bigLines = REPLDockUI.prototype._toolLines.call(null, { name: 'write_file', expanded: false, done: true, argsText: '{}', resultText: 'ok', diffs: [{ path: 'big.js', diff: many }], diffStat: { add: 200, del: 0 } }, 100);
+  const bigLines = REPLDockUI.prototype._toolLines.call(null, { name: 'write_file', expanded: true, done: true, argsText: '{}', resultText: 'ok', diffs: [{ path: 'big.js', diff: many }], diffStat: { add: 200, del: 0 } }, 100);
   const bigPlain = bigLines.map(l => ansi.stripAnsi(l));
   assert.ok(bigPlain.some(l => l.includes('已折叠')));
   assert.ok(bigLines.length < 100);

@@ -1,6 +1,6 @@
 {
   "name": "api-code-cli",
-  "version": "1.25.4",
+  "version": "1.25.6",
   "description": "AI 编码助手 CLI — 零黑盒不暗改降智，首轮超低 token 开销，全模型与中转站零摩擦，Windows 原生友好",
   "main": "index.js",
   "bin": {
@@ -11,8 +11,13 @@
     "start": "node bin/cli.js",
     "serve": "node bin/proxy-server.js",
     "test": "node --test \"test/*.test.js\"",
+    "package:vscode": "python scripts/package-vscode.py",
+    "test:vscode": "node scripts/check-vscode.js",
+    "marketplace:check": "node scripts/validate-marketplace.js",
+    "test:browser": "node scripts/check-browser-flow.js",
     "bench": "node scripts/bench-core.js --strict",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test:package": "node scripts/check-package.js"
   },
   "keywords": [
     "ai",
@@ -58,7 +63,8 @@
     "inquirer": "^8.2.5",
     "openai": "^7.4.0",
     "sql.js": "^1.8.0",
-    "terminal-kit": "^3.0.1"
+    "terminal-kit": "^3.0.1",
+    "typescript": "^5.9.3"
   },
   "types": "index.d.ts",
   "exports": {
@@ -80,6 +86,8 @@
   "files": [
     "bin",
     "src",
+    "marketplace",
+    "scripts/validate-marketplace.js",
     "index.js",
     "index.d.ts",
     "sdk.d.ts",
@@ -87,8 +95,5 @@
     "README.en.md",
     "AGENTS.md",
     "LICENSE"
-  ],
-  "devDependencies": {
-    "typescript": "^5.9.3"
-  }
+  ]
 }

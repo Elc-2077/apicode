@@ -79,3 +79,9 @@
 | `.apicode/plugins/<name>/` | 项目插件（`apicode-plugin.json` 清单 + 入口模块导出的 tools / commands 与清单里的 hooks）；启用状态在 `~/.api-usage-tracker/plugins-state.json`，`/plugin` 切换 |
 
 用户级对应目录为 `~/.api-usage-tracker/agents`、`~/.api-usage-tracker/commands`、`~/.api-usage-tracker/tools`、`~/.api-usage-tracker/skills`、`~/.api-usage-tracker/plugins`（项目级优先）。
+
+## 工具超时与浏览器交互
+
+`toolTimeoutMs` 限制单次工具的执行时间。设为正整数时单位为毫秒，上限一小时。未指定时沿用各命令的默认超时。等待人工确认的时间不占用异步工具等待额度。交互提问、编排和子任务沿用各自的时限。
+
+`browserFlowStepMs` 控制 `browser_flow` 每个元素的等待时间，默认 3500 毫秒，范围为 150 至 15000 毫秒。自动页面检查不执行表单提交。浏览器流程会在三个独立会话里重复动作，只能使用允许重复提交的数据。

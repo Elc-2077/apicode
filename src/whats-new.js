@@ -36,6 +36,16 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.6',
+    title: '分组工具与任务验收',
+    items: [
+      { tag: '工具', text: '点击 run N shell… 查看每个工具，再点名称展开参数、结果和补丁' },
+      { tag: '执行', text: '/progress 查看需求证据，/steer 调整依赖，/resolve 核对中断的操作' },
+      { tag: '验证', text: '跨文件调用与测试检索，三视口登录和表单复测，多项目隐藏用例评测' },
+      { tag: '扩展', text: 'VS Code 选区逐块审阅，随包插件与技能支持离线校验、升级和停用' }
+    ]
+  },
+  {
     version: '1.25.4',
     title: '选择面板对齐修复',
     items: [

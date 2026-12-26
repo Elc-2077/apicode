@@ -8,6 +8,8 @@ const path = require('path');
 const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'apicode-home-'));
 process.env.USERPROFILE = FAKE_HOME;
 process.env.HOME = FAKE_HOME;
+// 这里测试无覆盖项时的默认路径，不能沿用外部测试进程的 APICODE_HOME。
+delete process.env.APICODE_HOME;
 
 const { executeTool, previewFor, runShellAsync } = require('../src/agent-tools');
 const { createSandbox } = require('../src/sandbox');

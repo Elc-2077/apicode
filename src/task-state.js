@@ -108,16 +108,18 @@ function recordTestResult(state, r) {
   const entry = {
     cmd: String(r.cmd || ''), cwd: String(r.cwd || ''), at,
     revision: r.revision ?? state.revision, automatic: !!r.automatic,
+    evidence: r.evidence !== false,
     summary: String(r.summary || '').slice(0, 500)
   };
   const other = item => item.cmd !== entry.cmd || (item.cwd || '') !== entry.cwd;
   if (entry.revision !== state.revision) return;
+  if (r.ok && !entry.evidence) return;
   bucket.passed = bucket.passed.filter(other);
   bucket.failed = bucket.failed.filter(other);
   if (r.ok) {
     bucket.passed.push(entry);
     bucket.passed = bucket.passed.slice(-20);
-    if (r.kind !== 'build') state.lastPassAt = Math.max(at, Number(state.lastEditAt) || 0);
+    if (r.kind !== 'build' && entry.evidence) state.lastPassAt = Math.max(at, Number(state.lastEditAt) || 0);
   } else {
     bucket.failed.push(entry);
   }
@@ -147,6 +149,11 @@ function formatStateBlock(state, lang) {
   else lines.push(en ? '(none)' : '（暂无）');
   if (state.plan?.stages?.length) lines.push(en ? '### Plan' : '### 执行计划',
     ...state.plan.stages.map(t => '- ' + t), ...state.plan.adjustments.map(t => '- ' + t));
+  if (state.evidence?.items?.length) {
+    lines.push(en ? '### Requirement evidence' : '### 需求证据');
+    for (const r of (state.closed && state.assessment || require('./task-evidence').assess(state).rows).slice(0,24))
+      lines.push((r.ok ? '[x] ' : '[ ] ') + r.requirement + ' — ' + [...r.evidence, ...r.missing].slice(0,6).join(', '));
+  }
   const fmt = (list) => list.map(x => `- ${x.cmd ? '`' + x.cmd + '`' : ''}${x.summary ? ' — ' + x.summary : ''}`).join('\n');
   lines.push((en ? '### Tests / builds passed' : '### 已通过的测试 / 构建'));
   const passed = [...state.tests.passed, ...state.builds.passed];
@@ -189,7 +196,9 @@ function evaluateAcceptance(state, opts = {}) {
   if (!state) return null;
   const maxNudges = Number.isFinite(Number(opts.maxNudges)) ? Math.max(0, Math.floor(Number(opts.maxNudges))) : 2;
   const attempts = Math.max(0, Number(opts.attempts) || 0);
-  const reasons = [];
+  const review = require('./task-evidence').assess(state, opts.answer);
+  const reasons = [...review.reasons];
+  if (state.uncertain?.length) reasons.push(require('./task-reliability').describe(state));
   const failed = [...state.tests.failed, ...state.builds.failed];
   const lastEditAt = Number(state.lastEditAt) || 0;
   const lastPassAt = Number(state.lastPassAt) || 0;
@@ -206,7 +215,7 @@ function evaluateAcceptance(state, opts = {}) {
       reasons.push('又修改了文件，请重新构建：' + item.cmd.slice(0, 300));
   }
   const staticPage = state.changedFiles.every(f => /\.(html?|css)$/i.test(f));
-  const verifiedBuild = state.builds.passed.some(x => x.revision === state.revision &&
+  const verifiedBuild = state.builds.passed.some(x => x.evidence !== false && x.revision === state.revision &&
     (staticPage || (x.cmd !== 'frontend-check' && !x.cmd.startsWith('browser_review '))));
   if (state.changedFiles.length && lastEditAt > lastPassAt && !verifiedBuild) {
     if (lastPassAt > 0) {
@@ -220,14 +229,16 @@ function evaluateAcceptance(state, opts = {}) {
     reasons.push('子任务改动待审查，请用 worktree 查看并处理：' + opts.pendingReviews.join(', '));
   const pending = state.todos.filter(t => ['pending', 'in_progress'].includes(t.status));
   if (pending.length) reasons.push('未完成待办：' + pending.slice(0, 6).map(t => t.content.slice(0, 100)).join('、'));
-  if (!reasons.length) return { ok: true, reasons: [] };
-  if (attempts < maxNudges) {
+  const report = review.rows.length ? { requirements: review.rows } : {};
+  if (!reasons.length) return { ok: true, reasons: [], ...report };
+  const cannotRetry = state.declined || state.uncertain?.length || /未(?:能|运行|执行|进行|做|跑).{0,8}测试|无法(?:运行|执行|测试)|(?:tests? (?:were )?not run|could not (?:run|test)|unable to (?:run|test))/i.test(opts.answer || '');
+  if (attempts < maxNudges && !cannotRetry) {
     return {
-      ok: false, reasons,
-      nudge: `【验收闸门】${attempts ? '上次验证未解决，请先检查失败日志和相关改动，换一种修复策略，禁止原样重复无效操作。' : ''}还不能宣布完成：${reasons.join('；')}。请先修复问题并重新运行相关测试 / 构建（run_tests / run_build），确认通过后再给出最终结论；如果确实无法运行测试，请如实说明原因和未验证的风险。`
+      ok: false, reasons, ...report,
+      nudge: `【验收闸门】${attempts ? '上次验证未解决，请先检查失败日志和相关改动，换一种修复策略，禁止原样重复无效操作。' : ''}还不能宣布完成：${reasons.join('；')}。请先核对每条需求，完成缺少的操作，重新验证。若确实无需修改，请解释原因。未运行测试须说明原因和风险。不得重复被拒绝的操作。`
     };
   }
-  return { ok: false, reasons, warning: `⚠️ 验收闸门：以下客观验收条件仍未满足——${reasons.join('；')}。以上结论未经测试 / 构建验证，请谨慎采信。` };
+  return { ok: false, reasons, ...report, unsupported: review.unsupported, warning: `⚠️ 验收闸门：以下客观验收条件仍未满足——${reasons.join('；')}。本次任务未通过验收，缺少证据的结论不成立。` };
 }
 
 module.exports = {

@@ -1,0 +1,245 @@
+{
+  "mode": "retrieval",
+  "ok": true,
+  "hits": 16,
+  "total": 16,
+  "hitAt5": 1,
+  "coldMs": 31.102,
+  "warmMs": 2.186,
+  "files": 36,
+  "reused": 36,
+  "meanQueryMs": 0.519,
+  "renameOK": true,
+  "chains": [
+    {
+      "lang": "typescript",
+      "ok": true
+    },
+    {
+      "lang": "python",
+      "ok": true
+    },
+    {
+      "lang": "go",
+      "ok": true
+    },
+    {
+      "lang": "javascript",
+      "ok": true
+    }
+  ],
+  "cases": [
+    {
+      "lang": "typescript",
+      "query": "chargeOrder 入口",
+      "file": "shop/main.ts",
+      "rank": 1,
+      "top": [
+        "shop/main.ts",
+        "shop/billing.ts",
+        "shop/checkout.ts",
+        "shop/checkout.test.ts"
+      ],
+      "ms": 2.816
+    },
+    {
+      "lang": "typescript",
+      "query": "chargeOrder 调用方",
+      "file": "shop/checkout.ts",
+      "rank": 1,
+      "top": [
+        "shop/checkout.ts",
+        "shop/main.ts",
+        "shop/billing.ts",
+        "shop/checkout.test.ts"
+      ],
+      "ms": 0.619
+    },
+    {
+      "lang": "typescript",
+      "query": "chargeOrder 定义",
+      "file": "shop/billing.ts",
+      "rank": 1,
+      "top": [
+        "shop/billing.ts",
+        "shop/checkout.ts",
+        "shop/checkout.test.ts",
+        "shop/main.ts"
+      ],
+      "ms": 0.3
+    },
+    {
+      "lang": "typescript",
+      "query": "chargeOrder 测试",
+      "file": "shop/checkout.test.ts",
+      "rank": 1,
+      "top": [
+        "shop/checkout.test.ts",
+        "ledger/invoice_test.go",
+        "rail/test_service.py",
+        "shop/billing.ts",
+        "shop/checkout.ts"
+      ],
+      "ms": 0.505
+    },
+    {
+      "lang": "python",
+      "query": "issue_ticket 入口",
+      "file": "rail/main.py",
+      "rank": 1,
+      "top": [
+        "rail/main.py",
+        "rail/tickets.py",
+        "rail/service.py",
+        "rail/test_service.py"
+      ],
+      "ms": 0.352
+    },
+    {
+      "lang": "python",
+      "query": "issue_ticket 调用方",
+      "file": "rail/service.py",
+      "rank": 2,
+      "top": [
+        "rail/main.py",
+        "rail/service.py",
+        "rail/tickets.py",
+        "rail/test_service.py"
+      ],
+      "ms": 0.322
+    },
+    {
+      "lang": "python",
+      "query": "issue_ticket 定义",
+      "file": "rail/tickets.py",
+      "rank": 1,
+      "top": [
+        "rail/tickets.py",
+        "rail/service.py",
+        "rail/test_service.py",
+        "rail/main.py"
+      ],
+      "ms": 0.274
+    },
+    {
+      "lang": "python",
+      "query": "issue_ticket 测试",
+      "file": "rail/test_service.py",
+      "rank": 1,
+      "top": [
+        "rail/test_service.py",
+        "ledger/invoice_test.go",
+        "rail/tickets.py",
+        "rail/service.py",
+        "shop/checkout.test.ts"
+      ],
+      "ms": 0.488
+    },
+    {
+      "lang": "go",
+      "query": "ComputeTax 入口",
+      "file": "ledger/main.go",
+      "rank": 1,
+      "top": [
+        "ledger/main.go",
+        "ledger/tax.go",
+        "ledger/invoice.go",
+        "ledger/invoice_test.go"
+      ],
+      "ms": 0.423
+    },
+    {
+      "lang": "go",
+      "query": "ComputeTax 调用方",
+      "file": "ledger/invoice.go",
+      "rank": 1,
+      "top": [
+        "ledger/invoice.go",
+        "ledger/main.go",
+        "ledger/tax.go",
+        "ledger/invoice_test.go"
+      ],
+      "ms": 0.324
+    },
+    {
+      "lang": "go",
+      "query": "ComputeTax 定义",
+      "file": "ledger/tax.go",
+      "rank": 1,
+      "top": [
+        "ledger/tax.go",
+        "ledger/invoice.go",
+        "ledger/invoice_test.go",
+        "ledger/main.go"
+      ],
+      "ms": 0.241
+    },
+    {
+      "lang": "go",
+      "query": "ComputeTax 测试",
+      "file": "ledger/invoice_test.go",
+      "rank": 1,
+      "top": [
+        "ledger/invoice_test.go",
+        "rail/test_service.py",
+        "ledger/tax.go",
+        "ledger/invoice.go",
+        "shop/checkout.test.ts"
+      ],
+      "ms": 0.338
+    },
+    {
+      "lang": "javascript",
+      "query": "rotateKey 入口",
+      "file": "session/cli.js",
+      "rank": 1,
+      "top": [
+        "session/cli.js",
+        "session/keys.js",
+        "session/refresh.js",
+        "session/refresh.spec.js"
+      ],
+      "ms": 0.296
+    },
+    {
+      "lang": "javascript",
+      "query": "rotateKey 调用方",
+      "file": "session/refresh.js",
+      "rank": 2,
+      "top": [
+        "session/cli.js",
+        "session/refresh.js",
+        "session/keys.js",
+        "session/refresh.spec.js"
+      ],
+      "ms": 0.266
+    },
+    {
+      "lang": "javascript",
+      "query": "rotateKey 定义",
+      "file": "session/keys.js",
+      "rank": 1,
+      "top": [
+        "session/keys.js",
+        "session/refresh.js",
+        "session/refresh.spec.js",
+        "session/cli.js"
+      ],
+      "ms": 0.403
+    },
+    {
+      "lang": "javascript",
+      "query": "rotateKey 测试",
+      "file": "session/refresh.spec.js",
+      "rank": 1,
+      "top": [
+        "session/refresh.spec.js",
+        "ledger/invoice_test.go",
+        "rail/test_service.py",
+        "session/keys.js",
+        "session/refresh.js"
+      ],
+      "ms": 0.33
+    }
+  ]
+}

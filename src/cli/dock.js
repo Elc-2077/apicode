@@ -18,6 +18,9 @@ async function startDockREPL(config, engine) {
   const inbox = new (require('../turn-inbox').TurnInbox)();
   let abortController = null;
   const inFlight = new Set();
+  const reliability = require('../task-reliability');
+  const operations = [];
+  function clearBatch() { inFlight.clear(); operations.length = 0; }
   let savedMessages = null;
   let checkpointFailed = false;
   let interrupted = false;
@@ -44,7 +47,7 @@ async function startDockREPL(config, engine) {
     if (stable) savedMessages = engine.getMessages().slice();
     if (savedMessages) s.messages = savedMessages;
     const pending = {
-      queue: inbox.queue.slice(), steering: inbox.steering.slice(), inFlight: [...inFlight],
+      queue: inbox.queue.slice(), steering: inbox.steering.slice(), inFlight: [...inFlight], operations: operations.slice(),
       interrupted: !!abortController || interrupted
     };
     // Reuse the latest stable fingerprints while a command is running. Results may still be changing.
@@ -294,8 +297,7 @@ async function startDockREPL(config, engine) {
         ui.print(chalk.magenta('────────────────────────────────────────'));
       }
       savedMessages = full.messages.slice();
-      inFlight.clear();
-      for (const name of full.progress?.inFlight || []) inFlight.add(name);
+      clearBatch();
       inbox.queue = [];
       inbox.steering = [];
       interrupted = !!full.progress?.interrupted;
@@ -326,7 +328,7 @@ async function startDockREPL(config, engine) {
       savedMessages = null;
       interrupted = false;
       inbox.paused = false;
-      inFlight.clear();
+      clearBatch();
       sessionStack.length = 0;
     },
     pickModel: async () => {
@@ -365,6 +367,17 @@ async function startDockREPL(config, engine) {
 
   async function submit(text) {
     if (text.trim() === '/progress') { ui.print(progress.describe(engine.agent.taskState)); return; }
+    if (/^\/resolve(?:\s|$)/i.test(text.trim())) {
+      if (abortController) return ui.showInfo('请在当前执行结束后核对操作。');
+      const [,n,decision] = text.trim().split(/\s+/);
+      try {
+        const message = reliability.reconcile(engine.agent.taskState,n,decision);
+        clearBatch();
+        persistSession();
+        ui.showInfo(message + ' 核对完毕后可输入“继续”。');
+      } catch (e) { ui.showError(e.message); }
+      return;
+    }
     const running = !!abortController;
     if (running && abortController.signal.aborted) { ui.showInfo('正在停止，请稍候再输入'); return; }
     const action = inbox.submit(text, running);
@@ -424,7 +437,7 @@ async function startDockREPL(config, engine) {
     abortController = new AbortController();
     const myAbort = abortController;
     const sess = ensureSession();
-    inFlight.clear();
+    clearBatch();
     sess.display.push({ role: 'user', text: userMessage });
     if (!sess.title) sess.title = makeTitle(userMessage);
     let assistantText = '';
@@ -433,7 +446,7 @@ async function startDockREPL(config, engine) {
     try {
       const res = await engine.sendMessage(userMessage, {
         signal: myAbort.signal,
-        checkpoint: () => { inFlight.clear(); persistSession(); },
+        checkpoint: () => { clearBatch(); persistSession(); },
         hasSteering: () => inbox.steering.length > 0,
         takeSteering: () => {
           const extra = inbox.take();
@@ -450,6 +463,8 @@ async function startDockREPL(config, engine) {
         onNotice: (text) => ui.stream(chalk.yellow(text)),
         onToolStart: ({ id, name, args }) => {
           inFlight.add(name);
+          const op = reliability.operation(name,args);
+          if (op) operations.push(op);
           persistSession(false);
           ui.startTool({ id, name, args });
         },
@@ -487,8 +502,13 @@ async function startDockREPL(config, engine) {
         inbox.queue.unshift(...inbox.take());
       }
       if (interrupted) inbox.paused = inbox.queue.length > 0;
-      if (!taskFailed && !myAbort.signal.aborted) inFlight.clear();
+      if (!taskFailed && !myAbort.signal.aborted) clearBatch();
       if (interrupted && engine.agent.taskState?.plan) engine.agent.taskState.phase = engine.agent.taskState.plan.phase = '待恢复';
+      if (interrupted && operations.length) {
+        for (const op of operations) reliability.remember(engine.agent.taskState,op);
+        const advice = reliability.describe(engine.agent.taskState);
+        if (advice) ui.showInfo(advice);
+      }
       persistSession(!inFlight.size);
       if (interrupted && inFlight.size && savedMessages) engine.loadMessages(savedMessages);
       confirmState.allowAll = false;
