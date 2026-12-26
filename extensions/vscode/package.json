@@ -3,7 +3,7 @@
   "displayName": "Apicode",
   "description": "在侧栏使用 Apicode CLI 命令，用鼠标切换模型、思考强度与模式，引用选区并审阅改动。",
   "publisher": "Elc-2077",
-  "version": "1.25.8",
+  "version": "1.25.9",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["AI", "Other"],

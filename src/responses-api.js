@@ -80,7 +80,10 @@ function toResponsesRequest(opts = {}) {
   if (instructions) req.instructions = instructions;
   if (Array.isArray(opts.tools) && opts.tools.length) { req.tools = toResponsesTools(opts.tools); req.tool_choice = opts.tool_choice || 'auto'; }
   if (opts.max_tokens) req.max_output_tokens = opts.max_tokens;
-  if (opts.reasoning_effort && opts.reasoning_effort !== 'off') req.reasoning = { effort: opts.reasoning_effort, summary: 'auto' };
+  if (opts.reasoning_effort && opts.reasoning_effort !== 'off') {
+    req.reasoning = { effort: opts.reasoning_effort };
+    if (opts.reasoning_summary !== false) req.reasoning.summary = 'auto';
+  }
   if (opts.temperature != null) req.temperature = opts.temperature;
   return req;
 }
@@ -112,7 +115,8 @@ function parseResponsesEvent(evt) {
       reasoningTokens: (resp.usage.output_tokens_details && (resp.usage.output_tokens_details.reasoning_tokens || resp.usage.output_tokens_details.thinking_tokens))
         || (resp.usage.completion_tokens_details && (resp.usage.completion_tokens_details.reasoning_tokens || resp.usage.completion_tokens_details.thinking_tokens)) || 0
     } : null;
-    const finishReason = t === 'response.incomplete' ? 'length' : 'stop';
+    const finishReason = t === 'response.incomplete'
+      ? (resp.incomplete_details?.reason || 'incomplete') : 'stop';
     return { type: 'done', finishReason, usage, response: resp };
   }
   if (t === 'response.failed') return { type: 'error', message: (evt.response && evt.response.error && evt.response.error.message) || 'Response failed' };
@@ -170,7 +174,7 @@ async function streamResponses(opts = {}) {
         || (data.usage.completion_tokens_details && (data.usage.completion_tokens_details.reasoning_tokens || data.usage.completion_tokens_details.thinking_tokens)) || 0
     };
     out.model = data.model || null;
-    out.finishReason = data.status === 'incomplete' ? 'length' : 'stop';
+    out.finishReason = data.status === 'incomplete' ? (data.incomplete_details?.reason || 'incomplete') : 'stop';
     return out;
   }
   const reader = res.body && typeof res.body.getReader === 'function' ? res.body.getReader() : null;

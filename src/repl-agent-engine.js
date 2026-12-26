@@ -79,6 +79,7 @@ class REPLAgentEngine {
       allowOutsideProject: c.allowOutsideProject === true,
       requireReadBeforeWrite: c.requireReadBeforeWrite !== false,
       maxOutputTokens: c.maxOutputTokens,
+      maxAutoContinue: c.maxAutoContinue,
       maxSteps: c.maxSteps,
       maxParallelTools: c.maxParallelTools,
       promptCaching: c.promptCaching,

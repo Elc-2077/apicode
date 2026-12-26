@@ -285,4 +285,4 @@ process.on('message', m => {
 });
 process.on('disconnect', () => { abort(); client?.close(); process.exit(0); });
 try { configure(); }
-catch { send({type:'setup',text:'无法加载 Apicode SDK，请确认用户设置中的 CLI 路径并安装 api-code-cli 1.25.7 或更高版本。'}); }
+catch { send({type:'setup',text:'无法加载 Apicode SDK，请确认用户设置中的 CLI 路径并安装 api-code-cli 1.25.9 或更高版本。'}); }

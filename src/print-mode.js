@@ -40,7 +40,7 @@ const PRINT_HELP = `apicode 非交互模式（-p / --print）
   --auto, --yolo             自动批准所有工具调用（等价于 --mode auto）
   --mode <default|auto|plan> 运行模式
   --style <id>               表达风格（code / ...）
-  --think <级别>             思考强度（off/low/medium/high/xhigh）
+  --think <级别>             思考强度（off/low/medium/high/xhigh/ultra/persistent）
   --max-steps <n>            单轮工具循环步数上限（默认 100）
   --max-tokens <n|max>       单次输出 max_tokens 上限（max = 不限，用尽上下文窗口余量）
   --allow-outside            允许访问项目根目录以外的路径
@@ -198,7 +198,8 @@ async function resolvePrintConfig(opts = {}) {
     hooksEnabled: opts.noHooks ? false : undefined,
     memoryEnabled: opts.noMemory ? false : undefined,
     maxSteps: opts.maxSteps > 0 ? opts.maxSteps : undefined,
-    maxOutputTokens: opts.maxTokens > 0 ? opts.maxTokens : undefined,
+    maxOutputTokens: opts.maxTokens > 0 ? opts.maxTokens : (api.maxOutputTokens ?? saved.maxOutputTokens),
+    maxAutoContinue: api.maxAutoContinue ?? saved.maxAutoContinue,
     // v1.13：沙箱 / 权限模式 / 协议 / 预算 / 重试 / LSP / 定价
     permissionMode: opts.permissionMode || undefined,
     subagentWorktree: saved.subagentWorktree, acceptanceGate: saved.acceptanceGate, acceptanceGateMaxNudges: saved.acceptanceGateMaxNudges,
@@ -212,7 +213,7 @@ async function resolvePrintConfig(opts = {}) {
     promptCaching: saved.promptCaching,
     forcePromptCacheKey: saved.forcePromptCacheKey === true,
     sandbox: opts.sandbox ? String(opts.sandbox).toLowerCase() : (saved.sandbox !== undefined ? saved.sandbox : undefined),
-    protocol: opts.protocol ? String(opts.protocol).toLowerCase() : saved.protocol,
+    protocol: opts.protocol ? String(opts.protocol).toLowerCase() : (api.protocol || saved.protocol),
     budgetUSD: opts.maxCost > 0 ? opts.maxCost : (saved.budgetUSD || saved.maxCostUSD || undefined),
     pricing: saved.pricing,
     retry: saved.retry,

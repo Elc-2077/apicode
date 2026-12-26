@@ -53,7 +53,7 @@ def package(out):
              'extension/LICENSE.txt': (ROOT / 'LICENSE').read_bytes()}
     for name in ('package.json', 'extension.js', 'cli.js', 'review-model.js', 'README.md',
                  'sidebar.js', 'chat-session.js', 'chat-worker.js', 'cli-bridge.js',
-                 'media/chat.html', 'media/chat.css', 'media/input.js', 'media/chat.js'):
+                 'media/chat.html', 'media/chat.css', 'media/effort.js', 'media/input.js', 'media/chat.js'):
         files['extension/' + name] = (EXT / name).read_bytes()
     out.mkdir(exist_ok=True, parents=True)
     dest = out / ('{name}-{version}.vsix'.format(**data))

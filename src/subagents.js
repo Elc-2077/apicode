@@ -8,7 +8,7 @@
  *   description: 何时使用（展示给主 Agent 的 task 工具说明）
  *   model: 兼容读取旧字段，执行时统一沿用主模型
  *   tools: 允许使用的工具，逗号分隔（可选；缺省继承全部工具）
- *   reasoning: off/low/medium/high/xhigh（可选）
+ *   reasoning: off/low/medium/high/xhigh/ultra/persistent（可选）
  *   background: true/false（可选，默认允许后台运行）
  * 正文：作为该子 Agent 的附加系统提示。
  */

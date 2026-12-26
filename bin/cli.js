@@ -300,6 +300,7 @@ async function startREPL() {
   config.enabledTools = savedCfg.enabledTools;
   config.marketplaceIndex = savedCfg.marketplaceIndex;
   if (savedCfg.maxSteps) config.maxSteps = savedCfg.maxSteps;
+  config.maxAutoContinue ??= savedCfg.maxAutoContinue;
   if (savedCfg.maxOutputTokens) config.maxOutputTokens = savedCfg.maxOutputTokens;
   if (savedCfg.deployment || apiConfig.deployment) config.deployment = savedCfg.deployment || apiConfig.deployment;
   if (savedCfg.apiVersion || apiConfig.apiVersion) config.apiVersion = savedCfg.apiVersion || apiConfig.apiVersion;

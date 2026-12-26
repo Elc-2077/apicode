@@ -13,7 +13,7 @@ const panels = [
 ];
 
 test('/think、/mod、/update 的选项和仪表左对齐，点击文字命中对应选项', async () => {
-  for (const width of [40, 86, 128, 160]) {
+  for (const width of [40, 48, 72, 86, 128, 160]) {
     const term = { width, height: 25 };
     const ui = new Dock({}, { term, out: { write() {} }, intro: false, animate: false });
     try {
@@ -27,7 +27,7 @@ test('/think、/mod、/update 的选项和仪表左对齐，点击文字命中�
           assert.equal(ui._lastHits.find(h => h.kind === 'effort-item').x1, 3);
           assert.equal(ansi.visWidth(rail), width);
           assert.ok(rail.endsWith(' │'));
-          const label = rail.indexOf(item.name);
+          const label = rail.indexOf(item.id==='persistent' && width===40 ? '∞' : item.name);
           assert.ok(label >= 0);
           const x = ansi.visWidth(rail.slice(0, label)) + 1;
           ui._handleMouse('MOUSE_LEFT_BUTTON_PRESSED', { x, y });
@@ -63,4 +63,23 @@ test('开启动画时，切换结束后相邻档位恢复普通背景', async t 
   assert.equal(normalCells(), items.length - 1);
   ui._handleKey('ENTER', null, {});
   assert.equal((await pending).id, 'low');
+});
+
+
+test('窄终端的七个档位没有重叠，点击两端都命中对应选项', async t => {
+  const ui = new Dock({}, {term:{width:32,height:25}, out:{write(){}}, intro:false, animate:false});
+  t.after(()=>ui.cleanup());
+  const levels=listReasoningLevels();
+  for (const item of levels) {
+    for (const edge of ['x1','x2']) {
+      const pending=ui.pickEffort(levels,'persistent',{kind:'effort'});
+      const hits=ui._lastHits.filter(h=>h.kind==='effort-item');
+      assert.equal(hits.length,7);
+      assert.ok(hits.every((h,i)=>h.x1>=(i?hits[i-1].x2+1:3) && h.x2<=30));
+      const hit=hits[levels.indexOf(item)];
+      ui._handleMouse('MOUSE_LEFT_BUTTON_PRESSED',{x:hit[edge],y:hit.y1});
+      assert.equal(ui.effortState,null);
+      assert.equal((await pending).id,item.id);
+    }
+  }
 });

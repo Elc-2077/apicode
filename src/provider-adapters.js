@@ -16,7 +16,7 @@
  *   budgetNotice                 → string 前缀
  */
 
-const { REASONING_META } = require('./reasoning');
+const { REASONING_META, providerEffort } = require('./reasoning');
 const { withRetry } = require('./retry');
 const { isMaxTokensError } = require('./model-limits');
 const { applyOpenAIPromptCache } = require('./model-router');
@@ -64,7 +64,7 @@ const openaiAdapter = {
       stream: true,
       stream_options: { include_usage: true }
     };
-    if (agent.reasoningEffort !== 'off') requestOptions.reasoning_effort = agent.reasoningEffort;
+    if (agent.reasoningEffort !== 'off') requestOptions.reasoning_effort = providerEffort(agent.reasoningEffort);
     applyOpenAIPromptCache(requestOptions, {
       promptCaching: agent.promptCaching,
       baseUrl: agent.config && agent.config.baseUrl,
@@ -172,11 +172,14 @@ const anthropicAdapter = {
   budgetTail: '，本轮将停止。\n',
 
   prepare(agent, hooks, step) {
-    const thinkBudget = agent.reasoningEffort !== 'off' ? ((REASONING_META[agent.reasoningEffort] || REASONING_META.medium).budget || 0) : 0;
+    const meta = REASONING_META[agent.reasoningEffort] || REASONING_META.off;
+    const adaptive = meta.effort === 'max';
+    const limit = agent._maxTokensFor(adaptive ? 0 : meta.budget);
+    const thinkBudget = adaptive ? Math.max(0, Math.min(meta.budget, limit - 1024)) : meta.budget;
     const tools = agent._activeToolSchemas().map(toAnthropicTool);
     const requestOptions = {
       model: agent.model,
-      max_tokens: agent._maxTokensFor(thinkBudget),
+      max_tokens: limit,
       system: agent.systemPrompt,
       tools,
       messages: require('./task-progress').requestMessages(agent)
@@ -189,7 +192,10 @@ const anthropicAdapter = {
       requestOptions.messages = cached.messages;
     }
     // 思考强度：Anthropic 用 extended thinking（budget_tokens 必须小于 max_tokens）
-    if (thinkBudget > 0 && thinkBudget < requestOptions.max_tokens) {
+    if (adaptive) {
+      requestOptions.thinking = {type:'adaptive'};
+      requestOptions.output_config = {effort:meta.effort};
+    } else if (thinkBudget > 0 && thinkBudget < requestOptions.max_tokens) {
       requestOptions.thinking = { type: 'enabled', budget_tokens: thinkBudget };
     }
     const reqSig = agent._makeRequestSignal(hooks);
@@ -202,7 +208,7 @@ const anthropicAdapter = {
   },
 
   send(agent, ctx, hooks = {}) {
-    return agent._createWithReasoningFallback((opts) => agent.client.messages.create(opts), ctx.requestOptions, hooks.onNotice);
+    return agent._createWithReasoningFallback((opts) => agent.client.messages.create(opts), ctx.requestOptions, hooks.onNotice, ctx.budget);
   },
 
   async consume(agent, resp, ctx, hooks) {
@@ -285,7 +291,7 @@ const responsesAdapter = {
       messages: require('./task-progress').requestMessages(agent),
       tools: ctx.requestOptions.tools,
       max_tokens: agent._maxTokensFor(0),
-      reasoning_effort: agent.reasoningEffort,
+      reasoning_effort: providerEffort(agent.reasoningEffort),
       stream: true,
       signal: ctx.reqSig.signal,
       onEvent: (inc) => {
@@ -299,6 +305,7 @@ const responsesAdapter = {
   async consume(agent, r, ctx) {
     return {
       raw: r,
+      finishReason: r.finishReason,
       text: r.text || '',
       reasoningText: r.reasoning || '',
       toolCalls: r.toolCalls || [],
@@ -402,7 +409,10 @@ async function executeRequest(agent, hooks, step, adapter) {
       actualModel: result.actualModel || null,
       usage: result.usage || null,
       reasoningText: result.reasoningText || '',
-      thinkingBudget: ctx.budget || 0,
+      thinkingBudget: REASONING_META[agent.reasoningEffort]?.effort
+        ? (adapter.id === 'anthropic' && agent.parameterOverrides?.has('adaptive:max') &&
+            !agent.parameterOverrides.has('omit:thinking:adaptive:' + ctx.budget) ? ctx.budget : 0)
+        : ctx.budget || 0,
       latencyMs: Date.now() - ctx.reqStartedAt
     });
   } catch (e) { /* 诊断失败不影响主流程 */ }

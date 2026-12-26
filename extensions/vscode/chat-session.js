@@ -56,6 +56,7 @@ class ChatSession {
     this.id = makeId();
     this.recordId = record?.id || this.id;
     this.queue=[];this.steering=[];this.paused=false;
+    this.pendingEffort='';
     this.operations=[];this.recovery=[];
     this.preferences={};
     if (this.mode==='auto') this.mode='agent';
@@ -202,6 +203,12 @@ class ChatSession {
     const text=raw.trim();
     const reject=message=>{this.error=message;this.notify();return false;};
     if (text.length>32000) return reject('每条消息最多 32000 个字符。');
+    // 拖动连续松手时，子进程可能仍在持久化上一档。只保留最新选择。
+    if (fromControl && this.active?.command && !this.prompt && /^\/think(?:\s|$)/i.test(this.active.question)
+        && /^\/think \w+$/.test(text)) {
+      this.pendingEffort=text;
+      return true;
+    }
     if (this.prompt || this.active?.command) return false;
     this.error='';
     const cmd=text.split(/\s+/)[0].toLowerCase(), arg=text.slice(cmd.length).trim();
@@ -319,6 +326,8 @@ class ChatSession {
     this.active=null;
     this.allowTurn=null;
     this.prompt=null;
+    const pendingEffort=this.pendingEffort;
+    this.pendingEffort='';
     if (turn) {
       turn.status=status;
       turn.elapsed=Date.now()-turn.started;
@@ -340,6 +349,7 @@ class ChatSession {
       }
       if (status==='error' && this.worker && !turn.command) { this.shutdown();this.connect(); }
     }
+    if (pendingEffort && status==='done' && !this.disposed) this.send(pendingEffort,true);
     this.notify();
   }
   event(m) {

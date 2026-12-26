@@ -26,6 +26,7 @@
     arrow:'M5 19 18 6M7 6h11v11', code:'m7 7-5 5 5 5M17 7l5 5-5 5m-3-13-4 16',
     file:'M6 3h8l5 5v13H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v6h5M9 13h6M9 17h5',
     server:'M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1',
+    power:'M12 3v9M6 6a9 9 0 1 0 12 0',
     effort:'M4 19v-3m5 3v-7m5 7V8m5 11V4',
     auto:'M13 2 4 14h7l-1 8 10-13h-8l1-7Z',
     agent:'M6 3h6v6H6zM3 16h6v5H3zM15 16h6v5h-6zM9 9v3.5M6 16v-3.5h12V16',
@@ -130,7 +131,7 @@
     sending=true;sticky=true;updateSend();
     post('send',{text:input.value});
   }
-  const controls=bindComposer({el,node,post,draft,submit,getState:()=>state,resize,updateSend});
+  const controls=bindComposer({el,node,icon,post,draft,submit,getState:()=>state,resize,updateSend});
   el('api').onclick=()=>controls.command('/api');
   for (const key of ['folder','history','new','attach','retry','settings','terminal','dismiss']) el(key).onclick=()=>post(key);
   for (const b of document.querySelectorAll('[data-suggest]')) b.onclick=()=>post('suggest',{kind:b.dataset.suggest});
@@ -243,8 +244,8 @@
     const hadPrompt=!!activeQuestion;
     activeQuestion=p?.qid || '';
     host.hidden=!p || p.kind==='pick';host.replaceChildren();
-    controls.selectPrompt(p);
-    if (!p) {if(hadPrompt) input.focus();return;}
+    const kept=controls.selectPrompt(p);
+    if (!p) {if(hadPrompt && !kept) input.focus();return;}
     if (p.kind==='pick') return;
     const row=node('div','actions');
     function respond(answer) {
@@ -344,9 +345,11 @@
     el('mode').querySelector('span').textContent=state.folder?mode[0]:'仅对话';
     if (el('mode').firstElementChild.dataset.icon!==mode[2]) paint(el('mode').firstElementChild,mode[2]);
     el('mode').dataset.mode=state.mode;
-    el('mode').title='运行模式 · '+mode[1]+' (/mod)';
-    el('effort').querySelector('span').textContent=effort;
+    el('mode').title='点击切换运行模式 · '+mode[1]+' (/mod)';
+    el('mode').setAttribute('aria-label','切换运行模式 (/mod) · '+mode[0]);
+    el('effort').querySelector('span').textContent=effortNames[effort] || effort;
     el('effort').title='思考强度 · '+effort+' (/think)';
+    el('effort').setAttribute('aria-label',el('effort').title);
     el('effort').dataset.effort=effort;
     el('style').querySelector('span').textContent=({code:'代码风格',neko:'猫娘风格'})[style] || style;
     el('context').querySelector('span').textContent=totalTokens ? (totalTokens>=1000?(totalTokens/1000).toFixed(1)+'k':totalTokens)+' tokens' : '上下文';

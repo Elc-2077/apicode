@@ -404,3 +404,31 @@ test('模型菜单等待服务商，只列返回项，空列表保留原值且�
   assert.equal(s.model,'second');
   assert.equal(calls.length,0);
 });
+
+test('思考强度连续松手以最终档位为准，不新增消息，模式切换仍需要确认', async t=>{
+  const {s,calls,run,done}=await session(t);
+  assert.ok(s.send('/think',true));
+  await wait(()=>s.prompt);
+  assert.equal(s.prompt.items.length,7);
+  s.answer(s.prompt.qid,5);
+  assert.ok(s.send('/think medium',true));
+  assert.ok(s.send('/think persistent',true));
+  await done();
+  assert.equal(s.preferences.effort,'persistent');
+  assert.equal(s.turns.length,0);
+  assert.ok(s.send('/mod',true));
+  await wait(()=>s.prompt?.menu==='mode');
+  s.answer(s.prompt.qid,1);
+  await wait(()=>s.prompt?.kind==='action');
+  s.answer(s.prompt.qid,false);
+  await done();
+  assert.equal(s.mode,'agent');
+  assert.equal(calls.length,0);
+  await run('first test');
+  assert.equal(calls[0].reasoning_effort,'max');
+  await run('/think 6');assert.equal(s.preferences.effort,'ultra');
+  await run('/think 7');assert.equal(s.preferences.effort,'persistent');
+  await run('/think 5');assert.equal(s.preferences.effort,'xhigh');
+  await run('next test');
+  assert.equal(calls[1].reasoning_effort,'xhigh');
+});

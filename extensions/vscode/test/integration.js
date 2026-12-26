@@ -129,10 +129,25 @@ async function run() {
     assert.equal(state().model,'local');
     await act('command',{text:'/think'});
     await waitFor(()=>state().prompt?.menu==='effort','思考强度未打开');
-    assert.deepEqual(state().prompt.items.map(x=>x.label),['off','low','medium','high','xhigh']);
+    assert.deepEqual(state().prompt.items.map(x=>x.label),['off','low','medium','high','xhigh','ultra','persistent']);
     await act('answer',{qid:state().prompt.qid,answer:4});
     await waitFor(()=>!state().busy,'思考强度未生效');
     assert.equal(state().preferences.effort,'xhigh');
+    for (const [index,level] of [[5,'ultra'],[6,'persistent'],[2,'medium']]) {
+      await act('command',{text:'/think'});
+      await waitFor(()=>state().prompt?.menu==='effort','未能打开思考滑杆');
+      await act('answer',{qid:state().prompt.qid,answer:index});
+      await waitFor(()=>!state().busy,'思考强度切换超时');
+      assert.equal(state().preferences.effort,level);
+    }
+    for (const [index,mode] of [[2,'read'],[0,'agent']]) {
+      await act('command',{text:'/mod'});
+      await waitFor(()=>state().prompt?.menu==='mode','未能打开模式面板');
+      await act('answer',{qid:state().prompt.qid,answer:index});
+      await waitFor(()=>!state().busy,'切换模式超时');
+      assert.equal(state().mode,mode);
+    }
+    result.checks.push('effort-ultra','effort-persistent','mode-plan','mode-default');
     assert.equal(state().turns.length,0);
     result.checks.push('provider-models','cancel-model','effort-xhigh','quiet-controls');
     assert.equal(chats.length,0);

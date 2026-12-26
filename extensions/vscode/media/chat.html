@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Apicode 对话</title>
   <link rel="stylesheet" href="{{css}}">
+  <script nonce="{{nonce}}" src="{{effort}}" defer></script>
   <script nonce="{{nonce}}" src="{{input}}" defer></script>
   <script nonce="{{nonce}}" src="{{js}}" defer></script>
 </head>
@@ -54,14 +55,19 @@
       </div>
       <input id="filter" hidden placeholder="搜索…" spellcheck="false" autocomplete="off" aria-label="搜索选项">
       <div id="choices" role="listbox" aria-labelledby="heading"></div>
+      <div id="modeDetail" hidden></div>
       <section id="intensity" role="dialog" aria-label="思考强度" hidden>
-        <strong id="level"></strong>
+        <button id="effortOff" class="square" title="关闭思考强度 (/think off)" aria-label="关闭思考强度"><i data-icon="power"></i></button>
+        <button id="effortModel" aria-label="选择模型">
+          <strong id="level"></strong>
+          <span><span id="levelModel"></span><i data-icon="down"></i></span>
+        </button>
         <button id="resetLevel" class="square" title="恢复本次调整前的强度" aria-label="恢复原强度"><i data-icon="again"></i></button>
-        <div id="levelModel"></div>
-        <div class="track">
-          <div id="stars"></div>
-          <div id="knob" aria-hidden="true"></div>
-          <input id="range" type="range" min="0" step="any" aria-label="思考强度">
+        <div id="effortWarning"><span>使用额度消耗更快</span></div>
+        <div id="power">
+          <canvas id="powerCanvas" aria-hidden="true"></canvas>
+          <input id="range" type="range" min="0" step="1" aria-label="思考强度" aria-describedby="keys">
+          <button id="persistent" aria-label="Persistent 持续思考" title="Persistent · 遇到输出截断时持续续写，受次数和费用上限约束">∞</button>
         </div>
       </section>
       <div id="keys"></div>
@@ -80,7 +86,7 @@
       </div>
     </section>
     <footer>
-      <button id="mode" class="text-action" aria-haspopup="listbox"><i data-icon="agent"></i><span>逐项确认</span><i data-icon="down"></i></button>
+      <button id="mode" class="text-action" aria-haspopup="listbox" aria-controls="choices"><i data-icon="agent"></i><span>逐项确认</span><i data-icon="down"></i></button>
       <button id="style" class="text-action" aria-haspopup="listbox" title="表达风格 (/style)"><span>code</span><i data-icon="down"></i></button>
       <button id="context" class="text-action" title="上下文 (/context)"><span>上下文</span></button>
       <span id="hint"></span>

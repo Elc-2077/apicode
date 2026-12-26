@@ -1,6 +1,6 @@
 # AGENTS.md
 
-api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.8。
+api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.9。
 
 ## 1.25.6 验收入口
 
@@ -44,7 +44,7 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
    - `styles.js` — Agent 表达风格注册表（`code` 默认、`neko` 猫娘）：每项只有 `blocks` 文案与 UI 前缀，`buildStylePrompt` 拼在 system prompt **最末尾**；默认风格返回空串以保证零差异
    - `term-width.js` / `skill-panel.js` — 面板的两块地基：前者按**终端显示列**量宽度（CJK 与「东亚模糊宽度」字符一律算 2 列，宁可估宽不可估窄），后者是候选面板的纯函数层（`buildItems` 挑条目、`buildLines` 出行文本、`fitsOneRowEach` 校验每行只占一行）。`bin/cli.js` 只管游标移动与按键分派。条目有三种 `type`：`cmd` / `skill` / `choice`（二级选择面板用，如 `/style`）；提示行固定为「第 N/M 项 · 窗口 a-b · …按键说明」，传 `hint` 只替换按键说明那一段，位置信息永远排在最前（窄终端截尾时先丢的是文案，不是位置）
    - `repl-fixed-ui.js` — 旧 REPL UI（主屏固定输入行，非 TTY 时仍走它）；旧的 `repl-ui.js`、`repl-scroll-ui.js`、`repl-engine.js` 已删除（终端界面只保留 `repl-fixed-ui.js` 与 `repl-dock-ui.js` 两套，UI 库统一为 `terminal-kit`）
-   - `reasoning.js` / `file-drop.js` — 思考强度注册表（off/low/medium/high/max，OpenAI 用 `reasoning_effort`、Anthropic 用 extended `thinking.budget_tokens`，站点 400 不认参数时 Agent 自动去掉重试一次；`/think` 命令选择并写入 config.json 的 `reasoningEffort`，非 off 时状态栏出现 `think` chip）；`normalizeDroppedText` 把拖入输入框的本地路径（引号 / PowerShell `& '...'` / `file://` URI）规范化为绝对路径（含空格加双引号），提交时生效
+   - `reasoning.js` / `file-drop.js` — 思考强度注册表（off/low/medium/high/xhigh/ultra/persistent）。`/think` 选择并写入 config.json 的 `reasoningEffort`。OpenAI 兼容协议优先为 Ultra 和 Persistent 请求 max，Anthropic 优先使用自适应思考，回退见 `src/request-compat.js`。Persistent 提高默认的截断续写与验收提醒次数。`normalizeDroppedText` 把拖入输入框的本地路径（引号 / PowerShell `& '...'` / `file://` URI）规范化为绝对路径（含空格加双引号），提交时生效
    - `modes.js` / `context-compact.js` / `agents-md.js` / `backups.js` / `paste-fold.js` / `mcp.js` — 第二轮新增能力：
      - `modes.js`：运行模式注册表（`default` / `auto` / `plan`）；`/mod` 复用 `/think` 的 `pickEffort(items, currentId, meta)` 浮层（`meta = {kind:'mode', title, subtitle, icon}`），渲染器 `drawEffort` 用 `e.kind==='mode'` 切到 `MODE_STOPS` 色带；非 default 模式状态栏出现可点击的 `mode` chip。执行策略在 `agent-tools.js` 的 `executeTool` 入口统一处理：`plan` 拒绝一切 DANGEROUS 与 `mcp__*`，`auto` 跳过 confirm，`default` 照常确认。选择持久化在 config.json 的 `mode` 字段（`applyModeChoice`，落点唯一）。
      - `context-compact.js`：token 估算（CJK≈1 字 1 token、其他≈4 字符 1 token）+ 默认阈值 **726000**（`config.compactThreshold` / `APICODE_COMPACT_AT` 可覆盖）；`REPLAgentEngine._maybeAutoCompact` 在 `sendMessage` 前检查，`Agent.compact()` 发一次非流式摘要请求并用「摘要 user + assistant 确认」替换历史（OpenAI 保留 system）；`/compact` 手动触发。压缩用量计入会话统计并写 tracker。

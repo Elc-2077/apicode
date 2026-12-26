@@ -588,9 +588,19 @@ function drawEffort(W, st, hits, t) {
   const innerW = Math.max(4, W - 4); // 边框内可用列：'│ ' ... ' │'
 
   // 选项和仪表共用左边距，点击范围从边框和空格后的第 3 列开始。
-  const cellW = Math.max(4, Math.min(11, Math.floor(innerW / n)));
-  const railW = cellW * n;
-  const railLeft = 3;
+  const compact = e.kind === 'effort' && innerW < n * 11;
+  let labels = items.map((it,i) => e.kind === 'update' && innerW < n*8
+    ? ['检查','安装','提醒','自动'][i] : String(it.name || it.label || it.id || ''));
+  // 七档等宽会切掉较长的名称。优先为每个名称留一格间隔，再均分剩余空间。
+  const required = () => labels.reduce((sum,text)=>sum+visWidth(text)+1,0);
+  if (compact && required() > innerW) labels = labels.map(x=>x==='persistent' ? '∞' : x);
+  if (compact && required() > innerW) labels = labels.map(x=>({medium:'mid',high:'hi',xhigh:'xhi',ultra:'ult'})[x] || x);
+  if (compact && required() > innerW) labels = labels.map((x,i)=>String(i+1));
+  const extra = Math.max(0,innerW-required());
+  const widths = labels.map((text,i)=>compact
+    ? visWidth(text)+1+Math.floor(extra/n)+(i<extra%n?1:0)
+    : Math.max(4,Math.min(11,Math.floor(innerW/n))));
+  const railW = widths.reduce((sum,w)=>sum+w,0);
 
   for (let r = stackStart; r < TOTAL; r++) {
     const row = topRow + r;
@@ -612,10 +622,9 @@ function drawEffort(W, st, hits, t) {
     if (r === 1) {
       // 档位轨道：选中档实心高亮（带呼吸），posAbs 缓动让光晕滑过相邻档位
       const segs = [{ t: '│', fg: PAL.border, bg: base }, { t: ' ', bg: base }];
+      let x = 3;
       for (let i = 0; i < n; i++) {
-        const it = items[i] || {};
-        const label = e.kind === 'update' && cellW < 8
-          ? ['检查', '安装', '提醒', '自动'][i] : String(it.name || it.label || it.id || '');
+        const cellW = widths[i], label = labels[i];
         const dist = Math.abs(i - posAbs);
         const glow = st.animate ? easeOutCubic(Math.max(0, 1 - dist)) : 0;
         const isSel = i === sel;
@@ -645,13 +654,14 @@ function drawEffort(W, st, hits, t) {
           segs.push({ t: text, bg, fg, bold });
         }
         hits.push({
-          x1: railLeft + i * cellW,
+          x1: x,
           y1: row + 1,
-          x2: railLeft + i * cellW + cellW - 1,
+          x2: x + cellW - 1,
           y2: row + 1,
           kind: 'effort-item',
           payload: i
         });
+        x += cellW;
       }
       segs.push({ t: ' '.repeat(1 + Math.max(0, innerW - railW)), bg: base }, { t: '│', fg: PAL.border, bg: base });
       st.rows[row] = paint(segs, W, base);

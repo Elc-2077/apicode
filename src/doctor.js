@@ -280,8 +280,24 @@ function collectReport(opts = {}) {
   const noThinkingObserved = effort !== 'off' && perTurn.length >= 2 && withThinking === 0;
   if (dropSuspected) warnings.push(`思考量疑似掉档：前 ${perTurn.length - 3} 轮有 thinking tokens，最近 3 轮全部为 0（档位 ${effort}）`);
   else if (noThinkingObserved) warnings.push(`思考档位为 ${effort}，但最近 ${perTurn.length} 轮没有观测到任何 thinking tokens（响应既未返回 reasoning_tokens 也没有思考文本）——可能被中转站降级，或该模型不返回思考统计`);
+  // 高档位的预算只用于旧版 Anthropic 兼容请求，不能把它显示成实际 max 参数。
+  const advanced = effort === 'ultra' || effort === 'persistent';
+  const overrides = agent?.parameterOverrides || new Set();
+  const anth = agent?.type === 'anthropic';
+  let requestEffort = '';
+  if (advanced) {
+    if (anth && overrides.has('adaptive:max')) {
+      const latest = snaps.filter(s=>s.reasoningEffort===effort).at(-1);
+      budget = latest?.thinkingBudget || 0;
+      requestEffort = budget ? '兼容预算 ' + budget : '未发送思考预算';
+    } else {
+      budget = 0;
+      requestEffort = anth ? 'adaptive · max' : overrides.has('omit:effort:max') ? '接口不支持推理参数'
+        : overrides.has('effort:xhigh') ? 'high' : overrides.has('effort:max') ? 'xhigh' : 'max';
+    }
+  }
   const thinking = {
-    effort, budget,
+    effort, budget, requestEffort,
     turns: perTurn.length,
     perTurn,
     total: totalThinking,
@@ -436,12 +452,13 @@ function formatReport(r, opts = {}) {
 
   // 思考
   const t = r.thinking;
+  const effortLabel = t.requestEffort ? '请求 ' + t.requestEffort : '预算 ' + compactNumber(t.budget);
   let thinkLine;
   if (t.effort === 'off') thinkLine = `${c.white('off')} ${c.gray('· 已关闭思考链')}`;
-  else if (t.turns === 0) thinkLine = `${c.white(t.effort)}（预算 ${compactNumber(t.budget)}）${c.gray(' · 尚无带用量的请求快照')}`;
+  else if (t.turns === 0) thinkLine = `${c.white(t.effort)}（${effortLabel}）${c.gray(' · 尚无带用量的请求快照')}`;
   else {
     const flag = t.dropSuspected ? c.red(' ' + bad + ' 疑似掉档') : (t.noThinkingObserved ? c.yellow(' ' + warn + ' 未观测到思考 tokens') : c.green(' ' + ok));
-    thinkLine = `${c.white(t.effort)}（预算 ${compactNumber(t.budget)}）· 最近 ${t.turns} 轮 thinking tokens 共 ${compactNumber(t.total)}（均值 ${t.avg}/轮，最近一轮 ${t.last}）${t.estimated ? c.gray(' [含文本估算]') : ''}${flag}`;
+    thinkLine = `${c.white(t.effort)}（${effortLabel}）· 最近 ${t.turns} 轮 thinking tokens 共 ${compactNumber(t.total)}（均值 ${t.avg}/轮，最近一轮 ${t.last}）${t.estimated ? c.gray(' [含文本估算]') : ''}${flag}`;
   }
   lines.push(`${label('思考')} ${thinkLine}`);
 

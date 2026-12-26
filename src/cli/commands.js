@@ -37,7 +37,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /update - 检查版本、立即更新或选择仅提醒和自动更新'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
-      ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / xhigh；直接回车弹选择面板）'));
+      ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / xhigh / ultra / persistent；直接回车弹选择面板）'));
       ui.print(chalk.gray('  /mod    - 运行模式（default 逐条确认 / auto 自动批准 / plan 只读计划；直接回车弹选择面板）'));
       ui.print(chalk.gray('  /compact - 手动压缩上下文为摘要（对话估算超过 726K tokens 时自动压缩）'));
       ui.print(chalk.gray('  /rollback - 回滚本会话修改过的文件（恢复到修改前的原始备份）'));
@@ -857,7 +857,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/clear', desc: '清空会话' },
   { cmd: '/model', desc: '查看/切换模型' },
   { cmd: '/update', desc: '检查版本、立即更新、仅提醒或自动更新' },
-  { cmd: '/think', desc: '调整思考强度（off/low/medium/high/xhigh）' },
+  { cmd: '/think', desc: '调整思考强度（off/low/medium/high/xhigh/ultra/persistent）' },
   { cmd: '/mod', desc: '运行模式（default/auto/plan）' },
   { cmd: '/compact', desc: '压缩上下文为摘要（超过 726K 自动压缩）' },
   { cmd: '/rollback', desc: '回滚本会话修改过的文件' },

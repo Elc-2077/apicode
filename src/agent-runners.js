@@ -361,6 +361,7 @@ async function runAnthropic(userMessage, hooks) {
 
 /** OpenAI Responses API（/responses）主循环：config.protocol = 'responses' 时启用 */
 async function runResponses(userMessage, hooks) {
+  let autoContinues = 0;
   this.messages.push({ role: 'user', content: userMessage });
   let combinedText = '';
   let emptyRetries = 0;
@@ -387,8 +388,22 @@ async function runResponses(userMessage, hooks) {
       continue; // a pending instruction supersedes the unexecuted model response
     }
     const r = req.result;
-    const toolCalls = r.toolCalls || [];
     if (r.text) combinedText += r.text;
+    if (r.finishReason && r.finishReason !== 'stop') {
+      // 不执行不完整的工具参数。只有明确的输出长度截断可以续写。
+      if (r.text) this.messages.push({role:'assistant', content:r.text});
+      if (r.finishReason === 'max_output_tokens' && r.text?.trim() &&
+          !hooks.signal?.aborted && autoContinues < this.maxAutoContinue) {
+        autoContinues++;
+        hooks.onNotice?.('\n↪ 输出达到上限，正在自动继续（' + this._autoContinueProgress(autoContinues) + '）…\n');
+        this.messages.push({role:'user',content:'上一条回复被长度上限截断。请从断点继续，不要重复已输出的内容。'});
+        step--;
+        continue;
+      }
+      hooks.onNotice?.('\n模型未完整返回，已停止并丢弃不完整的工具调用。\n');
+      return {stopped:true, content:combinedText || '模型未完整返回。', usage:this.usage};
+    }
+    const toolCalls = r.toolCalls || [];
     const msg = { role: 'assistant', content: r.text || null };
     if (toolCalls.length) msg.tool_calls = toolCalls;
     const hasText = typeof msg.content === 'string' && msg.content.trim() !== '';

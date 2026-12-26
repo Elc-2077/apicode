@@ -307,7 +307,7 @@ function registerChat(context, vscode, showDiff) {
       web.html=fs.readFileSync(path.join(context.extensionPath,'media','chat.html'),'utf8')
         .replaceAll('{{nonce}}',nonce).replaceAll('{{source}}',web.cspSource)
         .replace('{{css}}',resource('chat.css')).replace('{{js}}',resource('chat.js'))
-        .replace('{{input}}',resource('input.js'));
+        .replace('{{effort}}',resource('effort.js')).replace('{{input}}',resource('input.js'));
     }
   },{webviewOptions:{retainContextWhenHidden:true}}));
   const command=(name,fn)=>use(commands.registerCommand('apicode.'+name,async()=>{

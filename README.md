@@ -1,10 +1,15 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.8** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.9** · [English](README.en.md)
 
-## v1.25.8
+## v1.25.9
 
-[下载 VS Code 扩展](https://github.com/Elc-2077/apicode/releases/download/v1.25.8/apicode-selection-1.25.8.vsix)。点击思考强度，拖动滑杆选择五档强度。模型菜单显示服务商返回的模型。使用 `/` 查找命令与技能，`@` 补全文件，`/mod` 切换运行模式。任务执行时可排队或用 `/steer` 追加指示。
+[下载 VS Code 扩展](https://github.com/Elc-2077/apicode/releases/download/v1.25.9/apicode-selection-1.25.9.vsix)。拖动滑杆选择轻度到 Ultra，点击 ∞ 切换到 Persistent，点击左上角电源图标关闭思考。点击 `/mod` 或底部的运行模式可以切换逐项确认、自动执行和计划模式。
+
+终端和侧栏都支持 `/think ultra`、`/think persistent`，非交互模式可用 `--think persistent`。原来的 1 到 5 编号不变，6 是 Ultra，7 是 Persistent。高档位可能消耗更多额度。
+
+- 两档优先请求 max 推理强度。OpenAI Chat 和 Responses 在接口拒绝该值时依次尝试 xhigh、high。Anthropic 使用自适应思考，对旧接口尝试在输出上限内分配思考预算。兼容回退会提示，模型选择不变。
+- Persistent 默认允许最多 10 次截断续写和 4 次验收提醒，其他档位分别为 5 和 2。`maxAutoContinue`、`acceptanceGateMaxNudges` 的显式配置优先。正常完成后立即停止，费用上限、工具审批和中断操作仍然有效。
 
 [![npm version](https://img.shields.io/npm/v/api-code-cli.svg)](https://www.npmjs.com/package/api-code-cli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

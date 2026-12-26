@@ -64,14 +64,14 @@ class Agent {
     })();
     // 流式响应空闲超时（毫秒）：超过该时间没有收到任何数据就中止请求，避免界面永远「思考中」
     this.streamIdleMs = Number(config.streamIdleMs) > 0 ? Number(config.streamIdleMs) : 120000;
-    // 输出被 max_tokens 截断时自动续写的次数：默认最多 5 次（可用 config.maxAutoContinue 或 APICODE_MAX_AUTO_CONTINUE 覆盖），
+    // 输出被 max_tokens 截断时自动续写的次数：默认最多 5 次，Persistent 10 次（可用 config.maxAutoContinue 或 APICODE_MAX_AUTO_CONTINUE 覆盖），
     // 避免模型 / 中转站反复截断时无限续写
-    this.maxAutoContinue = (() => {
+    this._configuredContinuations = (() => {
       const raw = config.maxAutoContinue;
       if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) return Math.max(0, Math.floor(Number(raw)));
       const envRaw = process.env.APICODE_MAX_AUTO_CONTINUE;
       if (envRaw !== undefined && envRaw !== '' && Number.isFinite(Number(envRaw))) return Math.max(0, Math.floor(Number(envRaw)));
-      return 5;
+      return undefined;
     })();
     // 服务商拒绝 max_tokens 大小时自动调低后的上限（null = 未触发）
     this._autoMaxTokensCap = null;
@@ -90,8 +90,8 @@ class Agent {
     this.taskState = null;
     this.pendingReviews = new Set();
     this.acceptanceGate = config.acceptanceGate !== false;
-    this.acceptanceGateMaxNudges = Number.isFinite(Number(config.acceptanceGateMaxNudges))
-      ? Math.max(0, Math.floor(Number(config.acceptanceGateMaxNudges))) : 2;
+    this._configuredNudges = Number.isFinite(Number(config.acceptanceGateMaxNudges))
+      ? Math.max(0, Math.floor(Number(config.acceptanceGateMaxNudges))) : undefined;
     // MCP 管理器（可选）：提供的外部工具（mcp__server__tool）每轮动态拼进工具列表
     this.mcp = config.mcp || null;
 
@@ -214,7 +214,8 @@ class Agent {
   /** 自适应 max_tokens：按模型窗口、当前输入 token 与思考预算计算 */
   _maxTokensFor(reasoningBudget) {
     let budget = Number(reasoningBudget) > 0 ? Number(reasoningBudget) : 0;
-    if (!budget && this.type === 'anthropic' && this.reasoningEffort !== 'off') {
+    // adaptive 模式的 max_tokens 是响应总上限，兼容预算也从这个上限内分配。
+    if (!budget && this.type === 'anthropic' && this.reasoningEffort !== 'off' && !REASONING_META[this.reasoningEffort]?.effort) {
       budget = (REASONING_META[this.reasoningEffort] || REASONING_META.medium).budget || 0;
     }
     let inputTokens = 0;
@@ -1351,7 +1352,16 @@ class Agent {
     this._syncSystemPrompt();
   }
 
-  /** 会话中热更新思考强度（off / low / medium / high / max） */
+  // 每次按当前档位计算，避免 /think、fork 或角色子任务继承上个档位的默认值。
+  get maxAutoContinue() {
+    return this._configuredContinuations ?? (this.reasoningEffort === 'persistent' ? 10 : 5);
+  }
+
+  get acceptanceGateMaxNudges() {
+    return this._configuredNudges ?? (this.reasoningEffort === 'persistent' ? 4 : 2);
+  }
+
+  /** 当前档位也决定续写与验收的默认上限，切换后立即生效。 */
   setReasoningEffort(level) {
     this.reasoningEffort = normalizeReasoningEffort(level);
     return this.reasoningEffort;
@@ -1466,10 +1476,10 @@ class Agent {
   }
 
   // Learn only from explicit parameter errors for this Agent. Never change providers or model.
-  async _createWithReasoningFallback(createFn, requestOptions, onNotice) {
+  async _createWithReasoningFallback(createFn, requestOptions, onNotice, legacyBudget) {
     const { compatibleRequest } = require('./request-compat');
     this.parameterOverrides ||= new Set();
-    return compatibleRequest(createFn, requestOptions, this.parameterOverrides, onNotice);
+    return compatibleRequest(createFn, requestOptions, this.parameterOverrides, onNotice, legacyBudget);
   }
 
 }
