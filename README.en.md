@@ -1,12 +1,18 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.13** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.14** · [中文](README.md)
 
-## New in 1.25.13
+## New in 1.25.14
+
+- Questions and opinions no longer trigger a second assessment reply. Ask a question mid-task without losing the original task.
+- Verification messages explain blocked checks, failed tests, empty runs and edits after a passing test. Windows commands such as `npm.cmd test` count as test runs.
+- Commands with an out-of-project working directory include guidance for correcting the path. The interactive CLI can request one-time approval, with denial selected by default.
+
+## VS Code sidebar
 
 The CLI and VS Code sidebar now store `/think` and `/mod` separately. Starting a chat, reconnecting or switching models keeps the sidebar's own choices. Automatic approval expires when you start or restore a chat.
 
-Install the [1.25.13 VSIX](https://github.com/Elc-2077/apicode/releases/download/v1.25.13/apicode-selection-1.25.13.vsix) and reload the VS Code window. The sidebar starts with reasoning off and per-action approval. Existing terminal preferences stay in place.
+Install the [1.25.14 VSIX](https://github.com/Elc-2077/apicode/releases/download/v1.25.14/apicode-selection-1.25.14.vsix) and reload the VS Code window. The sidebar starts with reasoning off and per-action approval. Existing terminal preferences stay in place.
 
 Paste or drop images, PDFs and UTF-8 text files into the sidebar. Search history or switch providers from the top bar. The sidebar uses the terminal wordmark, animated input border and progress spinner. Run `apicode whats-new` to read recent changes offline.
 

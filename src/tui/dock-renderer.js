@@ -497,12 +497,15 @@ function drawConfirm(W, st, hits, t) {
     ], W, base);
   });
   const btnRow = topRow + 2 + preview.length;
-  const full = [
+  const full = (c.outsideOnce ? [
+    { id: 'y', label: '[ 仅本次允许 y ]', short: '[ 仅一次 y ]', mini: '[ y ]' },
+    { id: 'n', label: '[ 拒绝 n ]', mini: '[ n ]' }
+  ] : [
     { id: 'y', label: '[ 允许 y ]' },
     { id: 'n', label: '[ 拒绝 n ]' },
     { id: 'a', label: '[ 本次全部同意 a ]', short: '[ 全部 a ]', mini: '[ a ]' },
     { id: 's', label: '[ 始终允许 s ]', short: '[ 记住 s ]', mini: '[ s ]' }
-  ].map((b) => {
+  ]).map((b) => {
     b.short = b.short || b.label;
     b.mini = b.mini || b.label;
     return b;

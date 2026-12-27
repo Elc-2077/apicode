@@ -107,7 +107,13 @@ async function startDockREPL(config, engine) {
   const updates = createUpdateMenu(ui, config, () => !!abortController || !!ui.busy);
 
   // 危险操作确认：浮层卡片（可点击按钮 / y n a s 键 / ←→ + Enter）
-  const makeConfirm = (state) => async ({ name, preview }) => {
+  const makeConfirm = (state) => async ({ name, preview, outsideOnce }) => {
+    if (outsideOnce) {
+      ui.endStream();
+      ui.print(chalk.yellow('仅本次在项目外执行 · ' + name) + '\n' + preview);
+      const choice = await ui.confirm({ name: '项目外执行 · ' + name, preview, outsideOnce });
+      return choice === 'y' ? 'allow_once' : false;
+    }
     if (state.allowAll) return true;
     ui.endStream();
     ui.print(chalk.yellow('🔧 工具调用: ') + chalk.bold(name));
@@ -484,7 +490,7 @@ async function startDockREPL(config, engine) {
           unfinishedTools = Math.max(0, unfinishedTools - 1);
           ui.endTool({ id, name, result, diffs });
         },
-        confirm: makeConfirm(confirmState),
+        confirm: makeConfirm(confirmState), interactiveOutside: true,
         onComplete: (content, usage, sessionStats) => {
           if (!myAbort.signal.aborted) {
             assistantText = typeof content === 'string' ? content : String(content == null ? '' : content);

@@ -185,3 +185,49 @@ test('流式执行按句核对，拆成多个分片的无依据结论也不会�
   stream.flush();
   assert.equal(seen.join(''),'正在定位。已修复登录。测试全部通过');
 });
+
+test('咨询评价只答一次，不把引用旧版记录或讨论验收提示判成当前任务',async t=>{
+  for (const cfg of [{},{protocol:'responses'},{type:'anthropic'}]) {
+    const a=make(cfg), notices=[];
+    const answer='我已经看过目录。文档说已修复重复项，旧版测试通过。没有跑任何测试。';
+    const count=fake(a,answer,t);
+    const result=await a.run('你觉得这个 agent 怎么样',{onNotice:n=>notices.push(n)});
+    assert.equal(count(),1);
+    assert.equal(result.content,answer);
+    assert.equal(result.verification,undefined);
+    assert.equal(a.messages.some(m=>String(m.content).startsWith('【验收闸门】')),false);
+    assert.doesNotMatch(notices.join(''),/核对任务|未通过验收/);
+  }
+});
+
+test('咨询附带操作要求仍须验证，解释或否定声明不会触发二次验收',()=>{
+  const goal='你觉得这个 agent 怎么样，顺便修复 a.js 并运行测试';
+  const s=state.createTaskState(goal);
+  s.evidence=evidence.requirements(goal);
+  assert.deepEqual(s.evidence.items.map(i=>i.kind),['edit','test']);
+  const verify=answer=>state.evaluateAcceptance(s,{answer,maxNudges:0});
+  assert.ok(verify('已修复 a.js，测试通过。').unsupported);
+  assert.equal(verify('“声称已测试”核对：没有声称已改动，无法确认测试通过。').unsupported,false);
+  assert.equal(verify('没有说已修改。测试通过。').unsupported,true);
+});
+
+test('上一轮未完成时，插入咨询只答一次，继续时仍会检查原任务',async t=>{
+  const a=make();
+  fake(a,'未运行测试，缺少环境。',t);
+  await a.run('修复 a.js 并运行测试');
+  const previous=a.taskState;
+  assert.equal(previous.closed,false);
+  const answer='我觉得架构合理。文档里写着已修复，实际结果未知。';
+  const count=fake(a,answer,t);
+  let stream='';
+  const result=await a.run('你觉得这个 agent 怎么样',{onText:s=>{stream+=s;}});
+  assert.equal(count(),1);
+  assert.equal(stream,answer);
+  assert.equal(result.content,answer);
+  assert.equal(a.taskState,previous);
+  assert.equal(previous.closed,false);
+  fake(a,'已修复，测试通过。',t);
+  const resumed=await a.run('继续');
+  assert.equal(resumed.verification.ok,false);
+  assert.match(resumed.content,/未通过验收/);
+});

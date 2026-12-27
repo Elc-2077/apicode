@@ -144,7 +144,8 @@ const TOOL_SCHEMAS = [
       type: 'object',
       properties: {
         command: { type: 'string', description: '自定义构建命令（可选，默认自动识别）' },
-        cwd: { type: 'string', description: '工作目录（默认项目根目录）' }
+        cwd: { type: 'string', description: '默认项目根目录，项目内命令请省略或使用相对子目录' },
+        outsideReason: { type: 'string', description: '仅在确需项目外工作目录时填写原因，须指定 command 并经终端用户单次确认' }
       },
       required: []
     }
@@ -158,7 +159,8 @@ const TOOL_SCHEMAS = [
         target: { type: 'string', description: '测试文件路径或过滤 pattern（可选；full=true 时忽略）' },
         full: { type: 'boolean', description: '是否运行全量测试（默认 false）' },
         command: { type: 'string', description: '自定义测试命令（可选）' },
-        cwd: { type: 'string', description: '工作目录（默认项目根目录）' }
+        cwd: { type: 'string', description: '默认项目根目录，项目内命令请省略或使用相对子目录' },
+        outsideReason: { type: 'string', description: '仅在确需项目外工作目录时填写原因，须指定 command 并经终端用户单次确认' }
       },
       required: []
     }
@@ -179,7 +181,8 @@ const TOOL_SCHEMAS = [
       type: 'object',
       properties: {
         command: { type: 'string', description: 'shell 命令' },
-        cwd: { type: 'string', description: '工作目录（默认当前工作目录）' }
+        cwd: { type: 'string', description: '默认项目根目录，项目内命令请省略或使用相对子目录' },
+        outsideReason: { type: 'string', description: '仅在确需项目外工作目录时填写原因，须指定 command 并经终端用户单次确认' }
       },
       required: ['command']
     }
@@ -410,6 +413,7 @@ async function runCommand(ctx, command, cwd, timeoutMs) {
   });
   const { started, complete, timedOut, aborted, truncated, code } = res;
   ctx.shellOutcome = { started, complete, timedOut, aborted, truncated, code };
+  if (complete && code === 0) ctx.shellOutcome.ignored = ignoredCheck(command, res);
   return res;
 }
 
@@ -428,9 +432,9 @@ function incompleteCommand(res) {
 }
 
 // 显示帮助、空跑、伪造成功文本和零用例不能作为已执行验证的凭据。
-function isCheckCommand(cmd, res) {
-  if (/^\s*(?:echo|printf|true|exit|write-output|write-host)\b|(?:--help|--version|--dry-run|--listTests|--collect-only)\b|(?:&&|\|\||;)\s*(?:echo|true|exit|printf)\b/i.test(cmd)) return false;
-  return !/(?:^|\n)(?:ℹ |# )?(?:tests|pass) 0\b|no tests (?:found|ran)|no test files/i.test(res.stdout || '');
+function ignoredCheck(cmd, res) {
+  if (/^\s*(?:echo|printf|true|exit|write-output|write-host)\b|(?:--help|--version|--dry-run|--listTests|--collect-only)\b|(?:&&|\|\||;)\s*(?:echo|true|exit|printf)\b/i.test(cmd)) return 'invalid';
+  return /(?:^|\n)\s*(?:ℹ |# )?(?:tests|pass) 0\b|no tests (?:found|ran|collected)|no test files/i.test((res.stdout || '') + '\n' + (res.stderr || '')) ? 'empty' : '';
 }
 
 /** 归一化路径（解析符号链接，Windows 下忽略大小写）用于 readFiles / 边界比较 */
@@ -453,7 +457,7 @@ function normPath(p) {
 
 function isInsideRoot(p, rootDir) {
   const rel = path.relative(normPath(rootDir), normPath(p));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
 /**
@@ -531,8 +535,24 @@ async function executeTool(name, args, ctx = {}) {
   if (perm.action === 'deny') {
     return `⛔ 权限规则拒绝执行 ${name}（规则：${perm.rule.action}:${perm.rule.tool}${perm.rule.pattern ? '(' + perm.rule.pattern + ')' : ''}）。`;
   }
+  let outsideApproved = false;
   if (outsidePaths.length && perm.action !== 'allow') {
-    return `⛔ 路径越界：${outsidePaths[0]} 不在项目根目录 ${rootDir} 内，已阻止。如确需访问项目外路径，请在 config.json 设置 "allowOutsideProject": true，或添加权限规则如 allow:${name}(../*)。`;
+    const commandTool = ['run_shell','run_tests','run_build'].includes(name);
+    const target = outsidePaths[0];
+    const canAsk = commandTool && ctx.interactiveOutside === true && typeof ctx.confirm === 'function' && mode !== 'plan';
+    const reason = typeof args.outsideReason === 'string' && args.outsideReason.trim();
+    if (!canAsk || !reason || typeof args.command !== 'string' || !args.command.trim()) {
+      const tip = commandTool ? '项目内命令请省略 cwd，或指定项目内的子目录。' : '请使用项目内的路径。';
+      const ask = canAsk ? '确需在项目外执行时，填写 command 和 outsideReason 申请单次授权。' : '';
+      return '⛔ 路径越界 · ' + target + ' 不在项目根目录 ' + rootDir + ' 内，未执行。\n' + tip + ask;
+    }
+    if (ctx.signal?.aborted) return '⛔ 已取消，未执行。';
+    // 仅交互终端能返回单次授权。普通确认、自动模式和本轮全部同意均不能代替它。
+    const display = value => JSON.stringify(value).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
+    const preview = ['项目外目录 ' + display(target), '申请原因 ' + display(reason), '执行命令 ' + display(args.command)].join('\n');
+    const decision = await ctx.confirm({ name, args, preview, outsideOnce:true, dangerous:true });
+    if (decision !== 'allow_once') return '❌ 用户拒绝了项目外目录的单次授权，命令未执行。';
+    outsideApproved = true;
   }
 
   // ── 先读后写：修改已存在文件前必须先 read_file ──
@@ -560,7 +580,7 @@ async function executeTool(name, args, ctx = {}) {
   }
   const acceptEdits = ctx.permissionMode === 'acceptEdits' && EDIT_TOOLS.has(name);
   const needAsk = perm.action === 'ask' || (dangerous && mode !== 'auto' && perm.action !== 'allow' && !acceptEdits);
-  if (needAsk) {
+  if (needAsk && !outsideApproved) {
     const preview = previewFor(name, args, rootDir);
     // 流程包含真实输入和提交，缺少确认回调时禁止默认放行。
     if (name === 'browser_flow' && typeof ctx.confirm !== 'function') return '⛔ 执行交互流程前需要显式确认。';
@@ -792,7 +812,7 @@ async function executeTool(name, args, ctx = {}) {
         if (!res.complete) return incompleteCommand(res);
         const kind = require('./task-state').shellCheckKind(args.command);
         if (kind && ctx.recordTestResult) ctx.recordTestResult({
-          kind, revision, cwd, cmd: args.command.trim(), evidence: isCheckCommand(args.command, res),
+          kind, revision, cwd, cmd: args.command.trim(), evidence: !ctx.shellOutcome.ignored,
           ok: res.code === 0, summary: summarizeRunSummary(res)
         });
         if (res.code !== 0) {
@@ -812,7 +832,7 @@ async function executeTool(name, args, ctx = {}) {
         const res = await runCommand(ctx, cmd, cwd, 300000);
         if (!res.complete) return incompleteCommand(res);
         const outText = maskSecrets(formatRunResult('编译/构建', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', evidence: isCheckCommand(cmd, res), ok: res.code === 0, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'build', evidence: !ctx.shellOutcome.ignored, ok: res.code === 0, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'run_tests': {
@@ -827,7 +847,7 @@ async function executeTool(name, args, ctx = {}) {
         const res = await runCommand(ctx, cmd, cwd, 600000);
         if (!res.complete) return incompleteCommand(res);
         const outText = maskSecrets(formatRunResult(full ? '全量测试' : '测试', cmd, res));
-        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', evidence: isCheckCommand(cmd, res), ok: res.code === 0, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
+        if (typeof ctx.recordTestResult === 'function') { try { ctx.recordTestResult({ revision, cwd, kind: 'test', evidence: !ctx.shellOutcome.ignored, ok: res.code === 0, cmd, summary: summarizeRunSummary(res) }); } catch (e) { /* ignore */ } }
         return outText;
       }
       case 'read_image': {

@@ -89,6 +89,7 @@ function recordEdit(state, files) {
     if (!state.changedFiles.includes(rel)) { state.changedFiles.push(rel); changed = true; }
   }
   if (!list.some(Boolean)) return;
+  state.lastEditedFile = path.basename(String(list.filter(Boolean).at(-1)).replace(/\\/g,'/'));
   state.revision = (state.revision || 0) + 1;
   // 保证编辑时间严格晚于上一次测试通过时间（同一毫秒内先测试通过再编辑也能被闸门识别）
   state.lastEditAt = Math.max(Date.now(), (Number(state.lastPassAt) || 0) + 1);
@@ -181,10 +182,10 @@ const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kts?|c|cc|cpp|cx
 
 // Recognize only simple test/build invocations. Compound commands are not evidence.
 function shellCheckKind(command) {
-  const s = String(command || '').trim();
+  const s = String(command || '').trim().replace(/^(npm|pnpm|yarn)\.cmd\s+/i, (_, tool) => tool.toLowerCase() + ' ');
   if (!s || /[^\w ./@:\\-]/.test(s) || /(?:--help|--version|--listTests|--collect-only)\b/.test(s)) return null;
-  if (/^(?:(?:npm|pnpm|yarn) (?:run )?test|node --test|pytest|python -m pytest|go test|cargo test)(?: |$)/.test(s)) return 'test';
-  if (/^(?:(?:npm|pnpm|yarn) (?:run )?(?:build|typecheck)|cargo build|go build|tsc --noEmit)(?: |$)/.test(s)) return 'build';
+  if (/^(?:(?:npm|pnpm|yarn) (?:test|run test(?:[:\-][\w-]+)?)|node --test|pytest|python -m pytest|go test|cargo test)(?: |$)/.test(s)) return 'test';
+  if (/^(?:(?:npm|pnpm|yarn) (?:run )?(?:build|typecheck)(?:[:\-][\w-]+)?|cargo build|go build|tsc --noEmit)(?: |$)/.test(s)) return 'build';
   return null;
 }
 
@@ -220,9 +221,9 @@ function evaluateAcceptance(state, opts = {}) {
   if (state.changedFiles.length && lastEditAt > lastPassAt && !verifiedBuild) {
     if (lastPassAt > 0) {
       reasons.push('最近一次测试通过之后又修改了文件，改动尚未经过测试 / 构建验证');
-    } else if (state.changedFiles.some(isCodeFile)) {
+    } else if (!failed.length && state.changedFiles.some(isCodeFile)) {
       // 仅改非代码文件（文档 / 数据等）且从未跑过测试时不打扰；有测试 / 构建失败记录时上面的分支仍会拦截
-      reasons.push('本次会话修改了文件，但还没有运行过 run_tests / run_build 验证');
+      reasons.push('文件有改动，尚无有效的测试或构建通过记录，请用 run_tests / run_build 验证');
     }
   }
   if (opts.pendingReviews?.length)
@@ -232,16 +233,17 @@ function evaluateAcceptance(state, opts = {}) {
   const report = review.rows.length ? { requirements: review.rows } : {};
   if (!reasons.length && !pendingNotice) return { ok: true, reasons: [], ...report };
   const cannotRetry = state.declined || state.uncertain?.length || /未(?:能|运行|执行|进行|做|跑).{0,8}测试|无法(?:运行|执行|测试)|(?:tests? (?:were )?not run|could not (?:run|test)|unable to (?:run|test))/i.test(opts.answer || '');
-  if (attempts < maxNudges && !cannotRetry) {
+  const consultation = state.evidence?.query && !state.changedFiles.length && !state.evidence.items.length;
+  if (attempts < maxNudges && !cannotRetry && !consultation) {
     return {
       ok: false, reasons, ...report,
-      nudge: `【验收闸门】${attempts ? '上次验证未解决，请先检查失败日志和相关改动，换一种修复策略，禁止原样重复无效操作。' : ''}还不能宣布完成：${reasons.join('；')}。请先核对每条需求，完成缺少的操作，重新验证。若确实无需修改，请解释原因。未运行测试须说明原因和风险。不得重复被拒绝的操作。`
+      nudge: `【验收闸门】${attempts ? '上次验证未解决，请先检查失败日志和相关改动，换一种修复策略，禁止原样重复无效操作。' : ''}还不能宣布完成：${reasons.join('；')}。这是内部检查。仅在原任务范围内补做缺失的操作并验证，不得重复被拒绝的操作。直接回复原问题，不要复述此提醒或生成验收报告。若无法继续，简述实际障碍。`
     };
   }
   // 保留完整的机器可读原因和重放保护，终端只显示与本次状态有关的提示。
   const status = failed.length || review.unsupported ? 'failed' : pendingNotice ? 'pending' : 'unverified';
   const messages = [];
-  if (review.unsupported) messages.push('⚠️ 未通过验收 · ' + review.reasons.filter(r => r.startsWith('声称')).join('；') + '。');
+  if (review.unsupported) messages.push('⚠️ 未通过验收 · ' + review.explanations.join('\n'));
   if (failed.length) {
     const kind = state.tests.failed.length ? (state.builds.failed.length ? '测试和构建' : '测试') : '构建';
     messages.push('⚠️ ' + kind + '失败 · ' + failed.length + ' 项检查未通过。' + (pendingNotice ? '' : '输入 /progress 查看详情。'));

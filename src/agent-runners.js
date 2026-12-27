@@ -147,7 +147,6 @@ async function runOpenAI(userMessage, hooks) {
       const gate = String(finalText || '').trim() ? gateCheck(this, gateAttempts, combinedText + finalText) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
-        hooks.onNotice?.('\n正在核对任务要求和验证结果…\n');
         this.messages.push({ role: 'user', content: gate.nudge });
         continue;
       }
@@ -306,7 +305,6 @@ async function runAnthropic(userMessage, hooks) {
       const gate = String(textOut || '').trim() ? gateCheck(this, gateAttempts, combinedText + textOut) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
-        hooks.onNotice?.('\n正在核对任务要求和验证结果…\n');
         this.messages.push({ role: 'user', content: gate.nudge });
         continue;
       }
@@ -417,7 +415,6 @@ async function runResponses(userMessage, hooks) {
       const gate = String(r.text || '').trim() ? gateCheck(this, gateAttempts, combinedText) : null;
       if (gate && gate.nudge) {
         gateAttempts++;
-        hooks.onNotice?.('\n正在核对任务要求和验证结果…\n');
         this.messages.push({ role: 'user', content: gate.nudge });
         combinedText = '';
         continue;

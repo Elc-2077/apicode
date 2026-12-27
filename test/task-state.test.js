@@ -52,7 +52,7 @@ test('task-state: 验收闸门 —— 失败 / 改动后未验证先提醒，多
   ts.recordEdit(s, ['a.js']);
   const n1 = ts.evaluateAcceptance(s, { attempts: 0, maxNudges: 2 });
   assert.ok(n1.nudge && n1.nudge.includes('验收闸门'));
-  assert.ok(n1.nudge.includes('还没有运行过'));
+  assert.ok(n1.nudge.includes('尚无有效的测试或构建通过记录'));
   // 测试失败
   ts.recordTestResult(s, { kind: 'test', ok: false, cmd: 'npm test', summary: '失败' });
   const n2 = ts.evaluateAcceptance(s, { attempts: 1, maxNudges: 2 });

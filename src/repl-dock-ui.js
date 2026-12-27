@@ -950,7 +950,8 @@ class REPLDockUI {
       this.confirmState = {
         name: (req && req.name) || '',
         previewLines,
-        focus: 0,
+        outsideOnce: !!req?.outsideOnce,
+        focus: req?.outsideOnce ? 1 : 0,
         hover: -1,
         resolve
       };
@@ -1317,6 +1318,7 @@ class REPLDockUI {
       confirmView = {
         name: this.confirmState.name,
         previewLines: this.confirmState.previewLines,
+        outsideOnce: this.confirmState.outsideOnce,
         focus: this.confirmState.focus,
         hover: this.confirmState.hover
       };
@@ -1671,17 +1673,18 @@ class REPLDockUI {
   _handleConfirmKey(name, ch, isChar) {
     const c = this.confirmState;
     if (!c) return;
+    const ids = c.outsideOnce ? ['y', 'n'] : CONFIRM_IDS;
     if (isChar) {
       const low = ch.toLowerCase();
-      if (low === 'y' || low === 'n' || low === 'a' || low === 's') { this._resolveConfirm(low); return; }
+      if (ids.includes(low)) { this._resolveConfirm(low); return; }
     }
     switch (name) {
       case 'LEFT': case 'UP': case 'SHIFT_TAB':
-        c.focus = (c.focus + CONFIRM_IDS.length - 1) % CONFIRM_IDS.length; this._dirty = true; return;
+        c.focus = (c.focus + ids.length - 1) % ids.length; this._dirty = true; return;
       case 'RIGHT': case 'DOWN': case 'TAB':
-        c.focus = (c.focus + 1) % CONFIRM_IDS.length; this._dirty = true; return;
+        c.focus = (c.focus + 1) % ids.length; this._dirty = true; return;
       case 'ENTER':
-        this._resolveConfirm(CONFIRM_IDS[c.focus]); return;
+        this._resolveConfirm(ids[c.focus]); return;
       case 'ESCAPE':
         this._resolveConfirm('n'); return;
       case 'CTRL_C':

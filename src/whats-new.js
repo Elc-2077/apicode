@@ -35,6 +35,15 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.14',
+    title: '咨询与任务验收',
+    items: [
+      { tag: '咨询', text: '普通提问不再触发验收追问，插入咨询后仍可继续原任务' },
+      { tag: '验收', text: '说明测试未启动、失败或结果过期的原因，并提示如何补验' },
+      { tag: '权限', text: '工作目录越界时提示如何修正，交互终端可申请单次授权' }
+    ]
+  },
+  {
     version: '1.25.13',
     title: '终端与侧栏独立设置',
     items: [

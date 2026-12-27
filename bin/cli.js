@@ -361,8 +361,8 @@ async function startREPL() {
 
   // 确认函数（危险操作逐条询问）
   const confirmState = { allowAll: false };
-  const makeConfirm = (state) => async ({ name, args, preview, dangerous }) => {
-    if (state.allowAll) return true;
+  const makeConfirm = (state) => async ({ name, args, preview, dangerous, outsideOnce }) => {
+    if (state.allowAll && !outsideOnce) return true;
 
     // 清除输入行，打印确认信息
     term.eraseLine();
@@ -377,11 +377,13 @@ async function startREPL() {
     }
 
     return new Promise((resolve) => {
-      term.yellow('确认? (y=同意 / n=拒绝 / a=本次全部同意 / s=始终允许并记住): ');
+      term.yellow(outsideOnce ? '允许在项目外执行这一次？(y=仅这次 / 默认拒绝) ' : '确认? (y=同意 / n=拒绝 / a=本次全部同意 / s=始终允许并记住): ');
       term.inputField({ cancelable: false }, (err, input) => {
         console.log(''); // 换行
         const choice = (input || '').trim().toLowerCase();
-        if (choice === 'a') {
+        if (outsideOnce) {
+          resolve(choice === 'y' ? 'allow_once' : false);
+        } else if (choice === 'a') {
           state.allowAll = true;
           resolve(true);
         } else if (choice === 's') {
@@ -791,7 +793,7 @@ async function startREPL() {
               ui.print(chalk.gray('  ...'));
             }
           },
-          confirm: makeConfirm(confirmState),
+          confirm: makeConfirm(confirmState), interactiveOutside: true,
           onComplete: (content, usage, sessionStats) => {
             // 只有在未中断的情况下才更新统计
             if (!abortController || !abortController.signal.aborted) {

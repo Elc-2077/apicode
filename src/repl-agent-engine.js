@@ -381,6 +381,7 @@ class REPLAgentEngine {
         onToolResult: hooks.onToolResult,
         userGoal: userMessage, askUser: hooks.askUser, checkpoint: hooks.checkpoint, takeSteering: hooks.takeSteering, hasSteering: hooks.hasSteering,
         confirm: hooks.confirm,
+        interactiveOutside: hooks.interactiveOutside === true,
         signal: hooks.signal  // 传递 AbortSignal
       });
       this.logger.info('turn.complete', { model: this.agent.model, tokens: result.usage && result.usage.totalTokens, todos: this.todos.length });

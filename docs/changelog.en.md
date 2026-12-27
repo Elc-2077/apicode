@@ -1,3 +1,9 @@
+## v1.25.14
+
+- Questions and opinions no longer trigger a second assessment reply. Ask a question mid-task without losing the original task.
+- Verification messages explain blocked checks, failed tests, empty runs and edits after a passing test. Windows commands such as `npm.cmd test` count as test runs.
+- Commands with an out-of-project working directory include guidance for correcting the path. The interactive CLI can request one-time approval, with denial selected by default.
+
 ## v1.25.13
 
 - The CLI and VS Code sidebar store reasoning effort and mode independently. Neither side updates the other's preferences.

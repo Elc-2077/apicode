@@ -573,6 +573,7 @@ class Agent {
     return {
       rootDir: this.rootDir,
       confirm: hooks.confirm,
+      interactiveOutside: hooks.interactiveOutside === true,
       askUser: hooks.askUser,
       skills: this.skills,
       signal: hooks && hooks.signal,
@@ -976,11 +977,11 @@ class Agent {
       res.content=(res.content||'')+'\n\n'+note;
       hooks.onNotice?.('\n'+note+'\n', { verification: true });
     }
-    if (this.taskState) {
+    if (this.taskState && !this._isConsultation()) {
       this.taskState.closed = res.verification?.ok !== false && !this.taskState.uncertain?.length;
       if (res.verification?.status === 'pending') this.taskState.phase = '待核实';
     }
-    if (this.taskState?.plan) {
+    if (this.taskState?.plan && !this._isConsultation()) {
       this.taskState.plan.phase = this.taskState.phase = this.taskState.closed ? '完成' :
         res.verification?.status === 'pending' ? '待核实' : res.verification?.status === 'unverified' ? '待验证' : '待恢复';
       if (this.taskState.closed && this.taskState.plan.nodes) {
@@ -1293,9 +1294,14 @@ class Agent {
     } catch (e) { /* ignore */ }
   }
 
+  _isConsultation() {
+    return this._consultationRevision != null && this._consultationRevision === this.taskState?.revision &&
+      !this.taskState.uncertain?.length;
+  }
+
   /** 验收闸门：返回 { nudge } / { warning } / null / { ok:true } */
   _checkAcceptanceGate(attempts, answer) {
-    if (!this.taskState) return null;
+    if (!this.taskState || this._isConsultation()) return null;
     if (!this.acceptanceGate) {
       if (!this.taskState.uncertain?.length) return null;
       const reliability = require('./task-reliability');

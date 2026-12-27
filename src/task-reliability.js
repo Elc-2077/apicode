@@ -65,6 +65,7 @@ function guard(s,name,args) {
 }
 
 const categories = [
+  ['路径越界',/^⛔ 路径越界/,'检查项目根目录，改用项目内路径。'],
   ['权限',/用户拒绝|权限|禁止执行|拒绝执行|EACCES|EPERM|permission denied/i,
     '保留用户的限制，不要重复请求同一操作。先用已允许的只读工具核实可行范围。'],
   ['超时',/^⏱|timed out|ETIMEDOUT|超时|deadline exceeded/i,
@@ -133,7 +134,7 @@ function observe(agent,name,args,result,skipped,shell) {
     const entry = { ...issue, tool:name, revision:s.revision, count };
     state.failures.set(id,entry);
     s.failures = [...(s.failures || []).slice(-7),entry];
-    note = '\n【' + issue.category + '】' + issue.detail + '\n' +
+    if (issue.category !== '路径越界') note = '\n【' + issue.category + '】' + issue.detail + '\n' +
       (count>1 ? '相同操作已失败 ' + count + ' 次，切换策略。' : '') + issue.strategy;
   } else if (!issue) state.failures.delete(id);
   state.blocked = skipped ? state.blocked+1 : 0;

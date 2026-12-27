@@ -186,3 +186,98 @@ test('孤立的未知命令只显示短提示，完整指纹说明限于进度�
   assert.equal(failed.status,'failed');
   assert.match(failed.warning,/测试失败[\s\S]*待核实/);
 });
+
+function checking() {
+  const a = make();
+  progress.start(a, '运行测试', {});
+  return a;
+}
+const report = (a,answer='测试已通过') => ts.evaluateAcceptance(a.taskState,{answer,maxNudges:0});
+
+test('越界的测试工作目录只解释一次，不当作用户拒绝或其他无关命令',async()=>{
+  const a = checking();
+  const msg = await run(a,'run_shell',{command:'npm.cmd test',cwd:'..'});
+  assert.equal(msg.split('路径越界').length,2);
+  assert.match(msg,/省略 cwd/);
+  assert.doesNotMatch(msg,/用户拒绝|保留用户|allowOutsideProject/);
+  assert.equal(a.taskState.declined,false);
+  assert.match(report(a).warning,/未通过验收.*run_shell.*工作目录.*未启动.*省略 cwd/);
+  const b = checking();
+  await run(b,'run_shell',{command:'git status',cwd:'..'});
+  assert.doesNotMatch(report(b).warning,/超出项目|拦截/);
+  assert.match(report(b).warning,/没有可核实.*run_tests/);
+});
+
+test('交互终端项目外命令须明确单次授权，自动模式、全同意、计划模式和 deny 均不会越权',async()=>{
+  const {executeTool}=require('../src/agent-tools');
+  const rootDir=fs.mkdtempSync(path.join(home,'boundary-'));
+  const args={command:'node --version',cwd:'..',outsideReason:'核对父目录环境'};
+  let asked=0;
+  const opts={mode:'auto',rootDir,interactiveOutside:true,confirm:async r=>{
+    asked++;
+    assert.equal(r.outsideOnce,true);
+    assert.match(r.preview,/核对父目录环境.*\n.*node --version/);
+    return 'allow_once';
+  }};
+  const exec=ctx=>executeTool('run_shell',args,{...opts,...ctx});
+  assert.match(await exec({interactiveOutside:false}),/路径越界/);
+  assert.match(await exec({mode:'plan'}),/路径越界|计划模式/);
+  assert.match(await exec({permissions:{deny:['run_shell']}}),/权限规则拒绝/);
+  assert.match(await exec({confirm:async()=>true}),/拒绝/);
+  assert.match(await exec({confirm:async()=>({approved:true,remember:true})}),/拒绝/);
+  assert.equal(asked,0);
+  assert.match(await exec({}),/^v\d+\./);
+  assert.match(await exec({mode:'default'}),/^v\d+\./);
+  assert.equal(asked,2);
+});
+
+test('单次确认默认拒绝，忽略全部同意和永久授权快捷键',async()=>{
+  const Dock = require('../src/repl-dock-ui');
+  const ui=Object.create(Dock.prototype);
+  ui._hidePanel=ui._renderNow=()=>{};
+  const confirm=ui.confirm({outsideOnce:true,preview:'test'});
+  for (const key of ['a','s']) ui._handleConfirmKey('',key,true);
+  assert.ok(ui.confirmState);
+  ui._handleConfirmKey('ENTER','',false);
+  assert.equal(await confirm,'n');
+  const next=ui.confirm({outsideOnce:true});
+  ui._handleConfirmKey('LEFT','',false);
+  ui._handleConfirmKey('ENTER','',false);
+  assert.equal(await next,'y');
+});
+
+test('验收说明拒绝、零用例、超时、测试失败、旧版本和仅构建，并在复验后清除',async()=>{
+  const a=checking();
+  await run(a,'run_tests',{command:'npm test'},{confirm:()=>false});
+  assert.match(report(a).warning,/用户拒绝.*未执行/);
+  const b=checking();
+  await run(b,'run_tests',{command:"node -e \"console.log('tests 0')\""});
+  assert.match(report(b).warning,/没有用例通过/);
+  progress.observe(b,'run_tests','',{}, {started:true,complete:false,timedOut:true});
+  assert.match(report(b).warning,/超时.*进程状态/);
+  await run(b,'run_tests',{command:'node -e "process.exit(7)"'});
+  assert.match(report(b).warning,/退出码 7/);
+  const c=checking(), s=c.taskState;
+  ts.recordTestResult(s,{kind:'build',cmd:'npm run build',ok:true});
+  assert.match(report(c).warning,/只记录到构建/);
+  ts.recordTestResult(s,{cmd:'npm.cmd test',ok:true});
+  assert.ok(report(c).ok);
+  ts.recordEdit(s,'src/file.js');
+  assert.match(report(c).warning,/上次通过后又修改了 file\.js.*重新测试/);
+  ts.recordTestResult(s,{cmd:'npm.cmd test',ok:true});
+  ts.recordTestResult(s,{kind:'build',cmd:'npm run build',ok:true});
+  assert.ok(report(c).ok);
+});
+
+test('识别 Windows 脚本，复合命令不算通过，否定、条件和如实汇报失败不触发虚报',()=>{
+  for (const cmd of ['npm.cmd test','npm.cmd run test:vscode','pnpm.cmd run test:unit']) assert.equal(ts.shellCheckKind(cmd),'test');
+  assert.equal(ts.shellCheckKind('npm.cmd run build'),'build');
+  assert.equal(ts.shellCheckKind('npm.cmd test || echo ok'),null);
+  const a=checking();
+  progress.observe(a,'run_shell','ok',{command:'npm.cmd test && npm run build'},{started:true,complete:true,code:0});
+  assert.match(report(a).warning,/复合命令/);
+  for (const text of ['无法确认测试通过','已运行测试，但失败','如果测试通过再发布','不代表已测试']) {
+    assert.equal(report(a,text).unsupported,false,text);
+  }
+  assert.equal(report(a,'无法确认测试通过。现已测试。').unsupported,true);
+});

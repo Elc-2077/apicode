@@ -43,11 +43,18 @@ function describe(s) {
 function start(agent, text, hooks) {
   agent._planNote = null;
   agent._planMessage = null;
+  agent._consultationRevision = null;
   const s = agent.taskState;
   if (typeof text !== 'string' || s?.plan?.phase === '恢复核对') return;
   if (!s || agent.mode === 'plan') return;
   s.declined = false;
-  if (!s.evidence || s.closed) s.evidence = evidence.requirements(text);
+  const request = evidence.requirements(text);
+  // 未完成任务中间的提问不继承上一轮的验收要求，也不能把旧任务标为完成。
+  if (request.query && s.evidence && !s.closed && !s.uncertain?.length) {
+    agent._consultationRevision = s.revision;
+    return;
+  }
+  if (!s.evidence || s.closed || (s.evidence.query && !request.query && request.items.length)) s.evidence = request;
   if (agent.depth || agent.config.autoPlan === false) return;
   if (!s.plan || s.plan.phase === '完成') {
     s.plan = makePlan(text, agent.rootDir, s.evidence);
@@ -73,6 +80,7 @@ function observe(agent, name, result, args, shell) {
   const s = agent.taskState, p = s?.plan;
   if (s) {
     evidence.observe(s, name, result, args);
+    evidence.observeCheck(s, name, args, result, shell);
     if ((!shell && /^(?:⛔.*(?:拒绝|取消|禁止)|❌ 用户拒绝)/.test(String(result))) || shell?.aborted) s.declined = true;
   }
   if (!p) return '';
@@ -92,6 +100,7 @@ function observe(agent, name, result, args, shell) {
     if (name === 'run_tests' || name === 'run_build') note = '定位第一处失败及相关调用方，修复后重跑原命令。';
     if (shell && !shell.complete) note = shell.started ? '先核实命令的实际结果，避免重复执行。' : '命令尚未启动，请检查工作目录和沙箱环境。';
     if (shell?.aborted || (!shell && /⛔|用户拒绝/.test(String(result)))) note = '操作已被拒绝或暂停，遵守权限范围，不重复被拒绝的操作。';
+    if (!shell && String(result).startsWith('⛔ 路径越界')) note = '核对项目根目录，优先使用项目内路径。';
     if (p.adjustments.at(-1) !== note) p.adjustments.push(note);
     p.adjustments = p.adjustments.slice(-8);
   } else if (edit.has(name)) {
@@ -101,7 +110,7 @@ function observe(agent, name, result, args, shell) {
   } else if (p.phase === '定位') p.phase = '实施';
   planner.update(s, name, !failed, args);
   s.phase = p.phase;
-  return note ? '\n【计划调整】' + note : '';
+  return note && !String(result).startsWith('⛔ 路径越界') ? '\n【计划调整】' + note : '';
 }
 
 // Store only at complete request boundaries. Never replay an incomplete tool call.
@@ -125,6 +134,7 @@ function steer(agent, hooks) {
   if (!hooks.takeSteering || hooks.signal?.aborted) return false;
   const input = hooks.takeSteering();
   if (!input?.length) return false;
+  agent._consultationRevision = null;
   const s = agent.taskState;
   for (const text of input) {
     if (s?.evidence) {
