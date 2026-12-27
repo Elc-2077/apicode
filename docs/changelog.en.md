@@ -1,3 +1,23 @@
+## v1.25.11
+
+The first launch highlights missing updates from the previous four releases. Small terminals and terminals without color get a short reminder. Use `/whats-new` in chat or run `apicode whats-new` offline for the last five releases. Add a version such as `1.25.9` for its details. Release checks verify that the CLI and both changelogs cover the current version.
+
+## v1.25.10
+
+Claude uses streaming for long replies and context summaries, preserving the output limit. Fixed cancellation for Claude and OpenAI Chat and stopped incomplete streamed tool requests from running.
+
+## v1.25.9
+
+Drag the slider to Ultra or click ∞ for Persistent. In the CLI, use `/think 6` or `/think 7`. Both request max when supported. Persistent allows up to ten continuations and four verification reminders by default, respecting configured limits and approvals. Click `/mod` to switch modes.
+
+## v1.25.8
+
+The sidebar gained a reasoning slider, provider model search, slash commands and file completion. Queue a follow-up with Enter or use `/steer` to change direction.
+
+## v1.25.7
+
+Chat from the VS Code sidebar, attach a selection, review changes and resume conversations. Windows sandbox access is more narrowly scoped. Use `/progress` to review uncertain command results.
+
 ## v1.25.6
 
 Tool groups now expand in two steps. Click `run N shell…`, then select a tool for arguments, output and patch review. Task progress links requirements to changes and checks. Recovery blocks uncertain external actions until reconciliation.

@@ -1,12 +1,14 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.10** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.11** · [中文](README.md)
 
-## New in 1.25.10
+## New in 1.25.11
 
-Long Claude replies and context summaries use streaming so the SDK can keep your output limit. If you already use the 1.25.9 sidebar, run `npm update -g api-code-cli` and reload your VS Code window.
+The first launch after updating highlights the missing notes from 1.25.7 through 1.25.10. Type `/whats-new` in chat or run `apicode whats-new` in a terminal for the last five releases. Run `apicode whats-new 1.25.9` for one release. The notes work offline without a configured model.
 
-[Download the VS Code extension](https://github.com/Elc-2077/apicode/releases/download/v1.25.10/apicode-selection-1.25.10.vsix). Drag the slider from Low to Ultra or select ∞ for Persistent. The power button turns reasoning off. Choose a mode with `/mod` or the mode button.
+To update a global install, run `npm update -g api-code-cli`. Users of the 1.25.9 or 1.25.10 sidebar can keep the extension and reload the VS Code window after updating the CLI.
+
+[Download the VS Code extension](https://github.com/Elc-2077/apicode/releases/download/v1.25.11/apicode-selection-1.25.11.vsix). Drag the slider from Low to Ultra or select ∞ for Persistent. The power button turns reasoning off. Choose a mode with `/mod` or the mode button.
 
 Use `/think ultra` or `/think persistent` in the terminal or sidebar. The non-interactive CLI also accepts `--think persistent`. Both levels request max effort where supported. Chat and Responses can fall back to xhigh and high. Anthropic uses adaptive thinking with a bounded budget for older endpoints. Fallbacks are reported and keep the same model.
 

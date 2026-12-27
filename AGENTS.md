@@ -1,6 +1,6 @@
 # AGENTS.md
 
-api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.10。
+api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API 用量追踪工具（apistat）」演进为「类 Claude Code 的 AI 编码助手 REPL」，同时保留用量统计与代理监控功能。npm 包名 `api-code-cli`，当前版本 1.25.11。
 
 ## 1.25.6 验收入口
 
@@ -9,6 +9,8 @@ api-code-cli（命令 `apicode`）：一个 Node.js 终端 CLI，从「AI API �
 - `npm run test:browser` 与 `npm run test:vscode` 需要本机浏览器或编辑器。`npm run marketplace:check` 校验随附市场。离线检索和多项目评测见 `docs/v1.25.6.md`。
 
 ## 常用命令
+
+- 发版时同步填写 `src/whats-new.js` 首条和中英文更新日志，再运行 `npm run release:check`。用 `node bin/cli.js whats-new` 离线查看。
 
 - `npm start` 或 `node bin/cli.js` — 启动默认 REPL 对话模式（`apicode`）
 - REPL 内斜杠命令：`/help`、`/clear`、`/model`、`/style`（回车后在面板里 ↑↓ 选风格，也可 `/style <id>`）、`/skills`（技能状态；`/skills <名称>` 直接加载、`/skills all` 重扫列前 40）、`/exit`、`/quit`

@@ -432,3 +432,15 @@ test('思考强度连续松手以最终档位为准，不新增消息，模式�
   await run('next test');
   assert.equal(calls[1].reasoning_effort,'xhigh');
 });
+
+test('侧栏 /whats-new 直接读取 CLI 说明，支持按版本查阅且不向模型发消息',async t=>{
+  const {s,run,calls}=await session(t);
+  assert.ok((await s.matches('slash','whats')).some(x=>x.label==='/whats-new'));
+  const recent=await run('/whats-new');
+  assert.equal(recent.status,'done');
+  assert.ok(recent.answer.includes(require('../src/whats-new').entryFor(manifest.version).title));
+  const specific=await run('/whats-new 1.25.9');
+  assert.match(specific.answer,/Ultra.*Persistent/s);
+  assert.doesNotMatch(specific.answer,/1\.25\.10|1\.25\.8/);
+  assert.equal(calls.length,0);
+});

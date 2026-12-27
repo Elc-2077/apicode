@@ -35,6 +35,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
       ui.print(chalk.gray('  /resolve 序号 done|retry  - 核实操作是否生效，序号见 /progress'));
       ui.print(chalk.gray('  /help   - 显示帮助'));
       ui.print(chalk.gray('  /update - 检查版本、立即更新或选择仅提醒和自动更新'));
+      ui.print(chalk.gray('  /whats-new [版本号] - 查看最近更新或指定版本的说明'));
       ui.print(chalk.gray('  /clear  - 清空会话'));
       ui.print(chalk.gray('  /model  - 查看/切换模型'));
       ui.print(chalk.gray('  /think  - 调整思考强度（off / low / medium / high / xhigh / ultra / persistent；直接回车弹选择面板）'));
@@ -411,7 +412,7 @@ async function handleFixedCommand(command, engine, ui, config, keyHandler, skill
 
     case '/whats-new': {
       const wn = require('../whats-new');
-      ui.print(chalk.cyan('\n' + wn.formatPlain(require('../../package.json').version)));
+      ui.print(chalk.cyan('\n' + wn.formatPlain(require('../../package.json').version, parts.slice(1).join(' '))));
       break;
     }
 
@@ -871,7 +872,7 @@ const DOCK_SLASH_COMMANDS = [
   { cmd: '/history', desc: '历史会话、任务进度与继续执行' },
   { cmd: '/todo', desc: '查看当前任务清单（todo_write）' },
   { cmd: '/vim', desc: '切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）' },
-  { cmd: '/whats-new', desc: '查看本版本更新内容' },
+  { cmd: '/whats-new', desc: '查看最近更新或指定版本的说明' },
   { cmd: '/fork', desc: '分叉当前会话（复制上下文，后续互不影响）' },
   { cmd: '/retry', desc: '重跑上一条用户消息' },
   { cmd: '/edit', desc: '编辑上一条用户消息并重跑（/edit <新内容>）' },

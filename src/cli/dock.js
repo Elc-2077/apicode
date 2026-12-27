@@ -573,6 +573,7 @@ async function startDockREPL(config, engine) {
     ui.showInfo(`当前运行模式：${config.mode}（${(MODES_META[config.mode] || {}).desc || ''}；/mod 可切换）`);
   }
   notifyStartupContext(engine, ui);
+  require('../whats-new').notifyIfNeeded(require('../../package.json').version, ui);
   bootMcpAsync(engine, ui);
 
   updates.start();

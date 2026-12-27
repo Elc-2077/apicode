@@ -4,6 +4,7 @@
 
 | 命令 | 用途 |
 |---|---|
+| `/whats-new [版本号]` | 离线查看最近五版或指定版本的更新说明，例如 `/whats-new 1.25.9` |
 | `/update` | 打开版本更新面板。方向键选择，Enter 确认，数字 1–4 或鼠标直接选择，Esc 取消 |
 | `/progress` | 查看依赖顺序、调整记录、逐条需求证据和结果未知的操作 |
 | `/resolve <序号> done` | 核实外部操作已经生效，将其标记为禁止重放 |
@@ -24,6 +25,8 @@ apicode
 
 # 在系统终端执行，安装完成后重新启动 apicode
 apicode update               # 手动更新到 npm 最新版
+apicode whats-new            # 查看最近五版更新，无需登录或选择模型
+apicode whats-new 1.25.9     # 查看指定版本
 apicode autoupdate status    # 查看后台检查和自动安装设置
 apicode autoupdate on        # 开启后台检查和空闲时自动安装
 apicode autoupdate off       # 关闭自动安装，保留原有检查设置
@@ -102,7 +105,7 @@ apicode lsp
 /agents  # 查看类型化子 Agent 与后台任务
 /checkpoints # 查看步骤检查点（/rollback step-N 回退到指定步骤）
 /vim     # 切换 vim 模式（Esc 进入 normal，i/a/A/I/o/O 返回插入）
-/whats-new # 查看当前版本与历史更新内容
+/whats-new [版本号] # 查看最近五版或指定版本的更新内容
 /resume  # 恢复历史会话
 /fork    # 会话分叉：复制当前上下文得到一个独立会话（后续消息互不影响）
 /retry   # 重新发送最后一条用户消息（重跑）

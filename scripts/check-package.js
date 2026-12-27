@@ -30,6 +30,9 @@ try {
   const dir=path.join(install,'node_modules',pkg.name);
   const cli=(...args)=>run(project,[path.join(dir,'bin','cli.js'),...args]);
   assert.equal(cli('--version'),pkg.version);
+  const notes = require(path.join(dir,'src/whats-new')).entryFor(pkg.version);
+  assert.ok(cli('whats-new').includes('v' + pkg.version + ' — ' + notes.title));
+  assert.ok(cli('whats-new',pkg.version).includes(notes.items[0].text));
   const core=JSON.parse(cli('bench','--json'));
   assert.ok(core.ok && core.results.some(r=>r.ok && r.name.includes('code-index: AST')));
   assert.ok(core.results.some(r=>r.ok && r.name.includes('仓库内置目录校验')));

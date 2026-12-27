@@ -12,6 +12,17 @@ const sha = b => 'sha512-' + crypto.createHash('sha512').update(b).digest('base6
 
 async function check() {
   assert.equal(pkg.version, lock.version);
+  const { CHANGELOG, entryFor } = require('../src/whats-new');
+  const latestNotes = CHANGELOG[0];
+  assert.equal(latestNotes.version, pkg.version, 'Missing current version at the top of src/whats-new.js');
+  assert(latestNotes.title?.trim() && latestNotes.items?.length &&
+    latestNotes.items.every(item => item.tag?.trim() && item.text?.trim()), 'Empty release notes for ' + pkg.version);
+  assert.equal(CHANGELOG.filter(e => e.version === pkg.version).length, 1, 'Duplicate release notes for ' + pkg.version);
+  for (const version of latestNotes.recap || []) assert(entryFor(version), 'Missing recap for ' + version);
+  for (const doc of ['docs/changelog.md', 'docs/changelog.en.md']) {
+    const heading = fs.readFileSync(doc, 'utf8').match(/^## v(\S+)/m);
+    assert.equal(heading?.[1], pkg.version, 'Missing current version in ' + doc);
+  }
   assert.equal(pkg.version, require('../extensions/vscode/package.json').version);
   assert.ok(pkg.dependencies.typescript && !lock.packages['node_modules/typescript'].dev,
     'Code indexing requires TypeScript in production');

@@ -75,7 +75,7 @@ apicode 内置 MCP（Model Context Protocol，stdio 传输）客户端，可以�
 - **开关与时长**：非 TTY、`--no-anim`、`APICODE_NO_ANIM=1`、`--no-splash`、`APICODE_NO_SPLASH=1` 不播放；终端小于 80×24 或颜色等级 0 时降级为一行 `APICode v<版本> · AI 对话 CLI`。时长用 `--splash-duration <秒>` 或 `APICODE_SPLASH_DURATION` 调整（0.3–15 秒，默认 2.0）。
 - **对话衔接**：进入全屏对话界面（`REPLDockUI.init()`）时播放约 1.4 秒的衔接动画（动画期间帧率提高到约 60fps）：大字流水灯字标连同页头信息从屏幕中央以**半行分辨率**平滑滑到页头位置并淡入，底部输入框从屏幕下方滑入，颜色相位与开屏结束时的色带无缝衔接；任意按键立即跳过且不吞按键。`--no-anim` / `APICODE_NO_ANIM=1` 下不播放，直接显示静态彩色大字页头。
 - **防闪烁渲染**：开屏、衔接动画与对话界面的每一帧都选用**同步输出**（`\x1b[?2026h` … `\x1b[?2026l`）包裹，支持该特性的终端会把整帧的多行改写合并成一次刷新；整行重绘时行宽已等于终端宽度就直接覆盖，不再先清空整行再重画（仅内容不足一行宽时才清行）。鼠标在底部状态栏上移动时，只有悬停目标真的变化才会触发重绘。
-- **更新内容页（v1.15.0）**：版本变化后的第一次启动，开屏动画结束会紧接着在备用屏播放 lusion 风格的「WHAT'S NEW」页 —— 大字流水灯 `APICODE` 字标、从中心展开的强调线、`v版本 WHAT'S NEW · 更新内容` 徽标、逐条从右侧缓入的版本亮点（标签配色：橙 / 青 / 紫 / 绿 / 黄）以及底部进度条；默认停留 6 秒，任意键跳过，Ctrl+C 退出。每个版本只展示一次（记录在 `~/.api-usage-tracker/whats-new-state.json`）；`--no-whats-new`、`APICODE_NO_WHATS_NEW=1` 可关闭，`--whats-new-duration <秒>` 或 `APICODE_WHATS_NEW_DURATION` 调整时长；`/whats-new` 可随时查看纯文本版。
+- **更新内容页** 在版本变化后首次启动时显示，默认停留 6 秒，按任意键跳过。小于 80 列 × 24 行或不支持颜色的交互终端会提示一次，之后仍能在合适的终端看完整开屏。用 `--no-whats-new` 或 `APICODE_NO_WHATS_NEW=1` 关闭自动提示，用 `--whats-new-duration <秒>` 调节时长。输入 `/whats-new` 或运行 `apicode whats-new` 查看最近五版，加版本号可只看某一版。
 
 ## 全屏对话界面：底部固定输入区
 

@@ -3,6 +3,7 @@
 - 仓库包含运行时代码（`bin/`、`src/`、`index.js`、类型声明、文档）与测试（`test/*.test.js`）；本地临时验证脚本（`test-*.js`、`_*.html`）仍被 `.gitignore` 忽略。
 - `package.json` 的 `files` 白名单只打包运行时代码，`npm publish` 不会把测试文件打进 npm 包，但测试会随 Git 仓库提交并在 CI 运行。
 - CI（`.github/workflows/ci.yml`）在 Ubuntu / macOS / Windows 上做语法检查、CLI 启动自检、离线 bench 与 `npm test`（Node 22 / 24，Windows 仅 Node 24）。
+- 每个版本都要在 `src/whats-new.js` 的 `CHANGELOG` 顶部填写本版标题、标签和更新内容，同时更新 `docs/changelog.md` 和 `docs/changelog.en.md`。运行 `npm run release:check` 检查版本与发布说明。
 - 发布：`npm publish --otp=<6位验证码>`。
 
 ## 架构分层（core / providers / tools / ui）

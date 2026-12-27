@@ -61,6 +61,7 @@ const MAIN_HELP = `apicode — AI 编码助手 CLI
   apicode image <文件>        在终端内联显示图片（iTerm2 / Kitty / Sixel）
   apicode voice <音频文件>    音频转写为文本（OpenAI 兼容 /audio/transcriptions）
   apicode update              检查并更新
+  apicode whats-new [版本号]  离线查看最近更新或指定版本的说明
   apicode autoupdate [on|off|status]  开关或查看后台自动安装（默认关闭）
   apicode serve [--port N]    启动代理服务器
   apicode monitor             监控模式
@@ -117,6 +118,15 @@ if (args[0] === '-hub' || args[0] === '--hub' || args[0] === 'hub') {
     })().catch((e) => { console.error('apicode: ' + ((e && e.message) || e)); process.exitCode = 1; });
     return;
   }
+}
+
+// 不进入模型选择，不访问网络，也不改变首次启动的已读状态。
+if (args[0] === 'whats-new' || args[0] === '--whats-new') {
+  const notes = require('../src/whats-new');
+  const requested = args.slice(1).join(' ').trim();
+  if (requested && !notes.entryFor(requested.replace(/^v(?=\d)/i, ''))) process.exitCode = 1;
+  console.log(notes.formatPlain(require('../package.json').version, requested).trimEnd());
+  return;
 }
 
 // 在系统终端查看或切换自动安装，会话内使用 /update。

@@ -6,12 +6,11 @@
  *   - 各版本亮点按卡片分组，逐条从右侧缓入、颜色渐显（强调色 / 青 / 紫 / 黄）
  *   - 底部进度条，任意键跳过，Ctrl+C 退出；播放（或跳过）后把当前版本写入状态文件
  *
- * 状态文件：~/.api-usage-tracker/whats-new-state.json（{ lastVersion }）
+ * 状态文件：Apicode 数据目录下的 whats-new-state.json，兼容旧目录。
  * 关闭：--no-whats-new / APICODE_NO_WHATS_NEW=1 / APICODE_NO_ANIM=1 / APICODE_NO_SPLASH=1
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const ansi = require('./tui/ansi');
 const wordmark = require('./wordmark');
@@ -35,6 +34,49 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
+  {
+    version: '1.25.11',
+    title: '补齐最近四版的更新说明',
+    items: [
+      { tag: '查看', text: '会话中输入 /whats-new，或在终端运行 apicode whats-new' },
+      { tag: '回看', text: '按版本查看，例如 /whats-new 1.25.9' }
+    ],
+    // 旧版曾将错误的内容记为已读。本次升级也让这些用户看到遗漏的重点。
+    recap: ['1.25.10', '1.25.9', '1.25.8', '1.25.7']
+  },
+  {
+    version: '1.25.10',
+    title: '修复 Claude 长回复和请求中断',
+    items: [
+      { tag: '长回复', text: 'Claude 长回复和上下文压缩改用流式请求，保留设置的输出上限' },
+      { tag: '停止', text: '修复 Claude 和 OpenAI Chat 的中断信号，丢弃不完整的流式工具参数' }
+    ]
+  },
+  {
+    version: '1.25.9',
+    title: '新增 Ultra、∞ Persistent 和可点击的 /mod',
+    items: [
+      { tag: '强度', text: '拖动滑杆到 Ultra，点击或拖到 ∞ 进入 Persistent。CLI 可用 /think 6 和 /think 7' },
+      { tag: '续写', text: 'Persistent 默认最多续写 10 次，仍受费用和审批限制。高档位可能消耗更多额度' },
+      { tag: '模式', text: '在侧栏点击 /mod 切换逐项确认、自动执行或计划模式，自动执行需确认' }
+    ]
+  },
+  {
+    version: '1.25.8',
+    title: '侧栏支持拖动思考滑杆、选模型和排队',
+    items: [
+      { tag: '模型', text: '点击模型名搜索服务商的模型，输入 /think 调整思考强度' },
+      { tag: '输入', text: '用 / 搜索命令和技能，@ 引用文件。执行中按回车排队，/steer 追加要求' }
+    ]
+  },
+  {
+    version: '1.25.7',
+    title: 'VS Code 新增侧栏对话和选区引用',
+    items: [
+      { tag: '侧栏', text: '点击 Apicode 图标打开对话，引用选区、继续追问并逐项确认改动' },
+      { tag: '执行', text: '收紧 Windows 沙箱授权范围，命令结果待核实时用 /progress 查看详情' }
+    ]
+  },
   {
     version: '1.25.6',
     title: '分组工具与任务验收',
@@ -361,34 +403,53 @@ function markShown(version) {
 
 /** 是否应该显示更新内容：版本与上次展示的不同（首次安装也展示一次） */
 function shouldShow(version, opts = {}) {
-  if (!version) return false;
+  if (!version || !entryFor(version)) return false;
   if (process.env.APICODE_NO_WHATS_NEW === '1' || process.env.APICODE_NO_ANIM === '1' || process.env.APICODE_NO_SPLASH === '1') return false;
   const argv = process.argv.slice(2);
   if (argv.includes('--no-whats-new') || argv.includes('--no-anim') || argv.includes('--no-animation') || argv.includes('--no-splash')) return false;
   if (opts.force) return true;
-  const st = readState();
+  const st = opts.state || readState();
   return String(st.lastVersion || '') !== String(version);
 }
 
-/** 取当前版本的条目（找不到时返回最近一条，保证页面上总有内容） */
+/** 缺少对应版本时不能借用别的版本，尤其不能把旧版说明记为本版已读。 */
 function entryFor(version) {
-  const v = String(version || '');
-  return CHANGELOG.find(e => e.version === v) || CHANGELOG[0];
+  return CHANGELOG.find(e => e.version === String(version || ''));
 }
 
-/** 纯文本版（用于 /whats-new 命令与非 TTY 场景） */
-function formatPlain(version) {
-  const lines = [];
-  const cur = entryFor(version);
-  lines.push(`apicode v${version} · 更新内容`);
-  lines.push('');
-  const list = CHANGELOG.filter(e => e.version !== cur.version).slice(0, 3);
-  for (const e of [cur].concat(list)) {
-    lines.push(`v${e.version} — ${e.title}`);
-    for (const it of e.items) lines.push(`  [${it.tag}] ${it.text}`);
+function screenEntries(version) {
+  const current = entryFor(version);
+  if (!current) return [];
+  if (!current.recap) return [current];
+  const items = current.recap.map(entryFor).filter(Boolean).map(e => ({tag: e.version, text: e.title}));
+  return [current, { title: '近期变化', items }];
+}
+
+/** 默认列出本版及之前四版，指定版本时只显示对应内容。 */
+function formatPlain(version, requested = '') {
+  const target = String(requested).trim().replace(/^v(?=\d)/i, '');
+  const current = entryFor(target || version);
+  if (!current) return '未找到该版本的更新说明。运行 apicode whats-new 查看最近更新。';
+  const start = CHANGELOG.indexOf(current);
+  const list = target ? [current] : CHANGELOG.slice(start, start + 5);
+  const lines = ['apicode v' + current.version + ' · 更新内容', ''];
+  for (const e of list) {
+    lines.push('v' + e.version + ' — ' + e.title);
+    for (const it of e.items) lines.push('  [' + it.tag + '] ' + it.text);
     lines.push('');
   }
   return lines.join('\n');
+}
+
+// 小窗口或无颜色终端无法播放动画。简短提示单独记一次，保留在大窗口看完整开屏的机会。
+function notifyIfNeeded(version, ui) {
+  const state = readState();
+  if (state.noticeVersion === version || !shouldShow(version, {state})) return;
+  ui.showInfo('v' + version + ' · ' + entryFor(version).title + ' · 输入 /whats-new 查看详情');
+  try {
+    fs.mkdirSync(path.dirname(stateFile()), {recursive:true});
+    fs.writeFileSync(stateFile(), JSON.stringify({...state, noticeVersion:version}, null, 2));
+  } catch (e) { /* 状态目录不可写不影响使用 */ }
 }
 
 function resolveDuration(opts = {}) {
@@ -444,7 +505,7 @@ function paintRow(segs, W, bg) {
 }
 
 function padSegs(segs, W) {
-  const w = wordmark.segsTextWidth(segs);
+  const w = segs.reduce((total, part) => total + ansi.visWidth(part.t || ''), 0);
   const left = Math.max(0, Math.floor((W - w) / 2));
   const right = Math.max(0, W - w - left);
   return (left ? [{ t: ' '.repeat(left) }] : []).concat(segs, right ? [{ t: ' '.repeat(right) }] : []);
@@ -455,11 +516,15 @@ function layoutLines(entries, W) {
   const maxW = Math.max(20, Math.min(96, W - 6));
   const lines = [];
   for (const e of entries) {
-    lines.push({ kind: 'head', segs: [{ t: 'v' + e.version, fg: ACCENT, bold: true }, { t: '  ' + e.title, fg: TEXT, bold: true }] });
+    const heading = e.version ? 'v' + e.version : e.title;
+    const segs = [{ t: heading, fg: ACCENT, bold: true }];
+    if (e.version) segs.push({ t: '  ' + e.title, fg: TEXT, bold: true });
+    lines.push({kind: 'head', segs});
     let ci = 0;
+    const widestTag = Math.max(...e.items.map(it => ansi.visWidth(it.tag)));
     for (const it of e.items) {
       const col = TAG_COLORS[ci++ % TAG_COLORS.length];
-      const tag = ' ' + it.tag + ' ';
+      const tag = ' ' + it.tag + ' '.repeat(1 + widestTag - ansi.visWidth(it.tag));
       const tagW = ansi.visWidth(tag);
       const prefixW = 2 + tagW + 2;
       const text = String(it.text || '');
@@ -497,8 +562,10 @@ function layoutLines(entries, W) {
 function renderWhatsNew(t, W, H, o = {}) {
   W = Math.max(1, W | 0);
   H = Math.max(1, H | 0);
-  const dur = resolveDuration({ duration: o.duration });
-  const time = Math.max(0, Math.min(dur, Number(t) || 0));
+  // 短时长也应能读到条目，避免进场动画长于整页停留时间。
+  const duration = resolveDuration(o);
+  const dur = Math.max(3, duration);
+  const time = clamp01((Number(t) || 0) / duration) * dur;
   const bg = o.bg || BG;
   const rows = new Array(H).fill(null).map(() => paintRow([{ t: ' '.repeat(W) }], W, bg));
   const fadeOut = 1 - easeInOutCubic(clamp01((time - (dur - 0.5)) / 0.5));
@@ -564,7 +631,7 @@ function renderWhatsNew(t, W, H, o = {}) {
   y += 2;
 
   // 条目区域：逐行从右侧缓入 + 颜色渐显
-  const entries = Array.isArray(o.entries) && o.entries.length ? o.entries : [entryFor(version)];
+  const entries = Array.isArray(o.entries) && o.entries.length ? o.entries : screenEntries(version);
   const lines = layoutLines(entries, W);
   const avail = H - y - 2;
   const shown = lines.slice(0, Math.max(0, avail));
@@ -591,12 +658,13 @@ function renderWhatsNew(t, W, H, o = {}) {
   // 底部：进度条 + 提示
   const hintY = H - 2;
   if (hintY >= 0 && hintY < H) {
-    const barW = Math.min(40, Math.max(10, W - 20));
+    const hint = '  任意键跳过 · /whats-new 随时回看';
+    const barW = Math.min(40, Math.max(10, W - ansi.visWidth(hint) - 4));
     const filled = Math.round(clamp01(time / dur) * barW);
     const bar = '━'.repeat(filled) + '─'.repeat(Math.max(0, barW - filled));
     const segs = [
       { t: bar, fg: ansi.mixHex(bg, ACCENT, 0.9 * fadeOut) },
-      { t: '  任意键跳过 · 自动继续', fg: ansi.mixHex(bg, FAINT, fadeOut) }
+      { t: hint, fg: ansi.mixHex(bg, DIM, fadeOut) }
     ];
     rows[hintY] = paintRow(padSegs(segs, W), W, bg);
   }
@@ -619,7 +687,10 @@ function playWhatsNew(opts = {}) {
     let W = cols, H = rowsN;
     let done = false, timer = null, skip = false, lastRows = null;
     const startedAt = Date.now();
-    const write = (s) => { try { out.write(s); } catch (e) { /* 输出流已关闭 */ } };
+    const write = (s) => {
+      if (out.destroyed || out.writableEnded) return false;
+      try { out.write(s); return true; } catch (e) { return false; }
+    };
     const cleanup = () => {
       if (done) return;
       done = true;
@@ -630,7 +701,7 @@ function playWhatsNew(opts = {}) {
       process.removeListener('exit', cleanup);
       write('\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l');
     };
-    const finish = () => { cleanup(); resolve(true); };
+    const finish = (played = true) => { cleanup(); resolve(played); };
     const onKey = (buf) => {
       const s = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf || '');
       if (s.includes('\x03')) { cleanup(); process.exit(130); }
@@ -639,12 +710,13 @@ function playWhatsNew(opts = {}) {
     const frame = () => {
       if (done) return;
       if (out.columns !== W || out.rows !== H) { W = out.columns; H = out.rows; lastRows = null; }
+      if (!(W >= MIN_W && H >= MIN_H)) return finish(false);
       const elapsed = (Date.now() - startedAt) / 1000;
       if (skip || elapsed >= dur) return finish();
       let rows;
       try { rows = renderWhatsNew(elapsed, W, H, { duration: dur, version: opts.version, entries: opts.entries, subtitle: opts.subtitle }); }
-      catch (e) { return finish(); }
-      if (rows.length !== H) return finish();
+      catch (e) { return finish(false); }
+      if (rows.length !== H) return finish(false);
       let buf = '';
       if (!lastRows || lastRows.length !== H) buf += '\x1b[0m\x1b[2J';
       for (let r = 0; r < H; r++) {
@@ -652,10 +724,10 @@ function playWhatsNew(opts = {}) {
         const needErase = ansi.visWidth(rows[r]) < W ? '\x1b[2K' : '';
         buf += `\x1b[${r + 1};1H${needErase}${rows[r]}`;
       }
-      if (buf) write(ansi.SYNC_ON + buf + ansi.SYNC_OFF);
+      if (buf && !write(ansi.SYNC_ON + buf + ansi.SYNC_OFF)) return finish(false);
       lastRows = rows;
     };
-    write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J');
+    if (!write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J')) return resolve(false);
     process.on('exit', cleanup);
     try {
       if (inp.isTTY && typeof inp.setRawMode === 'function') inp.setRawMode(true);
@@ -663,7 +735,6 @@ function playWhatsNew(opts = {}) {
       inp.on('data', onKey);
     } catch (e) { /* ignore */ }
     timer = setInterval(frame, Math.round(1000 / (opts.fps || FPS)));
-    if (timer && timer.unref) timer.unref();
     frame();
   });
 }
@@ -689,6 +760,6 @@ async function maybePlay(opts = {}) {
 
 module.exports = {
   BG, ACCENT, CHANGELOG, MIN_W, MIN_H,
-  stateFile, readState, markShown, shouldShow, entryFor, formatPlain,
+  stateFile, readState, markShown, shouldShow, entryFor, formatPlain, notifyIfNeeded,
   resolveDuration, renderWhatsNew, playWhatsNew, maybePlay
 };
