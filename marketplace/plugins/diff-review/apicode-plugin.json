@@ -1,6 +1,6 @@
 {
   "name": "diff-review",
-  "version": "1.25.9",
+  "version": "1.25.10",
   "description": "按文件汇总补丁，标记冲突、调试输出和被跳过的测试。",
   "tags": [
     "git",

@@ -34,6 +34,7 @@ const {
   normalizePermissionMode, DEFAULT_MAX_STEPS, buildSystemPrompt, normalizeBaseUrl
 } = require('./agent-prompt');
 const { runOpenAI, runAnthropic, runResponses } = require('./agent-runners');
+const { requestAnthropic, readAnthropicMessage } = require('./anthropic-message');
 const { TOOL_SCHEMAS } = require('./agent-tools');
 const { createDiagnostics } = require('./doctor');
 
@@ -1097,7 +1098,7 @@ class Agent {
 
   /**
    * 上下文压缩：让模型把当前历史压成结构化摘要，并用「摘要用户消息 + 助手确认」替换旧历史。
-   * 手动 /compact 与自动压缩（超过阈值）共用。压缩请求本身不走工具、不流式。
+   * 手动 /compact 与自动压缩（超过阈值）共用。压缩请求不走工具，收到完整摘要再替换历史。
    * @returns {Promise<{summary:string, usage:object, beforeTokens:number, afterTokens:number, beforeMessages:number, afterMessages:number}>}
    */
   async compact(hooks = {}) {
@@ -1125,12 +1126,13 @@ class Agent {
     let summary = '';
 
     if (this.type === 'anthropic') {
-      const resp = await this.client.messages.create({
-        model: this.model,
+      const raw = await requestAnthropic(this.client.messages, {
+        signal, model: this.model,
         max_tokens: this._maxTokensFor(0),
         system: summarizerSystemPrompt(lang),
         messages: [{ role: 'user', content: prompt }]
-      }, signal ? { signal } : undefined);
+      });
+      const resp = await readAnthropicMessage(raw, signal);
       for (const block of (resp && resp.content) || []) {
         if (block && block.type === 'text') summary += block.text || '';
       }

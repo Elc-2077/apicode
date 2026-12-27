@@ -126,7 +126,8 @@ test('adapter: executeRequest 中断返回 aborted，超时抛统一超时错误
 
   // 超时：流一直没数据，空闲计时器触发中止
   const b = makeAgent({ streamIdleMs: 25 });
-  b.client = { chat: { completions: { create: async (opts) => (async function* () {
+  b.client = { chat: { completions: { create: async (body, opts) => (async function* () {
+    assert.ok(!('signal' in body));
     await new Promise((_, rej) => {
       if (opts.signal.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; return rej(e); }
       opts.signal.addEventListener('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); });

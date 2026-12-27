@@ -1,10 +1,12 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.9** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.10** · [中文](README.md)
 
-## New in 1.25.9
+## New in 1.25.10
 
-[Download the VS Code extension](https://github.com/Elc-2077/apicode/releases/download/v1.25.9/apicode-selection-1.25.9.vsix). Drag the slider from Low to Ultra or select ∞ for Persistent. The power button turns reasoning off. Choose a mode with `/mod` or the mode button.
+Long Claude replies and context summaries use streaming so the SDK can keep your output limit. If you already use the 1.25.9 sidebar, run `npm update -g api-code-cli` and reload your VS Code window.
+
+[Download the VS Code extension](https://github.com/Elc-2077/apicode/releases/download/v1.25.10/apicode-selection-1.25.10.vsix). Drag the slider from Low to Ultra or select ∞ for Persistent. The power button turns reasoning off. Choose a mode with `/mod` or the mode button.
 
 Use `/think ultra` or `/think persistent` in the terminal or sidebar. The non-interactive CLI also accepts `--think persistent`. Both levels request max effort where supported. Chat and Responses can fall back to xhigh and high. Anthropic uses adaptive thinking with a bounded budget for older endpoints. Fallbacks are reported and keep the same model.
 

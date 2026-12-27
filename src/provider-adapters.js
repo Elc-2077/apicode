@@ -22,6 +22,7 @@ const { isMaxTokensError } = require('./model-limits');
 const { applyOpenAIPromptCache } = require('./model-router');
 const { applyAnthropicCache, toOpenAITool, toAnthropicTool, normalizeBaseUrl } = require('./agent-prompt');
 const { streamResponses } = require('./responses-api');
+const { requestAnthropic, readAnthropicMessage } = require('./anthropic-message');
 const { familyNudge, familyCorrectionEnabled, trackToolRepeat } = require('./model-family');
 
 function isAbortError(error) {
@@ -82,7 +83,8 @@ const openaiAdapter = {
   },
 
   send(agent, ctx, hooks = {}) {
-    return agent._createWithReasoningFallback((opts) => agent.client.chat.completions.create(opts), ctx.requestOptions, hooks.onNotice);
+    return agent._createWithReasoningFallback(
+      ({signal, ...body}) => agent.client.chat.completions.create(body, {signal}), ctx.requestOptions, hooks.onNotice);
   },
 
   async consume(agent, stream, ctx, hooks) {
@@ -208,10 +210,12 @@ const anthropicAdapter = {
   },
 
   send(agent, ctx, hooks = {}) {
-    return agent._createWithReasoningFallback((opts) => agent.client.messages.create(opts), ctx.requestOptions, hooks.onNotice, ctx.budget);
+    return agent._createWithReasoningFallback(
+      opts => requestAnthropic(agent.client.messages, opts), ctx.requestOptions, hooks.onNotice, ctx.budget);
   },
 
-  async consume(agent, resp, ctx, hooks) {
+  async consume(agent, raw, ctx, hooks) {
+    const resp = await readAnthropicMessage(raw, ctx.reqSig.signal, ctx.reqSig.touch);
     const toolUses = [];
     let textOut = '';
     let hadThinking = false;

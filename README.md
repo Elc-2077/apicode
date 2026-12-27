@@ -1,10 +1,12 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.9** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.10** · [English](README.en.md)
 
-## v1.25.9
+## v1.25.10
 
-[下载 VS Code 扩展](https://github.com/Elc-2077/apicode/releases/download/v1.25.9/apicode-selection-1.25.9.vsix)。拖动滑杆选择轻度到 Ultra，点击 ∞ 切换到 Persistent，点击左上角电源图标关闭思考。点击 `/mod` 或底部的运行模式可以切换逐项确认、自动执行和计划模式。
+修复 Claude 在默认大输出上限下，SDK 拒绝发送请求的问题。长回复和上下文压缩改用流式请求，保留原有输出上限。已安装 1.25.9 侧栏的用户可直接运行 `npm update -g api-code-cli`，重新加载 VS Code 窗口后生效。
+
+[下载 VS Code 扩展](https://github.com/Elc-2077/apicode/releases/download/v1.25.10/apicode-selection-1.25.10.vsix)。拖动滑杆选择轻度到 Ultra，点击 ∞ 切换到 Persistent，点击左上角电源图标关闭思考。点击 `/mod` 或底部的运行模式可以切换逐项确认、自动执行和计划模式。
 
 终端和侧栏都支持 `/think ultra`、`/think persistent`，非交互模式可用 `--think persistent`。原来的 1 到 5 编号不变，6 是 Ultra，7 是 Persistent。高档位可能消耗更多额度。
 

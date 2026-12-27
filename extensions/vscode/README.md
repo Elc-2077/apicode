@@ -4,7 +4,7 @@
 
 ## 打开对话
 
-1. 安装 VS Code 1.85 或更高版本和 Apicode CLI 1.25.9（终端运行 `npm install -g api-code-cli`）。首次使用请运行 `apicode`，配置 API 并选择模型。
+1. 安装 VS Code 1.85 或更高版本和 Apicode CLI 1.25.10（终端运行 `npm install -g api-code-cli`）。首次使用请运行 `apicode`，配置 API 并选择模型。
 2. 在扩展视图的「… → 从 VSIX 安装」中选择本次构建的 VSIX。已安装旧版时，请在更新后运行「开发人员: 重新加载窗口」。本扩展只在受信任的工作区中运行。
 3. 点击活动栏中的 Apicode 对话气泡，或按 **Ctrl+Alt+J**（macOS 用 **Cmd+Alt+J**）。也可在命令面板中运行「Apicode: 打开对话」。用 VS Code 的「移动视图」可把对话拖到右侧辅助侧边栏。
 4. 在底部输入问题。**Enter** 发送，**Shift+Enter** 换行，**Esc** 停止。可以在生成回复时先写下一条消息。停止不会撤销已执行的操作。
