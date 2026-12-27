@@ -202,7 +202,6 @@
     if (!hasFiles(e.dataTransfer)) return;
     e.preventDefault();void addFiles(e.dataTransfer);
   });
-  el('syncAuto').onclick=()=>controls.command('/mod auto');
   const topMenu=bindTopMenu({el,node,post});
   const effects=bindEffects(el);
   for (const key of ['folder','new','attach','retry','settings','terminal','dismiss']) el(key).onclick=()=>post(key);
@@ -422,11 +421,10 @@
     el('mode').querySelector('span').textContent=state.folder?mode[0]:'仅对话';
     if (el('mode').firstElementChild.dataset.icon!==mode[2]) paint(el('mode').firstElementChild,mode[2]);
     el('mode').dataset.mode=state.mode;
-    el('syncAuto').hidden=!state.autoPending || state.busy || !state.ready;
-    el('mode').title='点击切换运行模式 · '+mode[1]+' (/mod)';
+    el('mode').title='侧栏运行模式 · '+mode[1]+' (/mod)，独立于终端';
     el('mode').setAttribute('aria-label','切换运行模式 (/mod) · '+mode[0]);
     el('effort').querySelector('span').textContent=effortNames[effort] || effort;
-    el('effort').title='思考强度 · '+effort+' (/think)';
+    el('effort').title='侧栏思考强度 · '+effort+' (/think)，独立于终端';
     el('effort').setAttribute('aria-label',el('effort').title);
     el('effort').dataset.effort=effort;
     el('style').querySelector('span').textContent=({code:'代码风格',neko:'猫娘风格'})[style] || style;

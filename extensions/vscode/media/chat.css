@@ -114,7 +114,6 @@ footer { color:var(--sub);font-size:.91em;justify-content:space-between;flex:non
 .chip img {width:20px;height:20px;object-fit:cover;border-radius:3px;flex:none}
 .chip small,#reading {font-size:.93em;color:var(--sub)}
 .compose.dropping {outline:2px dashed var(--vscode-focusBorder);outline-offset:-3px}
-#syncAuto {white-space:normal;color:var(--vscode-editorWarning-foreground,#ce8941);font-size:.92em;line-height:1.35}
 .attached { justify-content:flex-end;margin-bottom:4px }
 .turn { padding:16px 0 9px;min-width:0 }
 .user { display:block;background:var(--soft);width:fit-content;max-width:94%;margin-left:auto;padding:8px 11px;border-radius:11px 11px 3px 11px;white-space:pre-wrap;word-break:break-word }

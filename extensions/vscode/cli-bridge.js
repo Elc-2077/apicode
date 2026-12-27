@@ -78,15 +78,29 @@ function createBridge({source, root, project, clean, prompt, saved}) {
     if (currentMode==='plan' && (protectedCommands.includes(cmd) || reload || remember)) {
       warn('当前是计划模式，切换到 /mod default 后再执行此操作。');return finish();
     }
+    // 共享 CLI 的选项定义，但不要调用会写 config.json 的终端动作。
+    if (cmd==='/think') {
+      const number=/^\d+$/.test(arg);
+      const choice=!arg ? await pick(levels,'思考强度',engine.getReasoningEffort(),'effort')
+        : number ? levels[Number(arg)-1] : levels.find(x=>x.id===arg.toLowerCase());
+      if (!choice) {
+        if (arg) warn((number?'编号超出范围，可选：1-'+levels.length:'未知思考强度，可选：')+'（'+levels.map(x=>x.id).join(' / ')+'）');
+        return finish();
+      }
+      engine.setReasoningEffort(choice.id);
+      result.effort=choice.id;
+      print('侧栏思考强度已设为 '+choice.id+' · '+choice.desc);
+      return finish();
+    }
     if (cmd==='/mod') {
       if (!project) {warn('未打开文件夹时只能对话。');return finish();}
       const choice=arg ? modes.find((m,i)=>m.id===arg.toLowerCase() || String(i+1)===arg)
         : await pick(modes,'运行模式',currentMode,'mode');
       if (!choice) {if(arg) warn('可选模式：default / auto / plan');return finish();}
       if (choice.id==='auto' && !await consent('开启自动模式？',
-        '本次对话将自动允许写文件、运行命令和测试。命令可能影响工作区外的文件。此偏好也会同步到 CLI。新建或恢复侧栏对话仍需确认。')) return finish();
+        '本次对话将自动允许写文件、运行命令和测试。命令可能影响工作区外的文件。只对当前侧栏对话生效，不改变终端设置。')) return finish();
       result.mode={default:'agent',plan:'read',auto:'auto'}[choice.id];
-      source('cli/actions').applyModeChoice(choice.id,engine,{showError:warn,showInfo(){}},config);
+      engine.setMode(choice.id==='plan'?'plan':'default');
       print('运行模式已设为 '+choice.id);
       return finish();
     }
@@ -136,10 +150,6 @@ function createBridge({source, root, project, clean, prompt, saved}) {
     const actions=source('cli/actions');
     const hooks={
       report:r=>cli.reportDockSkillQueue(r,ui),
-      async pickThink(){
-        const x=await pick(levels,'思考强度',engine.getReasoningEffort(),'effort');
-        if (x) actions.applyReasoningChoice(x.id,engine,ui,config);
-      },
       async pickStyle(){
         const x=await pick(styles.map(s=>({...s,label:[s.tag,s.name].filter(Boolean).join(' '),desc:s.summary})),
           '表达风格',engine.getStyle(),'style');

@@ -54,7 +54,7 @@ function saveConfig(config) {
   }
 }
 
-// 终端和侧栏可能同时落盘。先独占临时文件，再读取最新配置并原子替换。
+// 多个终端可能同时落盘。先独占临时文件，再读取最新配置并原子替换。
 function saveChatPreference(key, value) {
   if (!['mode','reasoningEffort','style'].includes(key)) throw Error('无效的对话设置');
   ensureConfigDir();

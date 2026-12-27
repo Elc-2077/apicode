@@ -866,14 +866,12 @@ class REPLDockUI {
   setReasoningEffort(level) {
     this.reasoningEffort = normalizeReasoningEffort(level);
     this.config.reasoningEffort = this.reasoningEffort;
-    if (this.effortState?.kind === 'effort') this._jumpEffort(this.effortState.items.findIndex(x => x.id === this.reasoningEffort));
     this._dirty = true;
   }
 
   setMode(mode) {
     this.mode = normalizeMode(mode);
     this.config.mode = this.mode;
-    if (this.effortState?.kind === 'mode') this._jumpEffort(this.effortState.items.findIndex(x => x.id === this.mode));
     this._dirty = true;
   }
 

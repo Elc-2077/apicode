@@ -125,9 +125,11 @@ async function run() {
     const config=()=>JSON.parse(fs.readFileSync(configFile,'utf8'));
     const sameSession=state().id;
     fs.writeFileSync(configFile,JSON.stringify({...config(),mode:'plan',reasoningEffort:'high'}));
-    await waitFor(()=>state().mode==='read' && state().preferences.effort==='high','未同步 CLI 设置');
+    await pause(650);
+    assert.equal(state().mode,'agent');
+    assert.equal(state().preferences.effort,'off');
     assert.equal(state().id,sameSession);
-    result.checks.push('live-preferences');
+    result.checks.push('independent-preferences');
     await act('command',{text:'/model'});
     await waitFor(()=>state().prompt?.menu==='model','获取模型列表超时');
     assert.deepEqual(state().prompt.items.map(x=>x.label),['provider-only']);
@@ -153,9 +155,9 @@ async function run() {
       await act('answer',{qid:state().prompt.qid,answer:index});
       await waitFor(()=>!state().busy,'切换模式超时');
       assert.equal(state().mode,mode);
-      assert.equal(config().mode,mode==='read'?'plan':'default');
+      assert.equal(config().mode,'plan');
     }
-    assert.equal(config().reasoningEffort,'medium');
+    assert.equal(config().reasoningEffort,'high');
     result.checks.push('effort-ultra','effort-persistent','mode-plan','mode-default');
     assert.equal(state().turns.length,0);
     result.checks.push('provider-models','cancel-model','effort-xhigh','quiet-controls');
@@ -194,11 +196,16 @@ async function run() {
     assert.notEqual(state().id,id);
     assert.equal(state().turns.length,0);
     await waitFor(()=>state().ready,'新对话未连接');
+    assert.equal(state().preferences.effort,'medium');
+    assert.equal(state().mode,'read');
+    assert.equal(config().reasoningEffort,'high');
+    result.checks.push('new-chat-independent');
     assert.equal(doc.getText(),expected.replace('200;','1200;'));
     result.checks.push('webview-ready','attach-selection','read-only','stream','follow-up','history','cancel','new-chat');
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await act('mode',{value:'agent'});
     await waitFor(()=>!state().busy && state().mode==='agent','未恢复逐项确认');
+    assert.equal(config().mode,'plan');
     await act('send',{text:'添加示例'});
     await waitFor(()=>state().prompt?.kind==='confirm','缺少写入预览');
     const {qid,change}=state().prompt;

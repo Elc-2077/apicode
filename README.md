@@ -1,10 +1,12 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.12** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.13** · [English](README.en.md)
 
-## v1.25.12
+## v1.25.13
 
-CLI 和 VS Code 侧栏共用 `/think` 和 `/mod`。两端都更新到 1.25.12 后，重新启动 CLI 并重新加载 VS Code 窗口。之后切换设置无需新建对话。运行中的任务沿用原设置，下一轮使用新设置。侧栏首次启用自动执行仍需确认。
+CLI 和 VS Code 侧栏分别保存 `/think` 和 `/mod`。例如，终端可以使用 Persistent 和计划模式，侧栏同时使用轻度思考和逐项确认。新建对话、重启或切换模型不会从另一端导入这两项设置。
+
+请安装 [1.25.13 侧栏插件](https://github.com/Elc-2077/apicode/releases/download/v1.25.13/apicode-selection-1.25.13.vsix) 并重新加载 VS Code 窗口。插件首次使用默认关闭思考、逐项确认。终端保留已有设置，可用 `/think` 和 `/mod` 调整。
 
 侧栏输入框支持粘贴或拖入图片、PDF 和 UTF-8 文本文件。点击顶部服务商名称切换 API，点击时钟搜索历史对话。字标、输入框扫光和忙碌指示符沿用 CLI 效果。详见[侧栏说明](extensions/vscode/README.md)。
 

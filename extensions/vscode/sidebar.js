@@ -7,6 +7,7 @@ const { resolveCli } = require('./cli');
 const {fromBytes,maxFiles,maxFileBytes,maxMediaBytes} = require('./attachments');
 
 const historyKey = 'apicode.chat.history.v1';
+const settingsKey = 'apicode.chat.preferences.v1';
 function registerChat(context, vscode, showDiff) {
   const {workspace,window,commands,Uri} = vscode;
   const use = value => { context.subscriptions.push(value); return value; };
@@ -70,6 +71,9 @@ function registerChat(context, vscode, showDiff) {
       session = new ChatSession({
         root:folders().find(f=>f.uri.fsPath===root)?.uri.fsPath || folders()[0]?.uri.fsPath || '',
         empty,setting,dirty,change:update,store:save,
+        settings:context.globalState.get(settingsKey),
+        saveSettings:settings=>void context.globalState.update(settingsKey,settings)
+          .then(undefined,()=>window.showWarningMessage('未能保存侧栏偏好，本次对话仍然生效。')),
         draft:text=>post({type:'draft',text,replace:true}),
         flash:text=>post({type:'flash',session:session.id,text}),
         rememberRule,hasRule:key=>rules().includes(key)

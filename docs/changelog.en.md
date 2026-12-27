@@ -1,3 +1,8 @@
+## v1.25.13
+
+- The CLI and VS Code sidebar store reasoning effort and mode independently. Neither side updates the other's preferences.
+- New chats, reconnects and model switches retain sidebar settings. Automatic approval remains session-only and restored history starts read-only.
+
 ## v1.25.12
 
 - Open CLI and VS Code sessions share reasoning and mode changes between turns. The sidebar still asks before enabling automatic execution.

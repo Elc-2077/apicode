@@ -10,7 +10,7 @@ const read = ['read_file', 'list_dir', 'glob', 'grep'];
 const write = ['write_file', 'edit_file', 'create_dir', 'run_tests', 'run_build', 'run_shell'];
 const scan = ['list_dir', 'glob', 'grep'];
 const source = file => require(path.join(cli, 'src', file));
-let client, running, pending, saved, bridge, preferences, apiKeys = [];
+let client, running, pending, saved, bridge, apiKeys = [];
 function send(data) {
   if (process.connected) process.send(data, () => {});
 }
@@ -24,7 +24,9 @@ function profile(name) {
 function configure() {
   if (require(path.join(cli, 'package.json')).name !== 'api-code-cli' ||
       typeof source('sdk').createClient !== 'function') throw Error('CLI');
-  saved = source('config').loadConfig();
+  // 只复用 CLI 的 API、模型和通用选项。侧栏的运行模式与思考强度由扩展单独管理。
+  saved = {...source('config').loadConfig(),mode:'default',
+    reasoningEffort:source('reasoning').normalizeReasoningEffort(process.argv[4] || 'off')};
   const apis = Array.isArray(saved.apis) ? saved.apis.filter(a => a?.name && a.baseUrl) : [];
   saved.apis = apis;
   apiKeys = apis.map(api => api.apiKey).filter(Boolean);
@@ -35,18 +37,6 @@ function configure() {
       a.selectedModel || a.model || ''
   }));
   bridge=require('./cli-bridge').createBridge({source,root,project,clean,prompt,saved});
-  saved.mode=source('modes').normalizeMode(saved.mode);
-  // 旧 CLI 仍能打开侧栏。新版与终端共用监听器，仅在两轮之间更新引擎。
-  if (fs.existsSync(path.join(cli,'src/cli/preferences.js'))) {
-    preferences=source('cli/preferences').watchPreferences(saved,({mode,effort})=>{
-      if (mode) saved.mode=mode;
-      if (effort) {
-        saved.reasoningEffort=effort;
-        client?.engine.setReasoningEffort(effort);
-      }
-      send({type:'preferences',mode,effort});
-    },()=>!!running && !['mode','effort'].includes(pending?.menu));
-  }
   const wordmark=source('wordmark'), {SPINNER,PAL}=source('tui/dock-renderer');
   // 仅传一次 CLI 字形、色环和忙碌帧，动画时钟在网页内运行。
   const effects={rows:wordmark.plainBigRows('APICODE'),spinner:SPINNER,
@@ -54,7 +44,7 @@ function configure() {
     accent:PAL.accent, idle:PAL.accent2, busy:PAL.cyan,
     animate:process.env.APICODE_NO_ANIM!=='1' && !process.env.NO_COLOR};
   send({type:'config',profiles,effects,current:current?.name || '',commands:bridge.commands,
-    preferences:bridge.status(),mode:saved.mode,vim:!!saved.vim});
+    preferences:bridge.status(),vim:!!saved.vim});
 }
 
 async function create(m) {
@@ -108,7 +98,7 @@ function prompt(job, detail) {
   if (job.controller.signal.aborted || pending) return Promise.resolve(null);
   return new Promise(resolve => {
     const qid = randomUUID();
-    pending = {qid, resolve, menu:detail.menu};
+    pending = {qid, resolve};
     send({type:'prompt', id:job.id, qid, ...detail});
   });
 }
@@ -195,12 +185,6 @@ function recovery() {
   return (client?.engine.agent.taskState?.uncertain || []).map(({name,key,at})=>({name,key,at}));
 }
 async function turn(m) {
-  preferences?.refresh();
-  // 接收消息和配置变动可能同时发生，使用最新的计划模式，绝不从磁盘授予免确认权限。
-  if (m.sharedMode!==saved.mode) {
-    if (saved.mode==='plan') m.mode='read';
-    else if (saved.mode==='default' || m.mode==='auto') m.mode='agent';
-  }
   const job = running = {id:m.id,api:m.api,mode:project && ['agent','auto'].includes(m.mode) ? m.mode : 'read',
     controller:new AbortController(),inbox:new (source('turn-inbox').TurnInbox)()};
   const post = (type, extra) => {
@@ -278,7 +262,6 @@ async function turn(m) {
     pending?.resolve(null);
     pending = undefined;
     running = undefined;
-    preferences?.refresh();
     if (job.controller.signal.aborted) send({type:'cancelled',id:m.id});
   }
 }
@@ -307,6 +290,6 @@ process.on('message', m => {
     bridge.models(m.api).then(models=>send({type:'models',id:m.id,models}));
   }
 });
-process.on('disconnect', () => { preferences?.close(); abort(); client?.close(); process.exit(0); });
+process.on('disconnect', () => { abort(); client?.close(); process.exit(0); });
 try { configure(); }
 catch { send({type:'setup',text:'无法加载 Apicode SDK，请确认用户设置中的 CLI 路径并安装 api-code-cli 1.25.9 或更高版本。'}); }

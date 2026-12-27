@@ -35,6 +35,15 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.13',
+    title: '终端与侧栏独立设置',
+    items: [
+      { tag: '独立', text: 'CLI 和 VS Code 侧栏分别保存 /think 和 /mod，互不影响' },
+      { tag: '升级', text: '安装 1.25.13 的 VSIX 并重新加载窗口，侧栏不再沿用终端偏好' },
+      { tag: '权限', text: '侧栏自动执行只对当前对话生效，恢复历史默认只读' }
+    ]
+  },
+  {
     version: '1.25.12',
     title: '侧栏文件粘贴与双向同步',
     items: [

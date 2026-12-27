@@ -73,12 +73,13 @@ async function session(t, options={}) {
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({
     apis:[{name:'mock',type:'openai',apiKey:'PRIVATE_MARKER_1234',model:'first',
       baseUrl:'http://127.0.0.1:'+server.address().port+'/v1'}],
-    mode:'auto',allowOutsideProject:true,permissions:{allow:['*']},acceptanceGate:false,
+    mode:'auto',reasoningEffort:options.cliEffort,allowOutsideProject:true,permissions:{allow:['*']},acceptanceGate:false,
     lastApi:'mock',lastModel:'first',autoMemory:true, retry:{retries:0}
   }));
   let sawPartial=false, s;
   s = new ChatSession({
     root:options.empty?'':project,empty:base,setting:()=>cli,dirty:()=>!!options.dirty,
+    settings:options.settings,saveSettings:options.saveSettings,
     change(){if (s?.active?.answer==='回复')sawPartial=true;},
     store(record){if (record)history.push(record);}
   });
@@ -452,63 +453,78 @@ test('两个进程同时写不同偏好不丢值，配置损坏时保留原文�
   assert.deepEqual(fs.readdirSync(home),['config.json']);
 });
 
-test('同一对话中两端双向刷新 /mod 和 /think，打开的菜单、实际请求和工具权限同步',async t=>{
-  const {s,run,done,calls}=await session(t);
-  const {loadConfig}=require('../src/config');
+test('CLI 与侧栏各自保存 /mod 和 /think，切换、重连、新建和重启均不串用',async t=>{
+  let stored;
+  const {s,run,done,calls}=await session(t,{cliEffort:'persistent',saveSettings:v=>{stored={...v};}});
+  const {loadConfig,configPath}=require('../src/config');
   const {handleFixedCommand}=require('../src/cli/commands');
   const config={...loadConfig(),...loadConfig().apis[0]};
   const engine=new (require('../src/repl-agent-engine'))(config);
   const ui=new (require('../src/repl-dock-ui'))(config);
   ui.showInfo=()=>{};
   ui.showError=msg=>assert.fail(msg);
-  const sync=require('../src/cli/preferences').syncTerminal(engine,ui,config);
-  t.after(()=>sync.close());
   const terminal=text=>handleFixedCommand(text,engine,ui,config);
-  const id=s.id, worker=s.worker;
-  assert.equal(s.state().autoPending,true);
-  await run('保留这一轮');
+  const raw=()=>fs.readFileSync(configPath(),'utf8');
+  const before=raw();
+  assert.equal(s.preferences.effort,'off');
+  assert.equal(s.mode,'agent');
+  await run('首次对话');
+  assert.equal(calls[0].reasoning_effort,undefined);
+  assert(calls[0].tools.some(t=>t.function.name==='write_file'));
+  await run('/reasoning 2');
+  await run('/mode plan');
+  assert.deepEqual(stored,{mode:'read',effort:'low'});
+  assert.equal(raw(),before);
+  assert.equal(engine.getMode(),'auto');
+  assert.equal(engine.getReasoningEffort(),'persistent');
   s.send('/think',true);
   await wait(()=>s.prompt?.menu==='effort');
-  await terminal('/think persistent');
-  await terminal('/mod plan');
-  await wait(()=>s.preferences.effort==='persistent' && s.mode==='read' && s.prompt.current===6);
-  s.answer(s.prompt.qid,null);
-  await done();
-  await run('只读查看');
-  assert.equal(calls.at(-1).reasoning_effort,'max');
-  assert(!calls.at(-1).tools.some(t=>t.function.name==='write_file'));
-  assert.match(JSON.stringify(calls.at(-1).messages),/保留这一轮/);
-  await run('/mod default');
-  await run('/think medium');
-  await wait(()=>ui.mode==='default' && ui.reasoningEffort==='medium');
-  assert.equal(engine.agent.mode,'default');
-  assert.equal(engine.agent.reasoningEffort,'medium');
-  assert.equal(loadConfig().mode,'default');
-  assert.equal(loadConfig().reasoningEffort,'medium');
-  s.send('/mod',true);
-  await wait(()=>s.prompt?.menu==='mode');
-  await terminal('/mod plan');
-  await wait(()=>s.prompt.current===2);
-  s.answer(s.prompt.qid,null);
-  await done();
+  await terminal('/think ultra');
   await terminal('/mod default');
-  await terminal('/think low');
-  await run('立即发送');
+  await pause(600);
+  assert.equal(s.prompt.current,1);
+  assert.equal(s.mode,'read');
+  s.answer(s.prompt.qid,null);await done();
+  const after=raw();
+  await run('计划模式');
   assert.equal(calls.at(-1).reasoning_effort,'low');
-  assert(calls.at(-1).tools.some(t=>t.function.name==='write_file'));
-  s.send('write');
-  await wait(()=>s.prompt?.kind==='confirm');
-  await terminal('/mod auto');
-  await terminal('/think high');
-  await pause(650);
-  assert.equal(s.prompt.kind,'confirm');
-  assert.equal(s.mode,'agent');
-  s.answer(s.prompt.qid,false);
-  await done();
-  await wait(()=>s.preferences.effort==='high' && s.state().autoPending);
-  assert.equal(s.mode,'agent');
-  assert.equal(s.id,id);
-  assert.equal(s.worker,worker);
+  assert(!calls.at(-1).tools.some(t=>t.function.name==='write_file'));
+  s.select('mock','second');await wait(()=>s.ready);
+  assert.equal(s.preferences.effort,'low');
+  assert.equal(s.mode,'read');
+  s.reset(s.root);await wait(()=>s.ready);
+  assert.equal(s.preferences.effort,'low');
+  assert.equal(s.mode,'read');
+  await run('新对话');
+  assert.equal(calls.at(-1).reasoning_effort,'low');
+  assert(!calls.at(-1).tools.some(t=>t.function.name==='write_file'));
+  s.send('/mod',true);await wait(()=>s.prompt?.menu==='mode');
+  assert.equal(s.prompt.current,2);
+  s.answer(s.prompt.qid,0);await done();
+  s.send('/think',true);await wait(()=>s.prompt?.menu==='effort');
+  s.answer(s.prompt.qid,3);await done();
+  assert.deepEqual(stored,{mode:'agent',effort:'high'});
+  assert.equal(raw(),after);
+  await terminal('/mod plan');
+  await terminal('/think off');
+  const terminalOnly=raw();
+  const restarted=new ChatSession({...s.options,settings:stored});
+  try {
+    await wait(()=>restarted.ready);
+    assert.equal(restarted.mode,'agent');
+    assert.equal(restarted.preferences.effort,'high');
+    restarted.send('重启后');
+    await wait(()=>!restarted.active);
+    assert.equal(calls.at(-1).reasoning_effort,'high');
+    assert(calls.at(-1).tools.some(t=>t.function.name==='write_file'));
+    restarted.send('/mod auto');await wait(()=>restarted.prompt?.kind==='action');
+    restarted.answer(restarted.prompt.qid,true);await wait(()=>!restarted.active);
+    assert.equal(restarted.mode,'auto');
+    assert.equal(stored.mode,'agent');
+    assert.equal(raw(),terminalOnly);
+    assert.equal(loadConfig().mode,'plan');
+    assert.equal(loadConfig().reasoningEffort,'off');
+  } finally {restarted.dispose();}
 });
 
 test('图片、PDF 和文字粘贴到同一轮，模型收到原生内容块，历史中不留附件',async t=>{

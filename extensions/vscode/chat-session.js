@@ -8,11 +8,11 @@ const {mergeAttachments} = require('./attachments');
 const makeId = () => randomUUID();
 const clipped = (s, n) => String(s || '').slice(0,n);
 
-function launch(setting, cwd, project) {
+function launch(setting, cwd, project, effort) {
   const cli = resolveCli(setting);
   const env = {...process.env, ELECTRON_RUN_AS_NODE:'1', APICODE_NO_AUTO_UPDATE:'1'};
   for (const key of ['NODE_OPTIONS','NODE_PATH','VSCODE_IPC_HOOK_CLI','VSCODE_INSPECTOR_OPTIONS']) delete env[key];
-  return fork(path.join(__dirname,'chat-worker.js'),[cli,project?'project':'empty'],{
+  return fork(path.join(__dirname,'chat-worker.js'),[cli,project?'project':'empty',effort],{
     cwd, env, execArgv:[], windowsHide:true, stdio:['ignore','ignore','ignore','ipc']
   });
 }
@@ -45,7 +45,10 @@ function archive(session) {
 class ChatSession {
   constructor(options) {
     this.options = options;
-    this.mode = 'agent';
+    this.settings={
+      effort:typeof options.settings?.effort==='string' ? options.settings.effort : 'off',
+      mode:options.settings?.mode==='read'?'read':'agent'
+    };
     this.reset(options.root || '');
   }
   reset(root, record) {
@@ -57,9 +60,8 @@ class ChatSession {
     this.queue=[];this.steering=[];this.paused=false;
     this.pendingEffort='';
     this.operations=[];this.recovery=[];
-    this.preferences={};
-    this.sharedMode=null;
-    this.mode='agent';
+    this.preferences={effort:this.settings.effort};
+    this.mode=this.settings.mode;
     this.root = root;
     this.turns = record?.turns.slice() || [];
     this.attachments = [];
@@ -79,7 +81,7 @@ class ChatSession {
     this.ready = false;
     this.profiles = [];
     try {
-      const w = this.worker = launch(this.options.setting(),this.root || this.options.empty,!!this.root);
+      const w = this.worker = launch(this.options.setting(),this.root || this.options.empty,!!this.root,this.settings.effort);
       const disconnected = () => {
         if (this.worker !== w) return;
         this.shutdown();
@@ -136,7 +138,6 @@ class ChatSession {
   state() {
     return {id:this.id,ready:this.ready,busy:!!this.active,setup:this.setup,error:this.error,
       api:this.api || '',model:this.model || '',mode:this.root ? this.mode : 'read',
-      autoPending:!!this.root && this.sharedMode==='auto' && this.mode!=='auto',
       folder:this.root ? path.basename(this.root) || this.root : '',
       attachments:this.attachments.map(({id,label,preview,dimensions})=>({id,label,preview,dimensions})), turns:this.turns,
       commands:this.commands || [],vim:this.vim,preferences:this.preferences,
@@ -270,7 +271,7 @@ class ChatSession {
   }
   start(text,files,command,edit=false) {
     const id=makeId();
-    const data={type:'run',id,mode:this.root?this.mode:'read',sharedMode:this.sharedMode,api:this.api,model:this.model,command,edit,
+    const data={type:'run',id,mode:this.root?this.mode:'read',api:this.api,model:this.model,command,edit,
       text,files:files.map(({label,language,content,mime})=>({file:label,language,content,mime})),
       history:this.replay ? historyOf(this.turns) : [],recovery:this.recovery};
     if (!this.post(data)) {this.error='连接已中断，请重新连接。';this.notify();return false;}
@@ -350,34 +351,9 @@ class ChatSession {
     if (pendingEffort && status==='done' && !this.disposed) this.send(pendingEffort,true);
     this.notify();
   }
-  syncMode(mode) {
-    if (!mode || mode===this.sharedMode) return;
-    // 恢复历史时先保持只读。另一个窗口开启 auto 不能替本工作区授权。
-    const restored=this.sharedMode===null && this.mode==='read';
-    this.sharedMode=mode;
-    if (!this.root || restored || mode==='plan') this.mode='read';
-    else if (mode==='default') this.mode='agent';
-  }
   event(m) {
-    if (m.type==='preferences') {
-      const oldMode=this.mode,oldEffort=this.preferences.effort;
-      this.syncMode(m.mode);
-      if (m.effort) this.preferences.effort=m.effort;
-      const changes=[];
-      if (this.mode!==oldMode) changes.push(this.mode==='read'?'计划模式':'逐项确认');
-      if (m.effort && oldEffort!==m.effort) changes.push(m.effort);
-      if (changes.length) this.options.flash?.('已同步 · '+changes.join(' · '));
-      const p=this.prompt;
-      if (p?.menu==='mode' || p?.menu==='effort') {
-        const value=p.menu==='mode' ? ({agent:'default',read:'plan',auto:'auto'})[this.mode] : this.preferences.effort;
-        p.current=p.items.findIndex(x=>x.label===value);
-      }
-      this.notify();
-      return;
-    }
     if (m.type==='setup' || m.type==='config') {
       clearTimeout(this.startTimer);
-      this.syncMode(m.mode);
       this.effects=m.effects;
       this.profiles=m.profiles || [];
       this.preferences=m.preferences || {};
@@ -412,9 +388,14 @@ class ChatSession {
             '/mod':({read:'已切换到计划模式',auto:'已开启自动执行',agent:'已切换到逐项确认'})[m.mode]})[t.control];
           if (label) {this.options.flash?.(label);t.answer='';}
         }
-        if (m.mode) {
-          this.mode=m.mode;
-          if (!m.failed) this.sharedMode=({agent:'default',read:'plan',auto:'auto'})[m.mode];
+        if (!m.failed && (m.mode || m.effort)) {
+          if (m.mode) this.mode=m.mode;
+          // 自动执行的授权不持久化。恢复历史的临时只读状态也不覆盖新对话的首选模式。
+          this.settings={
+            effort:m.effort || this.settings.effort,
+            mode:m.mode ? (m.mode==='read'?'read':'agent') : this.settings.mode
+          };
+          this.options.saveSettings?.(this.settings);
         }
         if (m.model) this.model=m.model;
         if (m.fork) this.recordId=makeId();
