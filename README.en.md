@@ -1,14 +1,12 @@
 # api-code-cli
 
-**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.11** · [中文](README.md)
+**AI coding assistant CLI** — a Claude Code–style terminal agent: read/write files, search code, run commands, with OpenAI / Anthropic / DeepSeek and more. Current version **v1.25.12** · [中文](README.md)
 
-## New in 1.25.11
+## New in 1.25.12
 
-The first launch after updating highlights the missing notes from 1.25.7 through 1.25.10. Type `/whats-new` in chat or run `apicode whats-new` in a terminal for the last five releases. Run `apicode whats-new 1.25.9` for one release. The notes work offline without a configured model.
+Install both 1.25.12 packages, restart the CLI and reload the VS Code window once. Open sessions then share `/think` and `/mod` without starting another chat. Active tasks keep their current settings until the next turn. Auto mode requires confirmation in each sidebar chat.
 
-To update a global install, run `npm update -g api-code-cli`. Users of the 1.25.9 or 1.25.10 sidebar can keep the extension and reload the VS Code window after updating the CLI.
-
-[Download the VS Code extension](https://github.com/Elc-2077/apicode/releases/download/v1.25.11/apicode-selection-1.25.11.vsix). Drag the slider from Low to Ultra or select ∞ for Persistent. The power button turns reasoning off. Choose a mode with `/mod` or the mode button.
+Paste or drop images, PDFs and UTF-8 text files into the sidebar. Search history or switch providers from the top bar. The sidebar uses the terminal wordmark, animated input border and progress spinner. Run `apicode whats-new` to read recent changes offline.
 
 Use `/think ultra` or `/think persistent` in the terminal or sidebar. The non-interactive CLI also accepts `--think persistent`. Both levels request max effort where supported. Chat and Responses can fall back to xhigh and high. Anthropic uses adaptive thinking with a bounded budget for older endpoints. Fallbacks are reported and keep the same model.
 

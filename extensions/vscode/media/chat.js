@@ -5,6 +5,7 @@
   const input=el('input'), thread=el('thread'), send=el('send');
   let state, sending=false, sticky=true, activeQuestion='', filesKey='';
   const turns=new Map();
+  let reading=0, sendAfterRead=null;
   const flash=node('div','flash');
   flash.setAttribute('role','status');
   flash.hidden=true;
@@ -108,7 +109,7 @@
   }
   function updateSend() {
     const busy=!!state?.busy && state?.prompt?.kind!=='pick';
-    send.disabled=!!state?.prompt || !busy && (!input.value.trim() || sending || !state?.ready || !state.model);
+    send.disabled=!!state?.prompt || !busy && (!input.value.trim() || sending || !!reading || !state?.ready || !state.model);
     if (busy!==send.classList.contains('busy')) {
       send.classList.toggle('busy',busy);
       send.setAttribute('aria-label',busy?'停止':'发送');
@@ -127,13 +128,84 @@
   }
   function submit() {
     if (!input.value.trim() || sending || !state?.ready || state.command || state.prompt) return;
+    if (reading) {sendAfterRead=input.value;return;}
     controls.hide();
     sending=true;sticky=true;updateSend();
     post('send',{text:input.value});
   }
   const controls=bindComposer({el,node,icon,post,draft,submit,getState:()=>state,resize,updateSend});
-  el('api').onclick=()=>controls.command('/api');
-  for (const key of ['folder','history','new','attach','retry','settings','terminal','dismiss']) el(key).onclick=()=>post(key);
+  const compose=input.closest('.compose');
+  function received(ok) {
+    if (!ok) sendAfterRead=null;
+    reading=Math.max(0,reading-1);
+    el('reading').hidden=!reading;
+    updateSend();
+    if (!reading && sendAfterRead!==null) {
+      const text=sendAfterRead;
+      sendAfterRead=null;
+      if (text===input.value) submit();
+    }
+  }
+  async function readFile(file) {
+    const item={name:file.name,bytes:await file.arrayBuffer()};
+    if (/^image\/(png|jpeg|gif|webp)$/i.test(file.type)) {
+      let bitmap;
+      try {
+        bitmap=await createImageBitmap(file);
+        item.width=bitmap.width;item.height=bitmap.height;
+        const canvas=node('canvas');
+        const scale=Math.min(1,42/Math.max(bitmap.width,bitmap.height));
+        canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+        canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+        canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+        item.preview=canvas.toDataURL('image/png');
+      } catch { /* 缩略图失败不影响宿主校验原文件。 */ }
+      finally { bitmap?.close(); }
+    }
+    return item;
+  }
+  async function addFiles(transfer) {
+    const files=Array.from(transfer.files || []);
+    if (!files.length) for (const item of transfer.items || []) {
+      if (item.kind==='file') files.push(item.getAsFile());
+    }
+    const session=state?.id;
+    if (!session) return;
+    reading++;el('reading').hidden=false;updateSend();input.focus();
+    try {
+      if (!files.length || files.some(f=>!f)) throw Error('未读到文件，请用 + 选择。');
+      if (files.length>6 || files.some(f=>f.size>5*1024*1024)) throw Error('最多附加 6 项，每项不超过 5 MiB。');
+      const items=[];
+      for (const file of files) items.push(await readFile(file));
+      if (state?.id===session) post('pasteFiles',{files:items});
+    } catch (err) {
+      if (state?.id!==session) return;
+      received(false);
+      clearTimeout(flashTimer);
+      flash.textContent=err.message || '无法读取附件，请用 + 选择。';
+      flash.hidden=false;
+      flashTimer=setTimeout(()=>{flash.hidden=true;},3500);
+    }
+  }
+  const hasFiles=data=>data && (data.files?.length || Array.from(data.types || []).includes('Files'));
+  input.addEventListener('paste',e=>{
+    if (!hasFiles(e.clipboardData)) return;
+    e.preventDefault();void addFiles(e.clipboardData);
+  });
+  compose.addEventListener('dragover',e=>{
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();e.dataTransfer.dropEffect='copy';compose.classList.add('dropping');
+  });
+  compose.addEventListener('dragleave',e=>{if (!compose.contains(e.relatedTarget)) compose.classList.remove('dropping');});
+  compose.addEventListener('drop',e=>{
+    compose.classList.remove('dropping');
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();void addFiles(e.dataTransfer);
+  });
+  el('syncAuto').onclick=()=>controls.command('/mod auto');
+  const topMenu=bindTopMenu({el,node,post});
+  const effects=bindEffects(el);
+  for (const key of ['folder','new','attach','retry','settings','terminal','dismiss']) el(key).onclick=()=>post(key);
   for (const b of document.querySelectorAll('[data-suggest]')) b.onclick=()=>post('suggest',{kind:b.dataset.suggest});
   send.onclick=()=>state?.busy?post('stop'):submit();
   function toEnd() {
@@ -147,9 +219,13 @@
   });
   el('latest').onclick=toEnd;
   window.addEventListener('resize',()=>{resize();if(sticky)toEnd();});
-  function chip(label,id) {
+  function chip(label,id,preview,dimensions) {
     const tag=id ? button('','chip',()=>post('remove',{id}),'移除 '+label) : node('span','chip');
-    tag.append(icon('file'),node('span','',label));
+    if (preview) {
+      const img=node('img');img.src=preview;img.alt='';tag.append(img);
+    } else tag.append(icon('file'));
+    tag.append(node('span','',label));
+    if (dimensions) tag.append(node('small','',dimensions));
     if (id) tag.append(icon('close'));
     return tag;
   }
@@ -317,6 +393,7 @@
     const wasBusy=state?.busy;
     state=next;
     if (fresh) {
+      reading=0;sendAfterRead=null;el('reading').hidden=true;
       turns.clear();el('turns').replaceChildren();draft('',false);
       sticky=true;controls.reset(state);sending=false;
     }
@@ -337,7 +414,7 @@
     const key=state.attachments.map(a=>a.id).join();
     if (key!==filesKey) {
       filesKey=key;
-      el('files').replaceChildren(...state.attachments.map(f=>chip(f.label,f.id)));
+      el('files').replaceChildren(...state.attachments.map(f=>chip(f.label,f.id,f.preview,f.dimensions)));
       el('files').hidden=!state.attachments.length;
     }
     const {effort='off',style='code',totalTokens=0}=state.preferences;
@@ -345,6 +422,7 @@
     el('mode').querySelector('span').textContent=state.folder?mode[0]:'仅对话';
     if (el('mode').firstElementChild.dataset.icon!==mode[2]) paint(el('mode').firstElementChild,mode[2]);
     el('mode').dataset.mode=state.mode;
+    el('syncAuto').hidden=!state.autoPending || state.busy || !state.ready;
     el('mode').title='点击切换运行模式 · '+mode[1]+' (/mod)';
     el('mode').setAttribute('aria-label','切换运行模式 (/mod) · '+mode[0]);
     el('effort').querySelector('span').textContent=effortNames[effort] || effort;
@@ -359,15 +437,19 @@
       el(k).disabled=(state.busy && !(picking && ['model','style','effort','context','mode'].includes(k))) || (!state.ready && !['folder','new','history','model'].includes(k)) || k==='mode' && !state.folder;
     }
     el('api').disabled=state.busy || !state.ready;
+    el('api').querySelector('span').textContent=state.api || '服务商';
+    el('api').title='更换服务商 (/api) · '+(state.api || '未选择');
+    if (fresh || state.busy) topMenu.close();
     el('commands').disabled=!state.ready || state.prompt?.kind!=='pick' && (!!state.prompt || !!state.command);
     input.placeholder=state.busy && !state.command?'Enter 排队 · /steer 追加 · Esc 停止':'描述任务，@ 引用文件，/ 使用命令';
     const last=state.turns[state.turns.length-1];
     const tool=last?.tools.find(t=>t.status==='running');
     el('progress').hidden=!state.busy || !!state.prompt;
+    effects.update(!el('progress').hidden, last?.status==='running' ? last.started : 0);
     el('progress').lastElementChild.textContent=state.command ? (state.command==='/model'?'正在获取模型…':'正在处理 '+state.command+'…')
       :tool ? (toolNames[tool.name] || tool.name)+'…' : last?.answer?'正在回复…':'正在思考…';
     renderExtras(state);
-    if (fresh || state.prompt) flash.hidden=true;
+    if (fresh || state.prompt || state.busy && !state.command) flash.hidden=true;
     renderPrompt(state.prompt);
     controls.refresh(state);
     updateSend();
@@ -382,7 +464,10 @@
       }
       render(m.data);
     }
+    if (m.type==='effects') effects.start(m.data);
     if (m.type==='focus') input.focus();
+    if (m.type==='top' && m.session===state?.id && !state.busy) topMenu.open(m);
+    if (m.type==='filesReceived' && m.session===state?.id) received(m.ok);
     if (m.type==='flash' && m.session===state?.id) {
       clearTimeout(flashTimer);
       flash.textContent=m.text;flash.hidden=false;

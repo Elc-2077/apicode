@@ -398,6 +398,7 @@ async function startREPL() {
   // 键盘事件处理
   let inputBuffer = '';
   let isProcessing = false;
+  const preferences = require('../src/cli/preferences').syncTerminal(engine, ui, config, () => isProcessing);
   let abortController = null; // 用于中断请求
 
   // —— `/` 前缀实时候选面板 ——
@@ -660,6 +661,7 @@ async function startREPL() {
 
     // Ctrl+C 退出
     if (name === 'CTRL_C') {
+      preferences.close();
       ui.cleanup();
       term.clear();
       term.cyan('\n再见！👋\n\n');
@@ -706,6 +708,7 @@ async function startREPL() {
       if (inputBuffer.trim().length === 0) return;
 
       const userMessage = inputBuffer.trim();
+      preferences.refresh();
       inputBuffer = '';
       ui.inputBuffer = ''; // 同步清空 UI 的 inputBuffer
       panel.dismissed = false;
@@ -816,6 +819,7 @@ async function startREPL() {
       // 重置状态（不需要再调用 drawInputLine，updateStats 已经调了）
       confirmState.allowAll = false;
       isProcessing = false;
+      preferences.refresh();
       abortController = null;
       return;
     }

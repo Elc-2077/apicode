@@ -189,6 +189,17 @@ function bindComposer({el,node,icon,post,draft,submit,getState,resize,updateSend
   }
   function refresh(state) {
     if (menu?.live && (!state.ready || state.busy && state.command!=='/think')) hide();
+    const prompt=state.prompt;
+    if (menu?.qid && menu.qid===prompt?.qid && menu.current!==prompt.current && prompt.current>=0 &&
+        !el('intensity').classList.contains('dragging')) {
+      menu.current=prompt.current;
+      if (menu.kind==='mode') populate();
+      if (menu.kind==='effort') slider.preview(menu.current);
+    }
+    if (menu?.live && !state.busy && !el('intensity').classList.contains('dragging')) {
+      const current=menu.items.findIndex(x=>x.label===state.preferences.effort);
+      if (current>=0 && menu.current!==current) slider.preview(menu.current=current);
+    }
     if (submitAfterClose && !state.busy) {
       const text=submitAfterClose;
       submitAfterClose='';

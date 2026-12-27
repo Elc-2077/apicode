@@ -83,10 +83,10 @@ function createBridge({source, root, project, clean, prompt, saved}) {
       const choice=arg ? modes.find((m,i)=>m.id===arg.toLowerCase() || String(i+1)===arg)
         : await pick(modes,'运行模式',currentMode,'mode');
       if (!choice) {if(arg) warn('可选模式：default / auto / plan');return finish();}
-      if (choice.id==='auto' && currentMode!=='auto' && !await consent('开启自动模式？',
-        '本次对话将自动允许写文件、运行命令和测试。命令可能影响工作区外的文件。新建或恢复对话后不会继承。')) return finish();
+      if (choice.id==='auto' && !await consent('开启自动模式？',
+        '本次对话将自动允许写文件、运行命令和测试。命令可能影响工作区外的文件。此偏好也会同步到 CLI。新建或恢复侧栏对话仍需确认。')) return finish();
       result.mode={default:'agent',plan:'read',auto:'auto'}[choice.id];
-      engine.setMode(choice.id);
+      source('cli/actions').applyModeChoice(choice.id,engine,{showError:warn,showInfo(){}},config);
       print('运行模式已设为 '+choice.id);
       return finish();
     }

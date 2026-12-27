@@ -35,6 +35,15 @@ const TAG_COLORS = [ACCENT, CYAN, MAGENTA, GREEN, YELLOW];
 /** 更新日志：最新的在前。改版与重大更新都记录在这里。 */
 const CHANGELOG = [
   {
+    version: '1.25.12',
+    title: '侧栏文件粘贴与双向同步',
+    items: [
+      { tag: '同步', text: 'CLI 和侧栏实时同步 /think 和 /mod，运行中的任务下一轮生效' },
+      { tag: '附件', text: '在 VS Code 输入框粘贴或拖入图片、PDF 和文本文件' },
+      { tag: '侧栏', text: '顶部可搜索历史、切换服务商，字标与输入框沿用 CLI 动效' }
+    ]
+  },
+  {
     version: '1.25.11',
     title: '补齐最近四版的更新说明',
     items: [

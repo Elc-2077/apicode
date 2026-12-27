@@ -4,8 +4,7 @@ const { fork } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { resolveCli } = require('./cli');
 
-const maxFiles = 6;
-const maxChars = 48000;
+const {mergeAttachments} = require('./attachments');
 const makeId = () => randomUUID();
 const clipped = (s, n) => String(s || '').slice(0,n);
 
@@ -59,7 +58,8 @@ class ChatSession {
     this.pendingEffort='';
     this.operations=[];this.recovery=[];
     this.preferences={};
-    if (this.mode==='auto') this.mode='agent';
+    this.sharedMode=null;
+    this.mode='agent';
     this.root = root;
     this.turns = record?.turns.slice() || [];
     this.attachments = [];
@@ -136,8 +136,9 @@ class ChatSession {
   state() {
     return {id:this.id,ready:this.ready,busy:!!this.active,setup:this.setup,error:this.error,
       api:this.api || '',model:this.model || '',mode:this.root ? this.mode : 'read',
+      autoPending:!!this.root && this.sharedMode==='auto' && this.mode!=='auto',
       folder:this.root ? path.basename(this.root) || this.root : '',
-      attachments:this.attachments.map(({id,label})=>({id,label})), turns:this.turns,
+      attachments:this.attachments.map(({id,label,preview,dimensions})=>({id,label,preview,dimensions})), turns:this.turns,
       commands:this.commands || [],vim:this.vim,preferences:this.preferences,
       command:this.active?.command?this.active.question.split(/\s/)[0]:'',
       queue:this.queue.map(q=>({text:clipped(q.text,150),count:q.files.length})),paused:this.paused,
@@ -169,11 +170,8 @@ class ChatSession {
     this.connect();
   }
   attach(item) {
-    if (!item.content?.trim()) throw Error('没有可附加的文本。');
-    const rest = this.attachments.filter(a=>a.key!==item.key);
-    if (rest.length >= maxFiles || rest.reduce((n,x)=>n+x.content.length,item.content.length)>maxChars)
-      throw Error('每条消息最多附加 6 项，共 48000 个字符。请缩小选区。');
-    this.attachments = [...rest,{...item,id:makeId()}];
+    const items=Array.isArray(item)?item:[item];
+    this.attachments=mergeAttachments(this.attachments,items.map(f=>({...f,id:makeId()})));
     this.error = '';
     this.notify();
   }
@@ -272,8 +270,8 @@ class ChatSession {
   }
   start(text,files,command,edit=false) {
     const id=makeId();
-    const data={type:'run',id,mode:this.root?this.mode:'read',api:this.api,model:this.model,command,edit,
-      text,files:files.map(({label,language,content})=>({file:label,language,content})),
+    const data={type:'run',id,mode:this.root?this.mode:'read',sharedMode:this.sharedMode,api:this.api,model:this.model,command,edit,
+      text,files:files.map(({label,language,content,mime})=>({file:label,language,content,mime})),
       history:this.replay ? historyOf(this.turns) : [],recovery:this.recovery};
     if (!this.post(data)) {this.error='连接已中断，请重新连接。';this.notify();return false;}
     this.replay=false;
@@ -352,9 +350,35 @@ class ChatSession {
     if (pendingEffort && status==='done' && !this.disposed) this.send(pendingEffort,true);
     this.notify();
   }
+  syncMode(mode) {
+    if (!mode || mode===this.sharedMode) return;
+    // 恢复历史时先保持只读。另一个窗口开启 auto 不能替本工作区授权。
+    const restored=this.sharedMode===null && this.mode==='read';
+    this.sharedMode=mode;
+    if (!this.root || restored || mode==='plan') this.mode='read';
+    else if (mode==='default') this.mode='agent';
+  }
   event(m) {
+    if (m.type==='preferences') {
+      const oldMode=this.mode,oldEffort=this.preferences.effort;
+      this.syncMode(m.mode);
+      if (m.effort) this.preferences.effort=m.effort;
+      const changes=[];
+      if (this.mode!==oldMode) changes.push(this.mode==='read'?'计划模式':'逐项确认');
+      if (m.effort && oldEffort!==m.effort) changes.push(m.effort);
+      if (changes.length) this.options.flash?.('已同步 · '+changes.join(' · '));
+      const p=this.prompt;
+      if (p?.menu==='mode' || p?.menu==='effort') {
+        const value=p.menu==='mode' ? ({agent:'default',read:'plan',auto:'auto'})[this.mode] : this.preferences.effort;
+        p.current=p.items.findIndex(x=>x.label===value);
+      }
+      this.notify();
+      return;
+    }
     if (m.type==='setup' || m.type==='config') {
       clearTimeout(this.startTimer);
+      this.syncMode(m.mode);
+      this.effects=m.effects;
       this.profiles=m.profiles || [];
       this.preferences=m.preferences || {};
       this.commands=m.commands || [];
@@ -388,7 +412,10 @@ class ChatSession {
             '/mod':({read:'已切换到计划模式',auto:'已开启自动执行',agent:'已切换到逐项确认'})[m.mode]})[t.control];
           if (label) {this.options.flash?.(label);t.answer='';}
         }
-        if (m.mode) this.mode=m.mode;
+        if (m.mode) {
+          this.mode=m.mode;
+          if (!m.failed) this.sharedMode=({agent:'default',read:'plan',auto:'auto'})[m.mode];
+        }
         if (m.model) this.model=m.model;
         if (m.fork) this.recordId=makeId();
         this.finish(m.failed?'error':'done');

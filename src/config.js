@@ -32,21 +32,60 @@ function loadConfig() {
   }
 }
 
+function serializeConfig(config) {
+  // 已加密的 apiKey 原样保留，避免同步偏好时重新生成密文。
+  let out = config;
+  if (!config || config.encryptKeys !== false) {
+    try { out = encryptConfig(config); } catch { out = config; }
+  }
+  return JSON.stringify(out, null, 2);
+}
+
 // 保存配置
 function saveConfig(config) {
   ensureConfigDir();
   const CONFIG_FILE = configPath();
 
   try {
-    // 写入前加密 apiKey（enc:v1:...）；config.encryptKeys === false 时保持明文
-    let out = config;
-    if (!config || config.encryptKeys !== false) {
-      try { out = encryptConfig(config); } catch (e) { out = config; }
-    }
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(out, null, 2), 'utf-8');
+    fs.writeFileSync(CONFIG_FILE, serializeConfig(config), 'utf-8');
     try { fs.chmodSync(CONFIG_FILE, 0o600); } catch (e) { /* Windows 忽略 */ }
   } catch (error) {
     throw new Error(`Failed to save config: ${error.message}`);
+  }
+}
+
+// 终端和侧栏可能同时落盘。先独占临时文件，再读取最新配置并原子替换。
+function saveChatPreference(key, value) {
+  if (!['mode','reasoningEffort','style'].includes(key)) throw Error('无效的对话设置');
+  ensureConfigDir();
+  const file = configPath();
+  const tmp = file + '.chat.tmp';
+  let fd;
+  for (let i = 0; ; i++) {
+    try { fd = fs.openSync(tmp, 'wx', 0o600); break; }
+    catch (e) {
+      if (e.code !== 'EEXIST' || i >= 20) throw Error('配置文件正忙，请稍后重试');
+      // 上次进程异常退出时，回收过期的临时文件。
+      try {
+        if (Date.now() - fs.statSync(tmp).mtimeMs > 60000) fs.unlinkSync(tmp);
+      } catch { /* 另一个进程已提交 */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    let cfg;
+    try { cfg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {apis:[]}; }
+    catch { throw Error('无法读取配置，原文件未修改'); }
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw Error('配置格式错误');
+    cfg[key] = value;
+    fs.writeFileSync(fd, serializeConfig(cfg), 'utf8');
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
   }
 }
 
@@ -141,6 +180,7 @@ module.exports = {
   configPath,
   loadConfig,
   saveConfig,
+  saveChatPreference,
   updatePreferences,
   addApi,
   listApis,

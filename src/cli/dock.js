@@ -69,7 +69,7 @@ async function startDockREPL(config, engine) {
   let customCommands = [];
   try { customCommands = require('../commands').loadCustomCommands(process.cwd()).map(c => ({ cmd: c.command, desc: c.description })); } catch (e) { customCommands = []; }
   const ui = new REPLDockUI(config, {
-    onCleanup: () => updates.close(),
+    onCleanup: () => { updates.close(); preferences.close(); },
     commands: DOCK_SLASH_COMMANDS.concat(customCommands),
     fileCompletions: (q) => require('../tui/file-completion').listFiles(process.cwd(), q),
     todos: () => (typeof engine.getTodos === 'function' ? engine.getTodos() : []),
@@ -105,6 +105,7 @@ async function startDockREPL(config, engine) {
   });
 
   const updates = createUpdateMenu(ui, config, () => !!abortController || !!ui.busy);
+  const preferences = require('./preferences').syncTerminal(engine, ui, config, () => !!abortController);
 
   // 危险操作确认：浮层卡片（可点击按钮 / y n a s 键 / ←→ + Enter）
   const makeConfirm = (state) => async ({ name, preview }) => {
@@ -152,7 +153,7 @@ async function startDockREPL(config, engine) {
           desc: l.desc
         })), '思考强度 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
       if (!it) {
-        ui.showInfo('已取消，仍使用: ' + cur);
+        ui.showInfo('已取消，仍使用: ' + engine.getReasoningEffort());
         return;
       }
       applyReasoningChoice(it.id, engine, ui, config);
@@ -170,7 +171,7 @@ async function startDockREPL(config, engine) {
           desc: m.desc
         })), '运行模式 · ↑↓ 选择 · Enter 或数字确认 · Esc 取消 · 鼠标可点');
       if (!it) {
-        ui.showInfo('已取消，仍使用: ' + cur);
+        ui.showInfo('已取消，仍使用: ' + engine.getMode());
         return;
       }
       applyModeChoice(it.id, engine, ui, config);
@@ -394,6 +395,7 @@ async function startDockREPL(config, engine) {
   }
 
   async function handleDockSubmit(rawText, queued = false) {
+    preferences.refresh();
     let userMessage = String(rawText || '').trim();
     if (!userMessage) return;
     // # 快捷记忆：写入项目长期记忆并刷新系统提示
@@ -535,6 +537,7 @@ async function startDockREPL(config, engine) {
       persistSession();
       confirmState.allowAll = false;
       ui.setBusy(false);
+      preferences.refresh();
       const elapsedMs = Date.now() - taskStartedAt;
       if (myAbort.signal.aborted) {
         if (typeof ui.notifyDone === 'function') ui.notifyDone({ aborted: true });

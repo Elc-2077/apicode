@@ -1,7 +1,7 @@
 /**
  * 会话内动作：/style、/mod、/think 的生效与持久化，以及启动时的 AGENTS.md / MCP 提示。
  */
-const { loadConfig, saveConfig } = require('../config');
+const { loadConfig, saveChatPreference } = require('../config');
 const { listStyles, isValidStyle, styleTag } = require('../styles');
 const { REASONING_LEVELS, REASONING_META, normalizeReasoningEffort } = require('../reasoning');
 const { MODES, MODES_META, normalizeMode } = require('../modes');
@@ -19,8 +19,7 @@ function applyStyleChoice(id, engine, ui, config) {
   config.style = want;
 
   try {
-    const cfg = loadConfig() || {};
-    saveConfig({ ...cfg, style: want });
+    saveChatPreference('style', want);
   } catch (e) {
     ui.showError(`风格已在本次会话生效，但保存偏好失败：${e.message}`);
   }
@@ -60,8 +59,7 @@ function applyModeChoice(mode, engine, ui, config) {
   else if (ui && ui.config) ui.config.mode = want;
 
   try {
-    const cfg = loadConfig() || {};
-    saveConfig({ ...cfg, mode: want });
+    saveChatPreference('mode', want);
   } catch (e) {
     ui.showError(`运行模式已在本次会话生效，但保存偏好失败：${e.message}`);
   }
@@ -78,8 +76,7 @@ function applyReasoningChoice(level, engine, ui, config) {
   else if (ui && ui.config) ui.config.reasoningEffort = want;
 
   try {
-    const cfg = loadConfig() || {};
-    saveConfig({ ...cfg, reasoningEffort: want });
+    saveChatPreference('reasoningEffort', want);
   } catch (e) {
     ui.showError(`思考强度已在本次会话生效，但保存偏好失败：${e.message}`);
   }

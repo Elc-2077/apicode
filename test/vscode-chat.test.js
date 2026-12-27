@@ -433,6 +433,129 @@ test('思考强度连续松手以最终档位为准，不新增消息，模式�
   assert.equal(calls[1].reasoning_effort,'xhigh');
 });
 
+test('两个进程同时写不同偏好不丢值，配置损坏时保留原文件',async t=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'apicode-preferences-'));
+  const file=path.join(home,'config.json');
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true,maxRetries:5}));
+  const api={name:'local',apiKey:'enc:v1:preserved'};
+  fs.writeFileSync(file,JSON.stringify({apis:[api],lastModel:'first'}));
+  const {execFile}=require('node:child_process');
+  const write=(key,value)=>require('node:util').promisify(execFile)(process.execPath,[
+    '-e',"const cfg=require('./src/config');for(let i=0;i<20;i++)cfg.saveChatPreference(process.argv[1],process.argv[2])",
+    key,value
+  ],{cwd:path.resolve(__dirname,'..'),env:{...process.env,APICODE_HOME:home},windowsHide:true});
+  await Promise.all([write('mode','plan'),write('reasoningEffort','persistent')]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),{apis:[api],lastModel:'first',mode:'plan',reasoningEffort:'persistent'});
+  fs.writeFileSync(file,'{"apis":[');
+  await assert.rejects(write('mode','default'),/无法读取配置/);
+  assert.equal(fs.readFileSync(file,'utf8'),'{"apis":[');
+  assert.deepEqual(fs.readdirSync(home),['config.json']);
+});
+
+test('同一对话中两端双向刷新 /mod 和 /think，打开的菜单、实际请求和工具权限同步',async t=>{
+  const {s,run,done,calls}=await session(t);
+  const {loadConfig}=require('../src/config');
+  const {handleFixedCommand}=require('../src/cli/commands');
+  const config={...loadConfig(),...loadConfig().apis[0]};
+  const engine=new (require('../src/repl-agent-engine'))(config);
+  const ui=new (require('../src/repl-dock-ui'))(config);
+  ui.showInfo=()=>{};
+  ui.showError=msg=>assert.fail(msg);
+  const sync=require('../src/cli/preferences').syncTerminal(engine,ui,config);
+  t.after(()=>sync.close());
+  const terminal=text=>handleFixedCommand(text,engine,ui,config);
+  const id=s.id, worker=s.worker;
+  assert.equal(s.state().autoPending,true);
+  await run('保留这一轮');
+  s.send('/think',true);
+  await wait(()=>s.prompt?.menu==='effort');
+  await terminal('/think persistent');
+  await terminal('/mod plan');
+  await wait(()=>s.preferences.effort==='persistent' && s.mode==='read' && s.prompt.current===6);
+  s.answer(s.prompt.qid,null);
+  await done();
+  await run('只读查看');
+  assert.equal(calls.at(-1).reasoning_effort,'max');
+  assert(!calls.at(-1).tools.some(t=>t.function.name==='write_file'));
+  assert.match(JSON.stringify(calls.at(-1).messages),/保留这一轮/);
+  await run('/mod default');
+  await run('/think medium');
+  await wait(()=>ui.mode==='default' && ui.reasoningEffort==='medium');
+  assert.equal(engine.agent.mode,'default');
+  assert.equal(engine.agent.reasoningEffort,'medium');
+  assert.equal(loadConfig().mode,'default');
+  assert.equal(loadConfig().reasoningEffort,'medium');
+  s.send('/mod',true);
+  await wait(()=>s.prompt?.menu==='mode');
+  await terminal('/mod plan');
+  await wait(()=>s.prompt.current===2);
+  s.answer(s.prompt.qid,null);
+  await done();
+  await terminal('/mod default');
+  await terminal('/think low');
+  await run('立即发送');
+  assert.equal(calls.at(-1).reasoning_effort,'low');
+  assert(calls.at(-1).tools.some(t=>t.function.name==='write_file'));
+  s.send('write');
+  await wait(()=>s.prompt?.kind==='confirm');
+  await terminal('/mod auto');
+  await terminal('/think high');
+  await pause(650);
+  assert.equal(s.prompt.kind,'confirm');
+  assert.equal(s.mode,'agent');
+  s.answer(s.prompt.qid,false);
+  await done();
+  await wait(()=>s.preferences.effort==='high' && s.state().autoPending);
+  assert.equal(s.mode,'agent');
+  assert.equal(s.id,id);
+  assert.equal(s.worker,worker);
+});
+
+test('图片、PDF 和文字粘贴到同一轮，模型收到原生内容块，历史中不留附件',async t=>{
+  const {s,run,calls,history}=await session(t);
+  const {fromBytes,compose}=require('../extensions/vscode/attachments');
+  const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7SAAAAAASUVORK5CYII=';
+  const files=[
+    fromBytes({name:'C:\\private\\image.png',bytes:Buffer.from(image,'base64'),width:1,height:1}),
+    fromBytes({name:'参考.pdf',bytes:Buffer.from('%PDF-1.4\n%test\n%%EOF')}),
+    fromBytes({name:'readme.txt',bytes:new TextEncoder().encode('这是粘贴文本').buffer})
+  ];
+  s.attach(files);
+  assert.equal(s.state().attachments[0].dimensions,'1×1');
+  assert.equal(s.state().attachments[0].label,'image.png');
+  assert.doesNotMatch(JSON.stringify(s.state()),/iVBOR|这是粘贴文本|private/);
+  await run('说明附件');
+  const parts=calls.at(-1).messages.at(-1).content;
+  assert.deepEqual(parts.map(p=>p.type),['text','image_url','file']);
+  assert.match(parts[0].text,/这是粘贴文本[\s\S]+说明附件/);
+  assert.doesNotMatch(parts[0].text,/iVBOR/);
+  assert.equal(parts[1].image_url.url,'data:image/png;base64,'+image);
+  assert.equal(parts[2].file.filename,'参考.pdf');
+  const responses=require('../src/responses-api').toResponsesInput([{role:'user',content:parts}]);
+  assert.deepEqual(responses.input[0].content.map(p=>p.type),['input_text','input_image','input_file']);
+  const claude=compose('说明附件',files.map(f=>({...f,file:f.label})),require('../src/media'),true);
+  assert.deepEqual(claude.map(p=>p.type),['text','image','document']);
+  assert.equal(claude[1].source.data,image);
+  assert.equal(claude[2].source.media_type,'application/pdf');
+  assert.equal(s.attachments.length,0);
+  assert.doesNotMatch(JSON.stringify(history),/iVBOR|这是粘贴文本|参考\.pdf/);
+});
+
+test('粘贴拒绝伪图片、乱码及超限文件，失败时保留原有附件',()=>{
+  const {fromBytes,mergeAttachments,maxFileBytes}=require('../extensions/vscode/attachments');
+  const text=(name,body)=>fromBytes({name,bytes:Buffer.from(body)});
+  const original=[text('a.txt','原有文件')];
+  assert.throws(()=>text('image.png','not png'),/有效/);
+  assert.throws(()=>text('a.bin','a\0b'),/有效/);
+  assert.throws(()=>fromBytes({name:'big',bytes:new ArrayBuffer(maxFileBytes+1)}),/5 MiB/);
+  assert.throws(()=>mergeAttachments(original,[text('b','small'),text('c','1'.repeat(48000))]),/48000/);
+  assert.throws(()=>mergeAttachments(original,Array.from({length:6},(_,i)=>text('x',String(i)))),/6 项/);
+  assert.throws(()=>mergeAttachments([],['a','b','c'].map(key=>({key,content:'1234',bytes:maxFileBytes}))),/10 MiB/);
+  assert.equal(original.length,1);
+  assert.equal(mergeAttachments(original,[text('a.txt','原有文件')]).length,1);
+  assert.equal(mergeAttachments(original,[text('a.txt','新内容')]).length,2);
+});
+
 test('侧栏 /whats-new 直接读取 CLI 说明，支持按版本查阅且不向模型发消息',async t=>{
   const {s,run,calls}=await session(t);
   assert.ok((await s.matches('slash','whats')).some(x=>x.label==='/whats-new'));

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { randomBytes } = require('node:crypto');
 const { ChatSession } = require('./chat-session');
 const { resolveCli } = require('./cli');
+const {fromBytes,maxFiles,maxFileBytes,maxMediaBytes} = require('./attachments');
 
 const historyKey = 'apicode.chat.history.v1';
 function registerChat(context, vscode, showDiff) {
@@ -24,8 +25,8 @@ function registerChat(context, vscode, showDiff) {
   const dirty = file => workspace.textDocuments.some(doc=>doc.isDirty && doc.uri.scheme==='file' && sameFile(doc.uri.fsPath,file));
   const history = () => (context.workspaceState.get(historyKey,[]) || []).filter(item =>
     item.root && folders().some(f=>f.uri.fsPath===item.root));
-  let view, session, timer, online=false, pendingFocus=false, choosing=false;
-  let shownSession, completed=0;
+  let view, session, timer, online=false, pendingFocus=false, openHistory=false, modelMenu;
+  let shownSession, shownEffects, completed=0;
   const back=[];
   const ruleKey='apicode.chat.exactRules.v1';
   const rules=()=>context.workspaceState.get(ruleKey,[]);
@@ -46,7 +47,12 @@ function registerChat(context, vscode, showDiff) {
       completed=data.turns.length-Number(data.turns.at(-1)?.status==='running');
       if (offset) data.turns=data.turns.slice(offset);
       post({type:'state',data,offset});
+      if (session.effects && shownEffects!==session.effects) {
+        shownEffects=session.effects;
+        post({type:'effects',data:shownEffects});
+      }
       if (pendingFocus) { pendingFocus=false; post({type:'focus'}); }
+      if (openHistory) { openHistory=false;void pickHistory(); }
     },32);
   }
   async function save(item) {
@@ -107,54 +113,58 @@ function registerChat(context, vscode, showDiff) {
       const choices=[];
       if (editor && !editor.selection.isEmpty) choices.push({label:'$(selection) 附加当前选区',kind:'selection'});
       if (editor) choices.push({label:'$(file) 附加当前文件',description:path.basename(editor.document.fileName),kind:'file'});
-      choices.push({label:'$(folder-opened) 选择文本文件…',kind:'browse'});
+      choices.push({label:'$(folder-opened) 选择文本、图片或 PDF…',kind:'browse'});
       kind=(await window.showQuickPick(choices,{placeHolder:'添加到下一条消息'}))?.kind;
     }
     if (!kind || id!==s.id) return false;
     if (kind==='browse') {
-      const uris=await window.showOpenDialog({canSelectFolders:false,canSelectMany:false,openLabel:'添加到对话',
+      const uris=await window.showOpenDialog({canSelectFolders:false,canSelectMany:true,openLabel:'添加到对话',
         defaultUri:s.root ? Uri.file(s.root) : undefined,filters:undefined});
       if (!uris?.[0] || id!==s.id) return false;
-      if (uris[0].scheme!=='file' || (await workspace.fs.stat(uris[0])).size>200000) throw Error('请选择较小的本地文本文件。');
-      const doc=await workspace.openTextDocument(uris[0]);
+      if (uris.length>maxFiles) throw Error('每条消息最多附加 6 项。');
+      const items=[];
+      for (const uri of uris) {
+        if (uri.scheme!=='file' || (await workspace.fs.stat(uri)).size>maxFileBytes) throw Error('请选择 5 MiB 以内的本地文件。');
+        const doc=workspace.textDocuments.find(d=>d.uri.toString()===uri.toString() && d.isDirty);
+        if (doc) items.push(attachment({document:doc},false));
+        else items.push(fromBytes({name:path.basename(uri.fsPath),bytes:await workspace.fs.readFile(uri)}));
+      }
       if (s.id!==id) return false;
-      if (doc.getText().includes('\u0000')) throw Error('这个文件不是纯文本。');
-      s.attach(attachment({document:doc},false));
+      s.attach(items);
     } else s.attach(attachment(editor,kind==='selection'));
     pendingFocus=true;
     update();
     return true;
   }
-  async function pickModel() {
+  function pickModel() {
     const s=ensure();
-    if (rejectBusy() || choosing) return;
+    if (rejectBusy()) return;
     if (!s.ready) { s.shutdown(); s.connect(); return; }
-    const id=s.id;
-    choosing=true;
-    try {
-      const selected=s.profiles.length===1 ? s.profiles[0] : await window.showQuickPick(
-        s.profiles.map(p=>({label:p.name,description:p.name===s.api?'当前 API':'',...p})),{placeHolder:'选择已配置的 API'});
-      if (!selected || s.active || s.id!==id) return;
-      const names=await window.withProgress({location:vscode.ProgressLocation.Window,title:'Apicode 正在获取模型'},
-        ()=>s.listModels(selected.name));
-      if (s.id!==id || s.active) return;
-      if (!names.length) {
-        error(Error('未获取到 '+selected.name+' 的模型列表。请检查服务商配置后重试。'));
-        return;
-      }
-      const choice=await window.showQuickPick(names.map(n=>({
-        label:n,description:selected.name===s.api && n===s.model?'当前模型':''
-      })),{placeHolder:selected.name+' · 仅对侧栏生效',matchOnDescription:true});
-      const next=choice?.label;
-      if (!next || s.id!==id || s.active) return;
-      if (selected.name!==s.api && s.turns.length) {
-        const ok=await window.showWarningMessage('切换 API 将新建对话，不会把当前对话发送给新服务。',{modal:true},'切换并新建');
-        if (!ok || s.active || s.id!==id) return;
-        s.api=selected.name; s.model=next;
-        s.reset(s.root);
-      } else s.select(selected.name,next);
-      update();
-    } finally { choosing=false; }
+    modelMenu=undefined;
+    post({type:'top',session:s.id,kind:'api',items:s.profiles.map(p=>({key:p.name,label:p.name,current:p.name===s.api}))});
+  }
+  async function providerModels(api) {
+    const s=ensure();
+    if (!s.ready || s.active || !s.profiles.some(p=>p.name===api)) return;
+    const menu=modelMenu={session:s.id,api};
+    const names=await s.listModels(api);
+    if (menu!==modelMenu || s.id!==menu.session || s.active) return;
+    menu.names=names;
+    post({type:'top',session:s.id,kind:'models',api,items:names.map(name=>({
+      label:name,key:name,current:s.api===api && name===s.model
+    })),empty:'未获取到模型列表，请检查服务商配置或网络。'});
+  }
+  async function useModel(api,next) {
+    const s=ensure(),id=s.id;
+    if (s.active || modelMenu?.session!==id || modelMenu.api!==api || !modelMenu.names?.includes(next)) return;
+    modelMenu=undefined;
+    if (api!==s.api && s.turns.length) {
+      const ok=await window.showWarningMessage('切换 API 将新建对话，不会把当前对话发送给新服务。',{modal:true},'切换并新建');
+      if (!ok || s.active || s.id!==id) return;
+      s.api=api; s.model=next;
+      s.reset(s.root);
+    } else s.select(api,next);
+    update();
   }
   async function pickRoot() {
     if (rejectBusy()) return;
@@ -171,25 +181,22 @@ function registerChat(context, vscode, showDiff) {
     const previous=list.find(x=>x.id===back.at(-1));
     const returning=/^(back|prev|return|返回)$/i.test(arg);
     const match=returning ? previous : /^\d+$/.test(arg) ? list[Number(arg)-1] : list.find(x=>x.id.startsWith(arg));
-    if (arg && !match) return error(Error('没有找到对应的历史对话。'));
-    if (!list.length) {
-      void window.showInformationMessage(remember() ? '这个工作区还没有历史对话。' : '历史记录已关闭，或尚未打开工作区。');
+    if (!arg) {
+      const items=list.map(x=>({key:x.id,label:x.title,when:x.when,current:x.id===s.recordId}));
+      if (previous) items.unshift({key:'back',label:'返回上一个对话'});
+      post({type:'top',session:s.id,kind:'history',items,empty:remember()?'这个工作区还没有历史对话。':'历史记录已关闭，或尚未打开工作区。'});
       return;
     }
     const sid=s.id;
-    const choice=arg ? {item:match,returning} : await window.showQuickPick([
-      ...(previous?[{label:'$(arrow-left) 返回上一个对话',item:previous,returning:true}]:[]),
-      ...list.map((item,i)=>({label:(i+1)+'. '+item.title,description:path.basename(item.root)+' · '+new Date(item.when).toLocaleString(),item})),
-      {label:'$(trash) 清除本工作区历史记录',clear:true}
-    ],{placeHolder:'恢复文字对话，不会重新执行工具'});
-    if (!choice || s.active || s.id!==sid) return;
-    if (choice.clear) {
+    if (arg==='clear') {
       if (await window.showWarningMessage('清除本工作区保存的全部历史对话？',{modal:true},'清除历史')) {
         await context.workspaceState.update(historyKey,undefined);
-        if (!s.active) s.reset(s.root);
+        if (!s.active && s.id===sid) s.reset(s.root);
       }
       return;
     }
+    if (!match) return error(Error('没有找到对应的历史对话。'));
+    const choice={item:match,returning};
     if (choice.returning) back.pop();
     else if (s.recordId!==choice.item.id && s.turns.length) back.push(s.recordId);
     s.reset(choice.item.root,choice.item);
@@ -205,9 +212,22 @@ function registerChat(context, vscode, showDiff) {
   async function handle(m) {
     if (!m || !workspace.isTrusted) return;
     const s=ensure();
-    if (m.type==='ready') { online=true;shownSession=undefined;update();return; }
+    if (m.type==='ready') { online=true;shownSession=undefined;shownEffects=undefined;update();return; }
     if (m.session!==s.id || !online) return;
     switch (m.type) {
+      case 'pasteFiles': {
+        let ok=false;
+        try {
+          if (!Array.isArray(m.files) || !m.files.length || m.files.length>maxFiles) throw Error('请选择 1 到 6 个文件。');
+          if (m.files.reduce((n,f)=>n+(f?.bytes?.byteLength || 0),0)>maxMediaBytes+maxFiles*200000)
+            throw Error('附件太大，请分开发送。');
+          s.attach(m.files.map(fromBytes));
+          ok=true;
+        } finally {
+          post({type:'filesReceived',session:s.id,ok});
+        }
+        return;
+      }
       case 'complete': {
         if (!Number.isSafeInteger(m.seq)) return;
         const items=await s.matches(m.kind,m.query);
@@ -262,11 +282,14 @@ function registerChat(context, vscode, showDiff) {
         break;
       }
       case 'mode':
-        if (!s.active && s.root && ['agent','read'].includes(m.value)) { s.mode=m.value; update(); }
+        if (!s.active && s.root && ['agent','read'].includes(m.value)) s.send(m.value==='read'?'/mod plan':'/mod default',true);
         break;
       case 'model': if (s.ready && s.model) s.send('/model',true); else return pickModel(); break;
       case 'folder': return pickRoot();
-      case 'history': return pickHistory();
+      case 'history': return pickHistory(typeof m.key==='string'?m.key:'');
+      case 'api': return pickModel();
+      case 'providerModels': return providerModels(m.api);
+      case 'chooseModel': return useModel(m.api,m.model);
       case 'new': if (!rejectBusy()) { s.reset(s.root); pendingFocus=true; }break;
       case 'attach': return attach('choose');
       case 'suggest':
@@ -307,7 +330,8 @@ function registerChat(context, vscode, showDiff) {
       web.html=fs.readFileSync(path.join(context.extensionPath,'media','chat.html'),'utf8')
         .replaceAll('{{nonce}}',nonce).replaceAll('{{source}}',web.cspSource)
         .replace('{{css}}',resource('chat.css')).replace('{{js}}',resource('chat.js'))
-        .replace('{{effort}}',resource('effort.js')).replace('{{input}}',resource('input.js'));
+        .replace('{{effort}}',resource('effort.js')).replace('{{input}}',resource('input.js'))
+        .replace('{{top}}',resource('top.js')).replace('{{effects}}',resource('effects.js'));
     }
   },{webviewOptions:{retainContextWhenHidden:true}}));
   const command=(name,fn)=>use(commands.registerCommand('apicode.'+name,async()=>{
@@ -315,7 +339,7 @@ function registerChat(context, vscode, showDiff) {
   }));
   command('openChat',show);
   command('newChat',async()=>{if (!rejectBusy()) {const s=ensure(); s.reset(s.root);await show();}});
-  command('history',pickHistory);
+  command('history',async()=>{ openHistory=true;await show(); });
   command('resetApprovals',async()=>{
     await context.workspaceState.update(ruleKey,undefined);
     void window.showInformationMessage('已清除本工作区中记住的 Apicode 授权。');

@@ -2,26 +2,39 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{source}}; script-src 'nonce-{{nonce}}'; base-uri 'none'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src {{source}}; script-src 'nonce-{{nonce}}'; base-uri 'none'; form-action 'none';">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Apicode 对话</title>
   <link rel="stylesheet" href="{{css}}">
   <script nonce="{{nonce}}" src="{{effort}}" defer></script>
   <script nonce="{{nonce}}" src="{{input}}" defer></script>
+  <script nonce="{{nonce}}" src="{{top}}" defer></script>
+  <script nonce="{{nonce}}" src="{{effects}}" defer></script>
   <script nonce="{{nonce}}" src="{{js}}" defer></script>
 </head>
 <body>
   <header class="top">
     <button id="folder" title="选择工作目录" class="text-action"><i data-icon="folder"></i><span id="project">工作区</span><i data-icon="down"></i></button>
     <div class="actions">
-      <button id="api" class="square" title="切换 API (/api)" aria-label="切换 API"><i data-icon="server"></i></button>
-      <button id="history" class="square" title="历史对话" aria-label="历史对话"><i data-icon="history"></i></button>
+      <button id="api" class="text-action" title="更换服务商 (/api)" aria-label="更换服务商" aria-expanded="false" aria-controls="topMenu"><i data-icon="server"></i><span>服务商</span><i data-icon="down"></i></button>
+      <button id="history" class="text-action" title="历史对话" aria-label="历史对话" aria-expanded="false" aria-controls="topMenu"><i data-icon="history"></i><span>历史</span></button>
       <button id="new" class="square" title="新建对话" aria-label="新建对话"><i data-icon="new"></i></button>
     </div>
+    <section id="topMenu" hidden aria-label="历史对话与服务商">
+      <div class="row">
+        <button id="backApi" class="square" hidden title="返回服务商" aria-label="返回服务商"><i data-icon="arrow"></i></button>
+        <input id="topSearch" type="search" autocomplete="off" spellcheck="false" aria-controls="topList">
+      </div>
+      <div id="topList" role="listbox"></div>
+      <div id="topEmpty" role="status" hidden></div>
+      <button id="topRetry" hidden>重新获取</button>
+      <button id="clearHistory" hidden>清除本工作区历史记录</button>
+    </section>
   </header>
   <main id="thread" tabindex="0" aria-label="对话记录">
     <section id="welcome">
       <div class="intro">
+        <canvas id="wordmark" role="img" aria-label="APICODE" width="670" height="100" hidden></canvas>
         <h1>从哪里开始？</h1>
         <div class="intro-hint">输入 <kbd>/</kbd> 选命令或技能，<kbd>@</kbd> 引用文件</div>
         <div id="suggestions">
@@ -32,7 +45,7 @@
       </div>
     </section>
     <div id="turns"></div>
-    <div id="progress" role="status" hidden><i class="pulse"></i><span>正在处理</span></div>
+    <div id="progress" role="status" hidden><span id="spinner" aria-hidden="true">⠋</span><small id="elapsed" aria-hidden="true"></small><span>正在处理</span></div>
   </main>
   <div id="dock">
     <button id="latest" hidden class="square" aria-label="跳到最新回复" title="跳到最新回复"><i data-icon="latest"></i></button>
@@ -47,6 +60,7 @@
     </section>
     <div id="error" role="alert" hidden><span></span><button id="dismiss" class="square" title="关闭提示" aria-label="关闭提示"><i data-icon="close"></i></button></div>
     <div id="pending" hidden></div>
+    <button id="syncAuto" hidden>CLI 已开启自动执行 · 在此对话中确认开启</button>
     <details id="tasks" hidden><summary></summary><div></div></details>
     <section id="approval" hidden aria-label="等待确认"></section>
     <section id="palette" hidden aria-label="选择命令或选项">
@@ -73,10 +87,12 @@
       <div id="keys"></div>
     </section>
     <section class="compose" aria-label="撰写消息">
-      <div id="files" hidden></div>
+      <div id="rail" aria-hidden="true" hidden><b>▌</b><span></span><i></i></div>
+      <div id="files" aria-live="polite" hidden></div>
+      <span id="reading" role="status" hidden>正在读取附件…</span>
       <textarea id="input" rows="2" maxlength="32000" placeholder="描述任务，@ 引用文件，/ 使用命令" aria-controls="choices" aria-autocomplete="list" aria-label="给 Apicode 发消息" spellcheck="false"></textarea>
       <div class="bar">
-        <button id="attach" class="square" aria-label="附加文件或选区" title="附加文件或选区"><i data-icon="add"></i></button>
+        <button id="attach" class="square" aria-label="附加文件或选区" title="添加文件或选区，也可直接粘贴或拖入图片、PDF 和文本文件"><i data-icon="add"></i></button>
         <button id="commands" class="square" title="命令和技能 (/)" aria-label="命令和技能" aria-haspopup="listbox">/</button>
         <button id="model" aria-haspopup="listbox" class="text-action" title="选择对话模型"><span>正在连接</span><i data-icon="down"></i></button>
         <button id="effort" class="text-action" aria-haspopup="dialog" aria-controls="intensity" title="思考强度 (/think)">

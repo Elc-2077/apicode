@@ -1,14 +1,14 @@
 # api-code-cli
 
-**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.11** · [English](README.en.md)
+**AI 编码助手 CLI** — 零黑盒、不暗改降智，首轮固定开销约 2.1K token，全模型与中转站零摩擦，Windows 原生友好。读写文件、搜索代码、执行命令，支持 OpenAI / Anthropic / DeepSeek 等多家模型。当前版本 **v1.25.12** · [English](README.en.md)
 
-## v1.25.11
+## v1.25.12
 
-升级后首次启动会显示 1.25.7 至 1.25.10 漏掉的更新重点。会话中输入 `/whats-new`，或在系统终端运行 `apicode whats-new` 查看最近五版。指定版本可用 `apicode whats-new 1.25.9`。全程离线，无需配置模型。
+CLI 和 VS Code 侧栏共用 `/think` 和 `/mod`。两端都更新到 1.25.12 后，重新启动 CLI 并重新加载 VS Code 窗口。之后切换设置无需新建对话。运行中的任务沿用原设置，下一轮使用新设置。侧栏首次启用自动执行仍需确认。
 
-全局安装的用户可运行 `npm update -g api-code-cli`。已安装 1.25.9 或 1.25.10 侧栏的用户更新 CLI 后，重新加载 VS Code 窗口即可。
+侧栏输入框支持粘贴或拖入图片、PDF 和 UTF-8 文本文件。点击顶部服务商名称切换 API，点击时钟搜索历史对话。字标、输入框扫光和忙碌指示符沿用 CLI 效果。详见[侧栏说明](extensions/vscode/README.md)。
 
-[下载 VS Code 扩展](https://github.com/Elc-2077/apicode/releases/download/v1.25.11/apicode-selection-1.25.11.vsix)。拖动滑杆选择轻度到 Ultra，点击 ∞ 切换到 Persistent，点击左上角电源图标关闭思考。点击 `/mod` 或底部的运行模式可以切换逐项确认、自动执行和计划模式。
+在会话中输入 `/whats-new` 或在终端运行 `apicode whats-new` 查看最近五版更新。
 
 终端和侧栏都支持 `/think ultra`、`/think persistent`，非交互模式可用 `--think persistent`。原来的 1 到 5 编号不变，6 是 Ultra，7 是 Persistent。高档位可能消耗更多额度。
 

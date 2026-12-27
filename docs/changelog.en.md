@@ -1,3 +1,9 @@
+## v1.25.12
+
+- Open CLI and VS Code sessions share reasoning and mode changes between turns. The sidebar still asks before enabling automatic execution.
+- Paste or drop images, PDFs and UTF-8 text files into the composer. Review thumbnails and remove attachments before sending.
+- Search previous chats and choose providers and models at the top of the sidebar. The wordmark, input border and activity indicator follow the CLI.
+
 ## v1.25.11
 
 The first launch highlights missing updates from the previous four releases. Small terminals and terminals without color get a short reminder. Use `/whats-new` in chat or run `apicode whats-new` offline for the last five releases. Add a version such as `1.25.9` for its details. Release checks verify that the CLI and both changelogs cover the current version.

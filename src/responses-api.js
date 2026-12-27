@@ -29,6 +29,8 @@ function contentToParts(content) {
     else if (c.type === 'image_url') {
       const url = c.image_url && c.image_url.url ? c.image_url.url : c.image_url;
       if (url) parts.push({ type: 'input_image', image_url: url });
+    } else if (c.type === 'file' && c.file?.file_data) {
+      parts.push({ type: 'input_file', filename: c.file.filename, file_data: c.file.file_data });
     }
   }
   return parts;
@@ -48,7 +50,7 @@ function toResponsesInput(messages) {
       continue;
     }
     if (m.role === 'user') {
-      input.push({ role: 'user', content: contentToParts(m.content).map(p => p.type === 'input_image' ? p : { type: 'input_text', text: p.text }) });
+      input.push({ role: 'user', content: contentToParts(m.content) });
       continue;
     }
     if (m.role === 'assistant') {

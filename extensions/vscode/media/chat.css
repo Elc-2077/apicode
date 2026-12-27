@@ -33,6 +33,35 @@ i[data-icon="down"],i[data-icon="down"] svg { width:12px;height:12px }
 .top { gap:8px;justify-content:space-between;flex:none;padding:5px calc(var(--gap) - 3px) 7px; border-bottom:1px solid var(--thin);font-size:.94em }
 #folder { flex:1;font-weight:500 }
 #folder i,.top .square { color:var(--sub) }
+.top {position:relative;z-index:6}
+#history,#api {gap:5px;color:var(--sub);padding:4px 5px}
+#api {max-width:36vw}
+#history[aria-expanded=true],#api[aria-expanded=true] {color:var(--fg)}
+#topMenu {
+  position:absolute;right:var(--gap);top:calc(100% - 1px);width:min(410px,calc(100% - 2 * var(--gap)));
+  max-height:min(60vh,440px);display:flex;flex-direction:column;gap:6px;
+  padding:8px;border-radius:11px;background:var(--vscode-editorWidget-background,var(--panel));
+  color:var(--vscode-editorWidget-foreground,var(--fg));border:1px solid var(--line);
+  box-shadow:0 6px 22px var(--vscode-widget-shadow,#0003)
+}
+#topMenu .row {gap:5px;flex:none}
+#backApi i {transform:rotate(180deg)}
+#topSearch {min-width:0;flex:1;outline:none;border:1px solid var(--thin);border-radius:6px;padding:5px 8px;background:var(--vscode-input-background);color:var(--vscode-input-foreground)}
+#topSearch:focus {border-color:var(--vscode-focusBorder)}
+#topList {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#topList .option {justify-content:space-between;gap:10px}
+#topList span {text-overflow:ellipsis;overflow:hidden}
+#topList small {flex:none;opacity:.78}
+#topList [aria-selected=true] span {font-weight:600}
+#topEmpty,#clearHistory,#topRetry {color:var(--sub);font-size:.94em;white-space:normal;padding:4px 7px}
+#clearHistory {border-top:1px solid var(--thin);border-radius:0;justify-content:flex-start}
+#topRetry {color:var(--accent)}
+@media (max-width:390px) {#history span {display:none}}
+@media (max-width:290px) {#api span,#api i:last-child {display:none}}
+@media (prefers-reduced-motion:no-preference) {
+  #topMenu {animation:showMenu .14s ease-out}
+  @keyframes showMenu {from {opacity:0;transform:translateY(-4px)}}
+}
 #thread { flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain;padding:0 var(--gap);scrollbar-width:thin }
 #welcome { min-height:100%;display:grid;align-items:center;justify-content:stretch;padding:16px 3% clamp(18px,7vh,70px) }
 .intro { width:100%;max-width:354px;margin:auto }
@@ -81,6 +110,11 @@ footer { color:var(--sub);font-size:.91em;justify-content:space-between;flex:non
 .chip { display:inline-flex;gap:3px;align-items:center;min-width:0;max-width:100%;background:var(--hover);border-radius:5px;font-size:.87em;padding:2px 5px;line-height:1.45 }
 .chip i,.chip svg { width:13px;height:13px;flex:none }
 #files .chip { cursor:pointer }
+#files .chip {gap:5px;border:1px solid var(--line);padding:3px 5px}
+.chip img {width:20px;height:20px;object-fit:cover;border-radius:3px;flex:none}
+.chip small,#reading {font-size:.93em;color:var(--sub)}
+.compose.dropping {outline:2px dashed var(--vscode-focusBorder);outline-offset:-3px}
+#syncAuto {white-space:normal;color:var(--vscode-editorWarning-foreground,#ce8941);font-size:.92em;line-height:1.35}
 .attached { justify-content:flex-end;margin-bottom:4px }
 .turn { padding:16px 0 9px;min-width:0 }
 .user { display:block;background:var(--soft);width:fit-content;max-width:94%;margin-left:auto;padding:8px 11px;border-radius:11px 11px 3px 11px;white-space:pre-wrap;word-break:break-word }
@@ -121,9 +155,25 @@ details summary:hover { color:var(--fg) }
 .notes p { margin:4px 0 }
 .turn.error .notes { color:var(--vscode-errorForeground) }
 #progress { display:flex;align-items:center;color:var(--sub);gap:8px;margin:4px 0 7px; font-size:.94em }
-.pulse { width:7px;height:7px;border-radius:50%;background:var(--accent); animation:pulse 1.3s infinite alternate ease-in-out }
-@keyframes pulse { from { opacity:.35 } to { opacity:1 } }
-@media (prefers-reduced-motion:reduce) { .pulse { animation:none } }
+#wordmark {display:block;width:min(84%,270px);height:auto;margin:0 0 24px 9px}
+#spinner {font:600 16px var(--font);color:var(--accent)}
+#elapsed {order:1;min-width:4ch;font-variant-numeric:tabular-nums}
+#rail {position:absolute;top:-9px;left:13px;right:12px;display:flex;align-items:center;font:700 12px/16px var(--font);letter-spacing:.6px;pointer-events:none}
+#rail>span,#rail>b {background:var(--panel);font-family:var(--vscode-editor-font-family,Consolas,monospace)}
+#rail>span {padding-right:5px}
+#rail>b {padding-left:3px}
+#rail i {flex:1;height:2px}
+.compose:has(#rail:not([hidden])) {padding-top:12px}
+#dock {padding-top:13px}
+body:is(.vscode-light,.vscode-high-contrast-light) :is(#wordmark,#rail>span>span) {filter:brightness(.67) saturate(1.25)}
+@media (prefers-reduced-motion:no-preference) {
+  body.animated:not(.vscode-reduce-motion) #wordmark {animation:rise .75s cubic-bezier(.22,.7,.2,1)}
+  body.animated:not(.vscode-reduce-motion) #palette {animation:lift .16s ease-out}
+  body.animated:not(.vscode-reduce-motion) .turn {animation:lift .18s ease-out}
+  @keyframes rise {from {opacity:0;transform:translateY(27px)}}
+  @keyframes lift {from {opacity:0;transform:translateY(5px)}}
+}
+@media (max-height:480px) {#wordmark {width:52%;margin-bottom:12px}}
 @media (max-width:260px) {
   #welcome { padding:10px 0 }
   #suggestions button { gap:8px;padding:7px 4px }

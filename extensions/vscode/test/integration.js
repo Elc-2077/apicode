@@ -121,6 +121,13 @@ async function run() {
     await waitFor(()=>isReady() && state()?.ready,'Webview 未发出就绪信号或 CLI 未连接');
     assert.equal(state().folder,'workspace');
     assert.equal(state().model,'local');
+    const configFile=path.join(process.env.APICODE_HOME,'config.json');
+    const config=()=>JSON.parse(fs.readFileSync(configFile,'utf8'));
+    const sameSession=state().id;
+    fs.writeFileSync(configFile,JSON.stringify({...config(),mode:'plan',reasoningEffort:'high'}));
+    await waitFor(()=>state().mode==='read' && state().preferences.effort==='high','未同步 CLI 设置');
+    assert.equal(state().id,sameSession);
+    result.checks.push('live-preferences');
     await act('command',{text:'/model'});
     await waitFor(()=>state().prompt?.menu==='model','获取模型列表超时');
     assert.deepEqual(state().prompt.items.map(x=>x.label),['provider-only']);
@@ -146,7 +153,9 @@ async function run() {
       await act('answer',{qid:state().prompt.qid,answer:index});
       await waitFor(()=>!state().busy,'切换模式超时');
       assert.equal(state().mode,mode);
+      assert.equal(config().mode,mode==='read'?'plan':'default');
     }
+    assert.equal(config().reasoningEffort,'medium');
     result.checks.push('effort-ultra','effort-persistent','mode-plan','mode-default');
     assert.equal(state().turns.length,0);
     result.checks.push('provider-models','cancel-model','effort-xhigh','quiet-controls');
@@ -155,12 +164,18 @@ async function run() {
     await vscode.commands.executeCommand('apicode.addSelection');
     assert.equal(state().attachments.length,1);
     assert.match(state().attachments[0].label,/sample\.js:\d+/);
+    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7SAAAAAASUVORK5CYII=','base64');
+    await act('pasteFiles',{files:[{name:'image.png',bytes:Uint8Array.from(png).buffer,width:1,height:1}]});
+    assert.equal(state().attachments[1].dimensions,'1×1');
     await act('mode',{value:'read'});
+    await waitFor(()=>!state().busy && state().mode==='read','未进入计划模式');
     await act('send',{text:'这段代码做了什么？'});
     await waitFor(()=>state().turns[0]?.answer==='本地','未收到第一段流式回复');
     await waitFor(()=>!state().busy,'首轮超时');
     assert.equal(state().turns[0].answer,'本地回答完成。');
     assert.match(JSON.stringify(chats[0].messages),/b = 1200;/);
+    assert.equal(chats[0].messages.at(-1).content[1].image_url.url,'data:image/png;base64,'+png.toString('base64'));
+    result.checks.push('clipboard-image');
     assert.doesNotMatch(JSON.stringify(chats[0].messages),/private draft|user tail/);
     assert.ok(!chats[0].tools.some(t=>t.function.name==='write_file'));
     await act('send',{text:'请再解释一下。'});
@@ -183,6 +198,7 @@ async function run() {
     result.checks.push('webview-ready','attach-selection','read-only','stream','follow-up','history','cancel','new-chat');
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
     await act('mode',{value:'agent'});
+    await waitFor(()=>!state().busy && state().mode==='agent','未恢复逐项确认');
     await act('send',{text:'添加示例'});
     await waitFor(()=>state().prompt?.kind==='confirm','缺少写入预览');
     const {qid,change}=state().prompt;
